@@ -246,12 +246,13 @@
 		</member>
 		<member name="water_level" type="float" setter="set_water_level" getter="get_water_level" default="1.0">
 			Water: height of the surface above the river bed (the carved centre). Keep it below [member depth] so the banks hold it.
+			Without a simulation the water also ponds behind every rise of the bed (a pool is flat up to its outlet, never over the lower bank), never runs uphill, and goes over a step or fall as a jet or a thin sheet down the face into the pool below.
 		</member>
 		<member name="mesh_extra_width" type="float" setter="set_mesh_extra_width" getter="get_mesh_extra_width" default="0.3">
 			Road: extra width beyond the flat part on each side. Water: how far the surface reaches under the banks, so no gap shows.
 		</member>
 		<member name="mesh_spacing" type="float" setter="set_mesh_spacing" getter="get_mesh_spacing" default="1.0">
-			Metres along the path between mesh rows. Smaller = follows curves and bumps more closely, more vertices.
+			Metres along the path between mesh rows. Smaller = follows curves and bumps more closely, more vertices. Steps and falls of water that isn't simulated get rows of their own (about 0.2 m apart) whatever this is.
 		</member>
 		<member name="mesh_cross_segments" type="int" setter="set_mesh_cross_segments" getter="get_mesh_cross_segments" default="6">
 			Segments across the path. A road needs a few to follow a crowned or uneven bed; water is flat across.

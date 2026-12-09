@@ -8,6 +8,7 @@
 #include "../src/core/layer_order.h"
 #include "../src/core/river_sim.h"
 #include "../src/core/river_fall.h"
+#include "../src/core/fixed_water.h"
 #include "../src/core/river_swe.h"
 #include "../src/core/river_obstacle.h"
 #include "../src/core/river_live.h"
@@ -3447,6 +3448,79 @@ int main() {
 		CHECK(std::fabs(step - exact) < 1e-4f, "fall speed: a steep step's water moves at the free-fall speed from the lip");
 		CHECK(gentle == 1.2f && half > 1.2f && half < std::sqrt(1.5f * 1.5f + 2.f * 9.81f * 0.8f), "fall speed: gentle slopes keep the solver's speed, in between it blends");
 		CHECK(fall_speed(5.f, 1.f, 0.3f, 2.f) == 5.f && fall_speed(1.f, 1.f, 0.f, 2.f) == 1.f, "fall speed: never slower than the solver's, nothing without a drop");
+	}
+
+	{ // fixed-level water: ponds behind lips, never rises downstream, leaves a fall as a jet into the pool below
+		const std::vector<float> own = { 3.f, 2.f, 1.f, 1.8f, 1.5f };
+		const std::vector<float> pond = pond_levels(own, {});
+		const std::vector<float> capped = pond_levels(own, { 1e30f, 1e30f, 1.4f, 1e30f, 1e30f });
+		CHECK(pond[2] == 1.8f && pond[1] == 2.f && pond[0] == 3.f, "fixed water: a dip fills to its outlet, own levels above stay");
+		CHECK(capped[2] == 1.4f, "fixed water: a pond never rises over its lower bank");
+		auto run = [&](float spacing, auto bed, std::vector<FixedWaterRow> &r_rows, std::vector<float> &r_along) {
+			std::vector<float> lvl;
+			r_along.clear();
+			for (float s = 0.f; s <= 30.001f; s += spacing) {
+				r_along.push_back(s);
+				lvl.push_back(bed(s) + 1.f);
+			}
+			lvl = pond_levels(lvl, {});
+			FixedWaterParams p;
+			p.water_level = 1.f;
+			r_rows = fixed_water_rows(lvl, r_along, bed, p);
+		};
+		auto s_of = [](const std::vector<float> &al, float u) {
+			const int k = std::min((int)al.size() - 2, (int)u);
+			return al[k] + (u - k) * (al[k + 1] - al[k]);
+		};
+		auto check_fall = [&](const char *what, auto bed, float spacing, float &r_land, float &r_lip, float &r_worst_film) {
+			std::vector<FixedWaterRow> rows;
+			std::vector<float> al;
+			run(spacing, bed, rows, al);
+			bool mono = true, order = true, above = true;
+			int sheet = 0;
+			r_land = r_lip = -1.f;
+			r_worst_film = 0.f;
+			for (size_t k = 0; k < rows.size(); k++) {
+				const float s = s_of(al, rows[k].u);
+				if (k > 0) {
+					mono = mono && rows[k].y <= rows[k - 1].y + 1e-4f;
+					order = order && rows[k].u > rows[k - 1].u;
+				}
+				above = above && rows[k].y >= bed(s) - 1e-4f;
+				if (rows[k].from >= 0) {
+					if (r_lip < 0.f) r_lip = s;
+					r_land = s;
+					sheet++;
+					if (rows[k].y > 7.01f && bed(s) < 8.f) r_worst_film = std::max(r_worst_film, rows[k].y - bed(s));
+				}
+			}
+			char m[160];
+			snprintf(m, sizeof m, "fixed water (%s, %.1f m rows): never rises, rows in order, never under the bed, a jet of %d rows", what, spacing, sheet);
+			CHECK(mono && order && above && sheet >= 5, m);
+		};
+		auto cliff = [](float s) { return s < 10.f ? 10.f : 6.f; };
+		float land1, lip1, f1, land2, lip2, f2;
+		check_fall("4 m cliff", cliff, 1.f, land1, lip1, f1);
+		check_fall("4 m cliff", cliff, 0.5f, land2, lip2, f2);
+		const float throw_ = std::sqrt(9.81f * 0.7f) * std::sqrt(2.f * 3.75f / 9.81f);
+		printf("      cliff: lip at %.2f / %.2f m, lands at %.2f / %.2f m (a free jet: %.2f m out)\n", lip1, lip2, land1, land2, 10.f + throw_);
+		CHECK(std::fabs(lip1 - 10.f) < 0.15f && std::fabs(land1 - (10.f + throw_)) < 0.3f, "fixed water: the cliff's water leaves the brink and lands a free jet's throw out");
+		CHECK(std::fabs(land1 - land2) < 0.3f && std::fabs(lip1 - lip2) < 0.15f, "fixed water: the fall's shape doesn't depend on the row spacing");
+		auto face = [](float s) { return s < 10.f ? 10.f : s < 14.f ? 10.f - (s - 10.f) : 6.f; }; // 45 degrees, 4 m
+		float land3, lip3, f3;
+		check_fall("45 degree face", face, 1.f, land3, lip3, f3);
+		printf("      45 degree face: on its lower half the water at most %.2f m over it\n", f3);
+		CHECK(f3 <= 0.31f, "fixed water: lower down a face the water slides on it, thin (it leaves the brink first, like a real jet)");
+		std::vector<FixedWaterRow> rows;
+		std::vector<float> al;
+		run(1.f, [](float s) { return s < 10.f ? 6.2f : 6.f; }, rows, al);
+		bool none = true;
+		for (const FixedWaterRow &r : rows) none = none && r.from < 0;
+		CHECK(none && rows.size() == al.size(), "fixed water: a 20 cm ripple stays plain rows");
+		run(1.f, [](float s) { return 10.f - 0.2f * s; }, rows, al);
+		none = true;
+		for (size_t k = 0; k < rows.size(); k++) none = none && rows[k].from < 0 && std::fabs(rows[k].y - (11.f - 0.2f * al[k])) < 1e-4f;
+		CHECK(none && rows.size() == al.size(), "fixed water: a 20 % slope keeps its rows and levels (as before)");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

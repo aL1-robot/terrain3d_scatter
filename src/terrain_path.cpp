@@ -22,6 +22,7 @@
 #include "core/path_field.h"
 #include "core/river_sim.h"
 #include "core/river_fall.h"
+#include "core/fixed_water.h"
 #include "core/river_swe.h"
 #include "core/river_obstacle.h"
 #include "core/river_patch.h"
@@ -1320,8 +1321,8 @@ void TerrainPath::rebuild_surface_mesh() {
 		return;
 	}
 	TerrainScatter *ts = get_scatter();
-	const PackedVector3Array cl = get_centerline(std::max(0.25f, mesh_spacing));
-	const int n = cl.size();
+	PackedVector3Array cl = get_centerline(std::max(0.25f, mesh_spacing)); // water: falls add rows (further down)
+	int n = cl.size();
 	if (n < 2) {
 		surface_mesh.unref();
 		show_mesh();
@@ -1448,6 +1449,83 @@ void TerrainPath::rebuild_surface_mesh() {
 			}
 		}
 	}
+	// Fixed-level water along the centre, worked out on samples of its own (at most 0.5 m apart, whatever mesh_spacing
+	// is: a step between two rows 9 m apart was a 9 m ramp, and a row on a rock face took a height halfway down). It
+	// ponds behind every rise of its bed (a pool is flat up to its outlet), never runs uphill nor over the lower of its
+	// banks, and leaves a fall as a jet, or slides down a face steeper than that, into the pool below, on rows of its
+	// own (sc::fixed_water_rows). The rows' levels are read from it.
+	const bool rev = water_flow_direction == 1; // drawn from the mouth up: downstream is toward the first point
+	auto sd_of = [&](float s) { return rev ? along[n - 1] - s : s; }; // drawing distance <-> distance downstream
+	auto u_of = [&](float s) { // drawing distance -> a fractional row index
+		if (s <= along[0]) return 0.f;
+		if (s >= along[n - 1]) return (float)(n - 1);
+		const int k = (int)(std::upper_bound(along.begin(), along.begin() + n, s) - along.begin()) - 1;
+		const float run = along[k + 1] - along[k];
+		return (float)k + (run > 1e-6f ? (s - along[k]) / run : 0.f);
+	};
+	auto point = [&](float u) {
+		const int k = std::min(n - 2, std::max(0, (int)u));
+		return cl[k].lerp(cl[k + 1], u - (float)k);
+	};
+	std::vector<sc::FixedWaterRow> wrows;
+	std::vector<char> in_fall(n, 0);
+	float fds = 1.f;
+	if (water && !preview_build && along[n - 1] > 1e-3f) {
+		std::vector<float> cap(n); // the level at which a row spills: the lower of the highest ground on each side
+		for (int i = 0; i < n; i++) {
+			const float reach = 0.5f * ws[i] + shoulder_width + 1.f;
+			float top[2] = { -1e30f, -1e30f };
+			for (int side = 0; side < 2; side++) {
+				const float sg = side == 0 ? 1.f : -1.f;
+				for (float d = 0.25f; d <= reach; d += 0.25f) top[side] = std::max(top[side], HD(cl[i].x + sg * nrm[i].x * d, cl[i].z + sg * nrm[i].y * d, -1e30f));
+			}
+			cap[i] = std::min(top[0], top[1]) - 0.05f;
+		}
+		const float total = along[n - 1];
+		const int fn = std::max(2, (int)std::ceil(total / std::min(0.5f, total / (float)(n - 1))) + 1);
+		fds = total / (float)(fn - 1);
+		auto bed_at = [&](float sd) {
+			const Vector3 c = point(u_of(sd_of(sd)));
+			return H(c.x, c.z, c.y - get_surface_offset());
+		};
+		std::vector<float> own(fn), fcap(fn), fal(fn);
+		for (int k = 0; k < fn; k++) {
+			fal[k] = (float)k * fds;
+			const float u = u_of(sd_of(fal[k]));
+			const int i = std::min(n - 2, (int)u);
+			const float f = u - (float)i;
+			// over the bed, as much as the rows are (water depth, pools, displacement, a branch's join)
+			own[k] = bed_at(fal[k]) + (lvl[i] - bed[i]) + ((lvl[i + 1] - bed[i + 1]) - (lvl[i] - bed[i])) * f;
+			fcap[k] = cap[i] + (cap[i + 1] - cap[i]) * f;
+		}
+		sc::FixedWaterParams fp;
+		fp.water_level = water_level;
+		wrows = sc::fixed_water_rows(sc::pond_levels(own, fcap), fal, bed_at, fp);
+		auto y_at = [&](float sd) { // the surface between its rows
+			const float uf = sd / fds;
+			const int m = (int)wrows.size();
+			int j = (int)(std::upper_bound(wrows.begin(), wrows.end(), uf, [](float v, const sc::FixedWaterRow &r) { return v < r.u; }) - wrows.begin()) - 1;
+			if (j < 0) return wrows[0].y;
+			if (j >= m - 1) return wrows[m - 1].y;
+			const float run = wrows[j + 1].u - wrows[j].u;
+			return wrows[j].y + (wrows[j + 1].y - wrows[j].y) * (run > 1e-6f ? (uf - wrows[j].u) / run : 0.f);
+		};
+		for (int i = 0; i < n; i++) lvl[i] = y_at(sd_of(along[i]));
+		for (size_t j = 0; j < wrows.size();) { // rows on a fall make way for the fall's own rows
+			if (wrows[j].from < 0) {
+				j++;
+				continue;
+			}
+			size_t e = j;
+			while (e + 1 < wrows.size() && wrows[e + 1].from == wrows[j].from) e++;
+			const float a = wrows[j].u * fds - 0.05f, b = wrows[e].u * fds + 0.05f;
+			for (int i = 0; i < n; i++) {
+				const float sd = sd_of(along[i]);
+				if (sd >= a && sd <= b) in_fall[i] = 1;
+			}
+			j = e + 1;
+		}
+	}
 	for (int i = 0; i < n; i++) {
 		const float hw = 0.5f * ws[i];
 		if (!water || preview_build) { // P6 preview: the channel isn't carved here yet, a fixed width
@@ -1490,6 +1568,77 @@ void TerrainPath::rebuild_surface_mesh() {
 		if (turn > 0.f) el[i] = std::min(el[i], radius);
 		else er[i] = std::min(er[i], radius);
 	}
+	std::vector<float> speeds = flow_speeds_along(n);
+	bool falls = false;
+	for (const sc::FixedWaterRow &r : wrows) falls = falls || r.from >= 0;
+	if (falls) {
+		struct PlanRow {
+			float s; // drawing distance
+			int row; // a row of the path, or -1: a fall's
+			float y;
+		};
+		std::vector<PlanRow> plan;
+		for (int i = 0; i < n; i++)
+			if (!in_fall[i]) plan.push_back({ along[i], i, lvl[i] });
+		for (const sc::FixedWaterRow &r : wrows)
+			if (r.from >= 0) plan.push_back({ sd_of(r.u * fds), -1, r.y });
+		std::stable_sort(plan.begin(), plan.end(), [](const PlanRow &a, const PlanRow &b) { return a.s < b.s; });
+		const int m = (int)plan.size();
+		std::vector<int> before(m, -1), after(m, -1); // the nearest path rows on each side of a fall's row
+		for (int q = 0, last = -1; q < m; q++) {
+			if (plan[q].row >= 0) last = plan[q].row;
+			before[q] = last;
+		}
+		for (int q = m - 1, next = -1; q >= 0; q--) {
+			if (plan[q].row >= 0) next = plan[q].row;
+			after[q] = next;
+		}
+		PackedVector3Array cl2;
+		std::vector<Vector2> nrm2;
+		std::vector<float> along2, el2, er2, lvl2, sp2;
+		for (int q = 0; q < m; q++) {
+			const PlanRow &r = plan[q];
+			if (r.row >= 0) {
+				const int i = r.row;
+				cl2.push_back(cl[i]);
+				nrm2.push_back(nrm[i]);
+				along2.push_back(along[i]);
+				el2.push_back(el[i]);
+				er2.push_back(er[i]);
+				lvl2.push_back(lvl[i]);
+				sp2.push_back(speeds[i]);
+				continue;
+			}
+			const float u = u_of(r.s);
+			const int k = std::min(n - 2, std::max(0, (int)u));
+			const float f = u - (float)k;
+			const Vector3 c = point(u);
+			Vector2 nr = nrm[k] + (nrm[k + 1] - nrm[k]) * f;
+			nr = nr.length() > 1e-6f ? nr.normalized() : nrm[k];
+			// across: eased from the water's width just above the fall to its width just below (measured against the
+			// face, rows were pinched on it and flared in the pool, and the edge went saw-toothed down a cascade)
+			const int a = before[q] >= 0 ? before[q] : after[q], b = after[q] >= 0 ? after[q] : before[q];
+			const float span = along[b] - along[a];
+			float t = std::fabs(span) > 1e-4f ? std::min(1.f, std::max(0.f, (r.s - along[a]) / span)) : 0.f;
+			t = t * t * (3.f - 2.f * t);
+			const float ext[2] = { el[a] + (el[b] - el[a]) * t, er[a] + (er[b] - er[a]) * t };
+			cl2.push_back(c);
+			nrm2.push_back(nr);
+			along2.push_back(r.s);
+			el2.push_back(ext[0]);
+			er2.push_back(ext[1]);
+			lvl2.push_back(r.y);
+			sp2.push_back(speeds[k] + (speeds[k + 1] - speeds[k]) * f);
+		}
+		cl = cl2;
+		n = cl.size();
+		nrm.swap(nrm2);
+		along.swap(along2);
+		el.swap(el2);
+		er.swap(er2);
+		lvl.swap(lvl2);
+		speeds.swap(sp2);
+	}
 	// P3: how steep the water is along the path (rapids, waterfalls): grade of the level, 1 at 45 degrees
 	std::vector<float> steep(n, 0.f);
 	if (water) {
@@ -1499,11 +1648,12 @@ void TerrainPath::rebuild_surface_mesh() {
 			const float run = along[b] - along[a];
 			g[i] = run > 1e-4f ? std::fabs(lvl[b] - lvl[a]) / run : 0.f;
 		}
-		const int win = std::max(1, (int)std::lround(2.f / std::max(0.25f, mesh_spacing))); // about +-2 m
+		const float win = 2.f + 0.5f * std::max(0.25f, mesh_spacing); // about +-2 m (in metres: a fall's rows are closer)
 		for (int i = 0; i < n; i++) {
 			float s = 0.f;
 			int c = 0;
-			for (int k = std::max(0, i - win); k <= std::min(n - 1, i + win); k++, c++) s += g[k];
+			for (int k = i; k >= 0 && along[i] - along[k] <= win; k--, c++) s += g[k];
+			for (int k = i + 1; k < n && along[k] - along[i] <= win; k++, c++) s += g[k];
 			steep[i] = std::min(1.f, s / (float)c); // a 100 % grade (45 degrees) = 1
 		}
 	}
@@ -1513,7 +1663,6 @@ void TerrainPath::rebuild_surface_mesh() {
 	st->begin(Mesh::PRIMITIVE_TRIANGLES);
 	if (water) st->set_custom_format(0, SurfaceTool::CUSTOM_RGBA_FLOAT); // flow x, flow y (UV2 space), speed, steepness
 	const float uvs = std::max(0.01f, uv_scale);
-	const std::vector<float> speeds = flow_speeds_along(n);
 	// whitewater of fixed-level water: made on steep stretches, carried on with the flow and fading (about 8 m), so it
 	// trails into the pool below a rapid instead of stopping where the slope does
 	std::vector<float> white(n, 0.f);
