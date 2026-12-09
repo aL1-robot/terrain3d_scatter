@@ -611,11 +611,15 @@ run. When the scene is saved it is written to `scatter_path_meshes/scatter_mesh_
 [data folder](#data-files) (not into the scene, which would make the `.tscn` large); the scene points at that file.
 
 - Road: a ribbon over the flat width (`mesh_extra_width`, `mesh_offset`).
-- Water: a surface `water_level` above the bed, reaching under the banks.
+- Water: a surface `water_level` above the bed, reaching under the banks. Without a simulation it still behaves like
+  water: it pools flat behind every rise in the bed (never higher than the lower bank), never runs uphill, and goes
+  over a step or fall as a free-falling jet, or as a thin sheet down a face, into the pool below.
 - `mesh_material`: empty uses a grey road material or the bundled river shader
   (`addons/terrain3d_scatter/materials/river_water.tres`).
 - `mesh_spacing`, `mesh_cross_segments`, `uv_scale`: resolution and UVs (UV.x across, UV.y along; UV2 in metres;
-  vertex alpha fades to the edges). `rebuild_mesh_now` rebuilds manually.
+  vertex alpha fades to the edges). `rebuild_mesh_now` rebuilds manually. Steps and falls of water that isn't
+  simulated get extra rows of their own (about 0.2 m apart) whatever `mesh_spacing` is; a spacing of 1-2 m keeps the
+  water's edge smooth next to them.
 
 The river shader provides depth-based absorption, refraction, Fresnel reflection, flowing waves, foam, caustics, foam that streaks and tears with the current,
 rapids on steep stretches and waterfalls on very steep ones. Each river can look different through its **Water**
@@ -877,6 +881,9 @@ up: call `clear_all()` first.
 - **0.9.0, foam and step speed:** carried foam fades within `water_foam_lifetime` (5 s; about 14 s looks like before).
   The faster water on steps is written into the water mesh: press **Simulate again** on a river simulated before
   0.9.0 to get it.
+- **0.9.0, water that isn't simulated:** it now pools behind steps and goes over falls. Water on a bumpy bed fills small
+  hollows instead of dipping into them. The new shape is built the next time the mesh is rebuilt (`rebuild_mesh_now`
+  or Scatter all).
 
 - **Profiles moved to the areas.** `TerrainScatter.profile` and `whole_terrain_without_volumes` are no longer shown
   or saved. When a scene from an earlier build is opened (or run), the node's profile is given to every Scatter area
