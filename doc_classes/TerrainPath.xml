@@ -316,8 +316,8 @@
 		<member name="water_rapids" type="float" setter="set_water_rapids" getter="get_water_rapids" default="1.0">
 			Multiplier on the whitewater on steep or fast stretches.
 		</member>
-		<member name="water_refraction" type="float" setter="set_water_refraction" getter="get_water_refraction" default="1.0">
-			Multiplier on how much the waves bend the view of the bed.
+		<member name="water_refraction" type="float" setter="set_water_refraction" getter="get_water_refraction" default="1.333">
+			Index of refraction of this river's water, for the addon's river shader: 1.333 is fresh water (20 °C), 1.0 bends nothing and reflects nothing. It sets how the waves bend the view of the bed (physical: the bed shifts by about depth × wave slope × 0.25, a few centimetres in a knee-deep stream) and how much the surface reflects (Fresnel). Up to 0.9.0 this was a multiplier (1 = the material's value); a value saved then is now read as the index (below 1 = no refraction).
 		</member>
 		<member name="water_reflectivity" type="float" setter="set_water_reflectivity" getter="get_water_reflectivity" default="1.0">
 			Multiplier on the reflections (Fresnel).

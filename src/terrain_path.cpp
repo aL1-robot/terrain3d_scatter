@@ -1004,7 +1004,9 @@ void TerrainPath::push_water_params() {
 	set("wave_size_mult", water_wave_size);
 	set("foam_mult", water_foam);
 	set("rapids_mult", water_rapids);
-	set("refraction_mult", water_refraction);
+	// W1: the index of refraction itself; a material made from an older copy of the shader has the multiplier instead
+	if (sm->get_shader()->get_code().contains("river_ior")) set("river_ior", water_refraction);
+	else set("refraction_mult", 1.f);
 	set("reflectivity_mult", water_reflectivity);
 	set("caustics_mult", water_caustics);
 	set("shore_mult", water_shore_softness);
@@ -3720,7 +3722,7 @@ void TerrainPath::_bind_methods() {
 	SP_BIND_RANGE(water_wave_size, Variant::FLOAT, "0.1,5,0.01,or_greater")
 	SP_BIND_RANGE(water_foam, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_rapids, Variant::FLOAT, "0,3,0.01,or_greater")
-	SP_BIND_RANGE(water_refraction, Variant::FLOAT, "0,3,0.01,or_greater")
+	SP_BIND_RANGE(water_refraction, Variant::FLOAT, "1,2,0.001")
 	SP_BIND_RANGE(water_reflectivity, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_caustics, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_shore_softness, Variant::FLOAT, "0,5,0.01,or_greater")

@@ -159,7 +159,7 @@ private:
 	float water_wave_size = 1.f;
 	float water_foam = 1.f;
 	float water_rapids = 1.f;
-	float water_refraction = 1.f;
+	float water_refraction = 1.333f; // index of refraction (was a multiplier before W1)
 	float water_reflectivity = 1.f;
 	float water_caustics = 1.f;
 	float water_shore_softness = 1.f;
