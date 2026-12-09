@@ -1,4 +1,4 @@
-# Builds the GDExtension for Linux and Windows and packages a ready-to-use addon zip,
+# Builds the GDExtension for Linux, Windows and Android (arm64) and packages a ready-to-use addon zip,
 # so users copy addons/terrain3d_scatter into their project without building anything.
 #   push / pull request / manual run -> the zip is a workflow artifact (Actions tab -> run -> Artifacts)
 #   push a tag like v1.0.0           -> the zip is also attached to a draft GitHub Release; write the notes, then publish it
@@ -24,6 +24,7 @@ jobs:
         include:
           - { name: linux, os: ubuntu-22.04, platform: linux, arch: x86_64 } # older glibc = runs on more distros
           - { name: windows, os: windows-latest, platform: windows, arch: x86_64 }
+          - { name: android, os: ubuntu-22.04, platform: android, arch: arm64 } # phones/tablets
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +37,13 @@ jobs:
 
       - name: Install SCons
         run: python -m pip install scons
+
+      - name: Android NDK
+        if: matrix.name == 'android'
+        shell: bash
+        run: |
+          # the Ubuntu runner image ships an NDK; godot-cpp reads ANDROID_NDK_ROOT
+          echo "ANDROID_NDK_ROOT=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}" >> "$GITHUB_ENV"
 
       - name: Build (debug, used by the editor)
         shell: bash
@@ -113,3 +121,4 @@ jobs:
           fail_on_unmatched_files: true # never a release without the zip
           draft: true # not public until you've written the notes and pressed Publish
           generate_release_notes: true
+          
