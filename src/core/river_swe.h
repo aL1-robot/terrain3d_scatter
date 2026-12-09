@@ -45,6 +45,18 @@ inline float foam_left(float p_age, float p_life) {
 	const float e3 = 0.049787068f; // e^-3
 	return std::max(0.f, (std::exp(-3.f * p_age / p_life) - e3) / (1.f - e3));
 }
+// The speed the water mesh draws on a steep drop (F6). The solver's speed is horizontal and its water slides: over a step it
+// can't fall, so a 0.5-1 m step showed 1-2 m/s where falling water reaches 3-4.5. Water leaving the lip at p_v0 and p_drop
+// metres lower moves at sqrt(v0^2 + 2 g drop) (free fall, energy kept). Blended in by the drop's slope p_slope (rise over
+// run): none up to 0.5 (27 deg: sliding water, slowed by the bed, which the solver gets right), all from 1.2 (50 deg: it
+// falls). The caller measures only the step itself (TerrainPath: at most 1.5 m back). Never slower than p_v.
+inline float fall_speed(float p_v, float p_v0, float p_drop, float p_slope) {
+	if (p_drop <= 0.f) return p_v;
+	const float t = std::min(1.f, std::max(0.f, (p_slope - 0.5f) / 0.7f));
+	const float w = t * t * (3.f - 2.f * t);
+	return std::max(p_v, p_v + (std::sqrt(p_v0 * p_v0 + 2.f * 9.81f * p_drop) - p_v) * w);
+}
+
 // The factor on the solver's foam: what the lifetime leaves over what the solver left (capped, so the faint foam far
 // downstream isn't magnified into noise by a long lifetime). river_water.gdshader: keep alike.
 inline float foam_relife(float p_age, float p_life, float p_decay = SweParams().foam_decay) {

@@ -3438,6 +3438,17 @@ int main() {
 		CHECK(foam_relife(0.f, 0.f) == 0.f && foam_relife(30.f, 30.f) <= 4.f, "foam lifetime: 0 s = no carried foam; the factor stays capped");
 	}
 
+	{ // fall speed (F6): a step's water is drawn at the speed it gains falling from the lip; sliding water keeps the solver's
+		const float step = fall_speed(1.2f, 1.5f, 0.7f, 1.4f); // a 0.7 m drop over 0.5 m, 1.5 m/s at the lip, solver 1.2 m/s
+		const float exact = std::sqrt(1.5f * 1.5f + 2.f * 9.81f * 0.7f);
+		const float gentle = fall_speed(1.2f, 1.5f, 0.2f, 0.2f); // 11 deg: sliding
+		const float half = fall_speed(1.2f, 1.5f, 0.8f, 0.8f); // 39 deg: part way
+		printf("      fall speed: 0.7 m step %.2f m/s (free fall %.2f), 11 deg slope %.2f, 39 deg %.2f, solver 1.2\n", step, exact, gentle, half);
+		CHECK(std::fabs(step - exact) < 1e-4f, "fall speed: a steep step's water moves at the free-fall speed from the lip");
+		CHECK(gentle == 1.2f && half > 1.2f && half < std::sqrt(1.5f * 1.5f + 2.f * 9.81f * 0.8f), "fall speed: gentle slopes keep the solver's speed, in between it blends");
+		CHECK(fall_speed(5.f, 1.f, 0.3f, 2.f) == 5.f && fall_speed(1.f, 1.f, 0.f, 2.f) == 1.f, "fall speed: never slower than the solver's, nothing without a drop");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

@@ -103,6 +103,8 @@ instance uniform vec3 river_absorption = vec3(-1.0);
 instance uniform vec3 river_scatter = vec3(-1.0); // linear colour
 instance uniform float river_turbidity = -1.0;
 instance uniform float debug_view = 0.0;
+/** Multiplier on how fast water moves where it drops: steps, chutes and falls (TerrainPath water_fall_speed). */
+instance uniform float fall_speed_mult = 1.0; // (Godot allows 16 instance uniforms: this is the 16th)
 
 // live interaction (set by the addon): r wave height, g foam. The texture repeats every live_size metres of the world, so a
 // wave stays where it is however the camera moves; live_rect is the part of the world it holds now.
@@ -254,10 +256,14 @@ void fragment() {
 	// nearest its own speed. Within a band everything moves together, so fast water (chutes, below a fall) moves fast
 	// without the streaks a speed that changes from pixel to pixel tears into a moving pattern.
 	float vis = min(speed, max_flow_speed);
-	float band = vis < 0.8 ? vis / 0.8 : (vis < 2.2 ? 1.0 + (vis - 0.8) / 1.4 : 2.0 + min(1.0, (vis - 2.2) / 3.8));
-	int band0 = min(int(band), 2);
+	// F7: where the water drops (the surface steeper than about 19 to 42 degrees) it is drawn faster by the river's
+	// fall_speed_mult. Only that reaches the 12 m/s band: at 1 everything stays at most 6 m/s, as before.
+	float drop_w = smoothstep(0.35, 0.9, steep);
+	vis = min(vis, 6.0) * mix(1.0, max(0.0, fall_speed_mult), drop_w);
+	float band = vis < 0.8 ? vis / 0.8 : (vis < 2.2 ? 1.0 + (vis - 0.8) / 1.4 : (vis < 6.0 ? 2.0 + (vis - 2.2) / 3.8 : 3.0 + min(1.0, (vis - 6.0) / 6.0)));
+	int band0 = min(int(band), 3);
 	float band_w = clamp(band - float(band0), 0.0, 1.0);
-	const float BANDS[4] = float[](0.0, 0.8, 2.2, 6.0);
+	const float BANDS[5] = float[](0.0, 0.8, 2.2, 6.0, 12.0);
 	vec2 flow = fdir * BANDS[band0] * flow_cycle;
 	vec2 flow_b = fdir * BANDS[band0 + 1] * flow_cycle;
 	float t = TIME / flow_cycle;
@@ -441,7 +447,7 @@ void fragment() {
 		float amount = clamp(rapids_mult * rapids_foam / 0.6, 0.0, 1.5);
 		vec2 side = pow(abs(surf_n.xz), vec2(3.0)) + 1e-5; // seen along x or along z, blended between
 		side /= side.x + side.y;
-		float ft = TIME * fall_speed * clamp(flow_speed_mult, 0.2, 1.6);
+		float ft = TIME * fall_speed * clamp(flow_speed_mult, 0.2, 1.6) * max(0.0, fall_speed_mult);
 		float f = fall_strands(surf_w.z, surf_w.y, ft) * side.x + fall_strands(surf_w.x + 13.7, surf_w.y, ft) * side.y;
 		float white = smoothstep(0.62 - 0.5 * min(1.0, amount), 1.0 - 0.28 * min(1.0, amount), f + 0.12 * cover);
 		float ff = clamp(amount, 0.0, 1.0) * (0.42 + 0.58 * white); // torn white over milky water

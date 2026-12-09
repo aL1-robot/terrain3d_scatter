@@ -1005,6 +1005,7 @@ void TerrainPath::push_water_params() {
 	set("foam_mult", water_foam);
 	set("rapids_mult", water_rapids);
 	if (sm->get_shader()->get_code().contains("foam_lifetime")) set("foam_lifetime", water_foam_lifetime); // F1
+	if (sm->get_shader()->get_code().contains("fall_speed_mult")) set("fall_speed_mult", water_fall_speed); // F7
 	// W1: the index of refraction itself; a material made from an older copy of the shader has the multiplier instead
 	if (sm->get_shader()->get_code().contains("river_ior")) set("river_ior", water_refraction);
 	else set("refraction_mult", 1.f);
@@ -3221,14 +3222,43 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 					gz = (sat(x, z + 1, surf[i]) - sat(x, z - 1, surf[i])) / (2.f * S.cell);
 				}
 				const float steep = std::min(1.f, std::sqrt(gx * gx + gz * gz));
-				const float sp = std::sqrt(fu[i] * fu[i] + fv[i] * fv[i]);
+				float sp = std::sqrt(fu[i] * fu[i] + fv[i] * fv[i]);
+				// F6: on a steep drop the water falls (the solver's water only slides): up the current to the lip of the
+				// step this vertex is on (surface steeper than 27 deg, at most 1.5 m back: a longer steep run is a chute,
+				// where the water slides and the bed holds it back), and the speed it gains falling from there
+				if (wet[i] && sp > 0.05f) {
+					float px = (float)x, pz = (float)z, ux = fu[i] / sp, uz = fv[i] / sp;
+					int lip = i, run = 0;
+					const int reach = std::max(1, (int)std::lround(1.5f / S.cell));
+					for (int k = 0; k < reach; k++) {
+						px -= ux;
+						pz -= uz;
+						const int xx = (int)std::lround(px), zz = (int)std::lround(pz);
+						if (!in(xx, zz)) break;
+						const int j = S.idx(xx, zz);
+						if (j == lip) continue;
+						if (!wet[j] || (surf[j] - surf[lip]) < 0.5f * S.cell) break; // not steep any more: lip is the top
+						lip = j;
+						run = k + 1;
+						const float sj = std::sqrt(fu[j] * fu[j] + fv[j] * fv[j]);
+						if (sj > 0.05f) {
+							ux = fu[j] / sj;
+							uz = fv[j] / sj;
+						}
+					}
+					if (run > 0) {
+						const float drop = surf[lip] - surf[i];
+						sp = sc::fall_speed(sp, std::sqrt(fu[lip] * fu[lip] + fv[lip] * fv[lip]), drop, drop / (run * S.cell));
+					}
+				}
 				const float foam = foam_c[i];
 				const float agitated = i < (int)F.agit.size() ? F.agit[i] : 0.f;
 				const float age = i < (int)F.age.size() ? F.age[i] : 0.f;
 				st->set_uv(Vector2(wx, wz) / uvs);
 				st->set_uv2(Vector2(wx, wz)); // metres, world X / Z: the flow below is in the same frame
 				st->set_color(Color(1.f, 1.f, 1.f, 1.f)); // the simulation already slows the banks
-				st->set_custom(0, sp > 1e-4f ? Color(fu[i] / sp, fv[i] / sp, -(sp + 0.001f), steep) : Color(1.f, 0.f, -0.001f, steep));
+				const float sp_sim = std::sqrt(fu[i] * fu[i] + fv[i] * fv[i]);
+				st->set_custom(0, sp_sim > 1e-4f ? Color(fu[i] / sp_sim, fv[i] / sp_sim, -(sp + 0.001f), steep) : Color(1.f, 0.f, -0.001f, steep));
 				st->set_custom(1, Color(foam, wet[i] ? S.d[i] : 0.f, agitated, age + 1.f)); // z: agitation (the shader's whitewater), w: foam age + 1 (s; 0 = before 0.10)
 				// the normal from the shared surface's slope, so two rivers meeting get the same normals at the join (no seam)
 				st->set_normal(Vector3(-gx, 1.f, -gz).normalized());
@@ -3734,6 +3764,7 @@ void TerrainPath::_bind_methods() {
 	SP_BIND_RANGE(water_foam, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_rapids, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_foam_lifetime, Variant::FLOAT, "0,30,0.1,or_greater,suffix:s")
+	SP_BIND_RANGE(water_fall_speed, Variant::FLOAT, "0,4,0.01,or_greater")
 	SP_BIND_RANGE(water_refraction, Variant::FLOAT, "1,2,0.001")
 	SP_BIND_RANGE(water_reflectivity, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_caustics, Variant::FLOAT, "0,3,0.01,or_greater")
