@@ -848,6 +848,7 @@ void TerrainScatter::load_color() {
 void TerrainScatter::save_color() {
 	if (refuse_writes()) return;
 	if (!color_dirty || !Engine::get_singleton()->is_editor_hint()) return;
+	if (!file_flush) return; // N1: kept in memory until the scene (and with it the terrain) is saved: flush_data_files
 	const String path = get_color_path();
 	if (path.is_empty()) return; // the delta's warning covers it
 	if (color.empty()) {

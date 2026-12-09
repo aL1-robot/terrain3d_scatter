@@ -261,6 +261,21 @@ private:
 	std::set<std::pair<int, int>> reconcile_queued;
 	float ground_reach = 0.f; // widest reach of a mound / paint seen in the last snapshot (m)
 	void reconcile_ground();
+	// N1 safety net for scattered instances: recorded cells of a mesh that no enabled Scatter / Patch area (of any node on
+	// the terrain) using that mesh can reach any more are redone, which clears them (an area deleted while the cleanup
+	// could not run, e.g. the scene was closed first). Keys already queued are remembered, so nothing loops.
+	std::set<sc::CellKey> reconcile_inst_queued;
+	void reconcile_instances();
+	// N1: cells a removed area or path left behind. Redone even with auto_update off or paused: removing something always
+	// takes back what it made. Areas removed while auto_update was off are remembered, so an undo puts their result back too.
+	std::set<std::pair<int, int>> removal_dirty;
+	std::set<uint64_t> removed_shape_ids;
+	void mark_removed_cells(const std::set<std::pair<int, int>> &p_cells, const char *p_reason);
+	void process_removals();
+	// N1: the data files (record, terrain changes, paint, colour) are written only when the scene is saved, together with
+	// the terrain (Terrain3D saves its data then too), so the two always match: closing without saving drops both.
+	bool file_flush = false;
+	void flush_data_files();
 	// D7: TerrainScatter nodes on p_terrain (also works while this node is leaving the tree), without p_exclude.
 	static std::vector<TerrainScatter *> nodes_on_terrain(Object *p_terrain, const TerrainScatter *p_exclude);
 	std::set<uint64_t> partner_records_touched; // other nodes whose record this node updated (saved when the run ends)

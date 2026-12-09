@@ -896,10 +896,7 @@ void TerrainScatter::check_scene_copy(bool p_after_save) {
 // New ids for this node and the areas and paths saved in the same scene, each with a copy of its data files, so the
 // original scene and this copy no longer share them. Path meshes are copied by their next save (write_mesh_file).
 void TerrainScatter::become_copy(const String &p_original) {
-	save_record(); // what is in memory goes to the files being copied
-	save_delta();
-	save_paint();
-	save_color();
+	flush_data_files(); // what is in memory goes to the files being copied (this runs as the scene is saved)
 	auto new_id = [&](uint64_t p_salt) {
 		const uint64_t a = Time::get_singleton()->get_ticks_usec() ^ ((uint64_t)UtilityFunctions::randi() << 20) ^ (uint64_t)get_instance_id() ^ (p_salt << 7);
 		return String::num_uint64(sc::splitmix64(a), 16).lpad(16, "0");
@@ -1206,6 +1203,7 @@ void TerrainScatter::track_volumes() {
 		if (v->is_scatter()) collect_owned_ids(v->get_profile().is_valid() ? v->get_profile() : profile, rec.mesh_ids);
 		else if (v->is_patch()) collect_owned_ids(v->get_profile(), rec.mesh_ids);
 		rec.mode = v->get_mode();
+		if (removed_shape_ids.erase(id)) mark_removed_cells(cells_of(rec.bounds.grow(ground_reach)), "a removed area came back"); // N1 (undo)
 		if (volume_records.find(id) == volume_records.end() && volumes_initialized) {
 			appeared = true;
 			if (v->is_protect() && editor && auto_update) dirty_other_nodes(cells_of(rec.bounds), "a protect-terrain area was added"); // D5
@@ -1214,20 +1212,23 @@ void TerrainScatter::track_volumes() {
 	}
 
 	reconcile_ground();
+	reconcile_instances(); // N1
 	bool removed = false;
 	for (auto it = volume_records.begin(); it != volume_records.end();) {
 		if (alive.count(it->first)) {
 			++it;
 			continue;
 		}
-		if (editor && auto_update && terrain && it->second.bounds.size != Vector3()) {
+		if (editor && terrain && it->second.bounds.size != Vector3()) { // N1: whatever auto_update says
 			const float cs = T3D_CELL * (float)(double)terrain->call("get_vertex_spacing");
 			const AABB &a = it->second.bounds;
 			int x0 = (int)Math::floor(a.position.x / cs) - 1, x1 = (int)Math::floor((a.position.x + a.size.x) / cs) + 1;
 			int z0 = (int)Math::floor(a.position.z / cs) - 1, z1 = (int)Math::floor((a.position.z + a.size.z) / cs) + 1;
 			if ((int64_t)(x1 - x0 + 1) * (z1 - z0 + 1) <= 4000000) {
+				std::set<std::pair<int, int>> gone;
 				for (int cz = z0; cz <= z1; cz++)
-					for (int cx = x0; cx <= x1; cx++) dirty.insert({ cx, cz });
+					for (int cx = x0; cx <= x1; cx++) gone.insert({ cx, cz });
+				mark_removed_cells(gone, "a volume was removed");
 				for (int mid : it->second.mesh_ids) extra_clear_ids.insert(mid);
 				if (it->second.mode == 2) dirty_other_nodes(cells_of(a), "a protect-terrain area was removed"); // D5
 				removed = true;
@@ -2716,6 +2717,7 @@ void TerrainScatter::clear_all() {
 // ------------------------------------------------------------------ B5a: deleting the node removes its scatter
 void TerrainScatter::_notification(int p_what) {
 	if (p_what == NOTIFICATION_EDITOR_PRE_SAVE) { // 0.9.0: older files into their subfolders, as the scene is saved
+		flush_data_files(); // N1: the data files are written with the terrain, never before
 		move_legacy_files();
 		const String cur = own_scene_path(); // (Save As: still the old name here; checked after the save)
 		if (!cur.is_empty()) saved_scene = cur;
@@ -2853,7 +2855,6 @@ void TerrainScatter::remove_scattered(Object *p_terrain) {
 // The node came back (Ctrl+Z on the delete): the instances were removed with it, so scatter again.
 void TerrainScatter::_restore_after_removal() {
 	if (!is_inside_tree()) return;
-	record_loaded = false; // reload the record: the delete cleanup saved it without this node's cells
 	connect_terrain();
 	connect_volumes();
 	resync_watchers();
@@ -3244,7 +3245,7 @@ void TerrainScatter::finish_run() {
 	last_instance_count = run_instances;
 	stream_dirty = true; // S1: the terrain or the settings changed
 	stream_cleared = false; // and a Clear all is over: streamed layers come back with the stored ones
-	if (dirty.empty() && pending.empty()) extra_clear_ids.clear();
+	if (dirty.empty() && pending.empty() && removal_dirty.empty()) extra_clear_ids.clear(); // N1: not while removals wait
 	last_batch_snap.reset(); // S2: the next run starts from a fresh snapshot
 	dyn_batch_cells = batch_cells; // and with normal batches
 	reset_progress();
@@ -3284,6 +3285,7 @@ void TerrainScatter::_process(double p_delta) {
 		track_volumes(); // refresh footprints, notice removed / returned volumes
 		refresh_all_warnings();
 	}
+	process_removals(); // N1
 	// debounce terrain/volume edits into pending cells (held while paused)
 	const uint64_t now_usec = Time::get_singleton()->get_ticks_usec();
 	if (!dirty.empty() && auto_update && !paused && !sculpt_live_id) { // E1: not while a stroke is being painted
@@ -3435,10 +3437,7 @@ String TerrainScatter::data_file(const char *p_sub, const String &p_name) const 
 // in memory is written first, where it was read from, and is then known by its new place, so nothing is read again.
 void TerrainScatter::move_legacy_files() {
 	if (is_read_only() || !Engine::get_singleton()->is_editor_hint()) return;
-	save_record();
-	save_delta();
-	save_paint();
-	save_color();
+	flush_data_files();
 	const String dir = get_data_dir();
 	int moved = 0;
 	auto move = [&](const String &p_from, const char *p_sub) {
@@ -3496,10 +3495,7 @@ void TerrainScatter::set_data_directory(const String &p) {
 		for (TerrainArea *v : find_volumes()) r.push_back(get_strokes_path(v->get_area_uid()));
 	};
 	if (move) {
-		save_record();
-		save_delta();
-		save_paint();
-		save_color();
+		flush_data_files();
 		files(before);
 	}
 	data_directory = nd;
@@ -3553,9 +3549,22 @@ void TerrainScatter::load_record() {
 	}
 }
 
+// N1: writes everything waiting in memory. Called as the scene is saved (Terrain3D writes its data at the same moment) and
+// when the files are copied or moved; never after a run, so the files never describe a terrain that wasn't saved.
+void TerrainScatter::flush_data_files() {
+	const bool was = file_flush;
+	file_flush = true;
+	save_record();
+	save_delta();
+	save_paint();
+	save_color();
+	file_flush = was;
+}
+
 void TerrainScatter::save_record() {
 	if (refuse_writes()) return;
 	if (!record_dirty || !Engine::get_singleton()->is_editor_hint()) return;
+	if (!file_flush) return; // N1: kept in memory until the scene (and with it the terrain) is saved: flush_data_files
 	const String path = get_record_path();
 	if (path.is_empty()) {
 		if (!record_unsaved_warned) {
@@ -3692,11 +3701,10 @@ void TerrainScatter::end_recording(const String &p_suffix) {
 void TerrainScatter::end_run_cleanup(const String &p_suffix) {
 	end_recording(p_suffix);
 	allow_overwrite = false;
-	if (!is_preview_active()) { // not after every low-density preview while a slider is dragged
-		save_record();
-		save_delta();
-		save_paint();
-		save_color();
+	// N1: the run changed the terrain and this node's data in memory; both are written when the scene is saved. Make
+	// sure the editor asks to save it (a run without an undo step would not), else closing Godot would drop the run.
+	if ((record_dirty || delta_dirty || paint_dirty || color_dirty) && Engine::get_singleton()->is_editor_hint() && is_inside_tree()) {
+		if (EditorInterface *ei = EditorInterface::get_singleton()) ei->call_deferred("mark_scene_as_unsaved");
 	}
 }
 
@@ -3798,11 +3806,39 @@ void TerrainScatter::on_shape_exit(TerrainArea *p_shape) {
 	}
 	if (p_shape->is_protect()) dirty_other_nodes(cells, "a protect-terrain area was removed");
 	mark_dependents(all); // E1
-	mark_cells_dirty(cells, p_shape->is_path() ? "a path was removed" : "a volume was removed");
+	mark_removed_cells(cells, p_shape->is_path() ? "a path was removed" : "a volume was removed");
+	// N1: with nothing re-scattering by itself, an undo that brings the shape back puts its result back too
+	if (!auto_update || paused) removed_shape_ids.insert(p_shape->get_instance_id());
+}
+
+// N1: removing an area or path always takes back what it made, also with auto_update off or paused (only its cells are
+// redone). With auto_update on they join the normal dirty cells (same throttle); else they are queued right away.
+void TerrainScatter::mark_removed_cells(const std::set<std::pair<int, int>> &p_cells, const char *p_reason) {
+	if (p_cells.empty()) return;
+	removal_dirty.insert(p_cells.begin(), p_cells.end());
+	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': ", p_reason, ", ", (int64_t)p_cells.size(), " cell(s) to redo.");
+}
+
+void TerrainScatter::process_removals() {
+	if (removal_dirty.empty() || sculpt_live_id || refuse_writes()) return;
+	if (auto_update && !paused) {
+		const bool was_empty = dirty.empty();
+		dirty.insert(removal_dirty.begin(), removal_dirty.end());
+		dirty_timer = was_empty ? SETTINGS_THROTTLE_SEC : std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
+		removal_dirty.clear();
+		return;
+	}
+	std::set<std::pair<int, int>> cells;
+	cells.swap(removal_dirty);
+	cascade_dirty(cells); // D7: later nodes whose rules point at this node redo these cells too
+	restarted_cells += drop_stale_batch_cells(cells);
+	begin_run_if_idle(pending.empty() && !batch, run_start_usec, run_instances);
+	for (const auto &c : nearest_first(cells)) queue_cell(c.first, c.second);
+	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': ", (int64_t)cells.size(), " cell(s) of removed areas redone (auto_update off or paused).");
 }
 
 void TerrainScatter::reconcile_ground() {
-	if (!Engine::get_singleton()->is_editor_hint() || !auto_update) return;
+	if (!Engine::get_singleton()->is_editor_hint()) return; // N1: also with auto_update off: nothing may stay behind
 	if (terrain_delta().empty() && terrain_paint().empty() && terrain_color().empty()) {
 		reconcile_queued.clear();
 		return;
@@ -3838,7 +3874,70 @@ void TerrainScatter::reconcile_ground() {
 		if (!all.count(*it) || covered(*it)) it = reconcile_queued.erase(it);
 		else ++it;
 	}
-	if (!stray.empty()) mark_cells_dirty(stray, "terrain changes nothing explains any more");
+	if (!stray.empty()) mark_removed_cells(stray, "terrain changes nothing explains any more");
+}
+
+// N1: the same for scattered instances. A recorded cell of mesh M is explained when an enabled Scatter or Patch area with a
+// profile that uses M (of this node or another node on the terrain, D7) reaches it. Anything else was left behind (an area
+// deleted while its cleanup could not run, a scene closed first) and is redone, which clears it. Hand-painted instances
+// are never in the record, so they are never touched.
+void TerrainScatter::reconcile_instances() {
+	if (!Engine::get_singleton()->is_editor_hint() || is_read_only()) return;
+	Object *terrain = get_terrain();
+	if (!terrain) return;
+	load_record();
+	if (record.cells.empty()) {
+		reconcile_inst_queued.clear();
+		return;
+	}
+	const float cs = T3D_CELL * (float)(double)terrain->call("get_vertex_spacing");
+	const int cpr = (int)(int64_t)terrain->call("get_region_size") / T3D_CELL;
+	if (cs <= 0.f || cpr <= 0) return;
+	std::map<int, std::vector<AABB>> reach; // mesh id -> where it may be placed (area bounds, one cell wider)
+	std::vector<TerrainScatter *> nodes = nodes_on_terrain(terrain, this);
+	nodes.push_back(this);
+	for (TerrainScatter *n : nodes) {
+		for (TerrainArea *v : n->find_volumes()) { // as build_snapshot picks them
+			if (v->is_sculpt() || !v->get_enabled() || !(v->is_scatter() || v->is_patch())) continue;
+			const Ref<ScatterProfile> prof = v->get_profile();
+			const AABB b = v->get_bounds();
+			if (prof.is_null() || b.size == Vector3()) continue;
+			std::vector<int> ids;
+			collect_owned_ids(prof, ids);
+			for (int id : ids) reach[id].push_back(b.grow(cs));
+		}
+	}
+	std::set<std::pair<int, int>> stray;
+	for (const auto &kv : record.cells) {
+		const sc::CellKey &k = kv.first;
+		const int cx = k.rx * cpr + k.kx, cz = k.rz * cpr + k.kz;
+		const float x0 = cx * cs, z0 = cz * cs, x1 = x0 + cs, z1 = z0 + cs;
+		bool covered = false;
+		auto it = reach.find(k.mid);
+		if (it != reach.end()) {
+			for (const AABB &a : it->second) {
+				if (x1 >= a.position.x && x0 <= a.position.x + a.size.x && z1 >= a.position.z && z0 <= a.position.z + a.size.z) {
+					covered = true;
+					break;
+				}
+			}
+		}
+		if (covered) {
+			reconcile_inst_queued.erase(k);
+			continue;
+		}
+		if (!reconcile_inst_queued.insert(k).second) continue; // queued before: once is enough
+		stray.insert({ cx, cz });
+		extra_clear_ids.insert(k.mid); // cleared there even when no layer owns the mesh any more
+	}
+	for (auto it = reconcile_inst_queued.begin(); it != reconcile_inst_queued.end();) { // forget keys no longer recorded
+		if (!record.cells.count(*it)) it = reconcile_inst_queued.erase(it);
+		else ++it;
+	}
+	if (!stray.empty()) {
+		UtilityFunctions::print("TerrainScatter '", get_name(), "': ", (int64_t)stray.size(), " cell(s) hold scattered instances that no area explains any more (left by an area removed earlier); clearing them.");
+		mark_removed_cells(stray, "scattered instances nothing explains any more");
+	}
 }
 
 // ------------------------------------------------------------------ F1: non-destructive terrain changes
@@ -3883,6 +3982,7 @@ void TerrainScatter::load_delta() {
 void TerrainScatter::save_delta() {
 	if (refuse_writes()) return;
 	if (!delta_dirty || !Engine::get_singleton()->is_editor_hint()) return;
+	if (!file_flush) return; // N1: kept in memory until the scene (and with it the terrain) is saved: flush_data_files
 	const String path = get_delta_path();
 	if (path.is_empty()) {
 		if (!delta_unsaved_warned && !delta.empty()) {
@@ -4063,6 +4163,7 @@ void TerrainScatter::load_paint() {
 void TerrainScatter::save_paint() {
 	if (refuse_writes()) return;
 	if (!paint_dirty || !Engine::get_singleton()->is_editor_hint()) return;
+	if (!file_flush) return; // N1: kept in memory until the scene (and with it the terrain) is saved: flush_data_files
 	const String path = get_paint_path();
 	if (path.is_empty()) return; // the delta's warning covers it
 	if (paint.empty()) {
