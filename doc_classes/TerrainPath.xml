@@ -313,6 +313,9 @@
 		<member name="water_foam" type="float" setter="set_water_foam" getter="get_water_foam" default="1.0">
 			Multiplier on the foam in shallow water.
 		</member>
+		<member name="water_foam_lifetime" type="float" setter="set_water_foam_lifetime" getter="get_water_foam_lifetime" default="5.0">
+			Seconds the foam carried by the current lasts after the water broke (below rapids, falls and jumps). It is densest where it is made and thins out until it is gone at this age, so it trails about lifetime x current speed downstream: 5 s on a 2 m/s current is about 10 m, mostly in the first few metres. Foam on fresh water bursts within seconds. About 14 s looks as rivers did before this setting; 0 removes carried foam. Simulated rivers only (fixed-level water has no carried foam). Changes show at once, without a new simulation, also on rivers simulated with older versions.
+		</member>
 		<member name="water_rapids" type="float" setter="set_water_rapids" getter="get_water_rapids" default="1.0">
 			Multiplier on the whitewater on steep or fast stretches.
 		</member>

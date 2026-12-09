@@ -159,6 +159,7 @@ private:
 	float water_wave_size = 1.f;
 	float water_foam = 1.f;
 	float water_rapids = 1.f;
+	float water_foam_lifetime = 5.f; // s: how long foam the current carries lasts after the water broke (F1)
 	float water_refraction = 1.333f; // index of refraction (was a multiplier before W1)
 	float water_reflectivity = 1.f;
 	float water_caustics = 1.f;
@@ -452,6 +453,7 @@ public:
 	SP_WATER_PROP(float, water_wave_size)
 	SP_WATER_PROP(float, water_foam)
 	SP_WATER_PROP(float, water_rapids)
+	SP_WATER_PROP(float, water_foam_lifetime)
 	SP_WATER_PROP(float, water_refraction)
 	SP_WATER_PROP(float, water_reflectivity)
 	SP_WATER_PROP(float, water_caustics)

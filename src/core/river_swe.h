@@ -28,8 +28,28 @@ struct SweParams {
 	float dt_max = 0.1f;
 	float dry = 1e-3f; // m: thinner water doesn't move by itself
 	float max_speed = 20.f;
-	float foam_decay = 0.22f; // per second
+	float foam_decay = 0.22f; // per second (river_water.gdshader's foam_relife uses the same number)
 };
+
+// Foam lifetime (TerrainPath.water_foam_lifetime). The solver fades foam at its fixed rate; how much has faded tells how
+// long ago it was made (exactly so below a place that whitened the water fully; foam from a weaker source reads as
+// older). The water mesh keeps that age per vertex, and the shader fades the foam over the river's own lifetime instead,
+// so the setting needs no new simulation. Real foam on fresh water bursts within seconds: whitecap foam at sea decays with
+// e-folding times of 1.4-4.8 s (Callaghan et al. 2012), fresh-water bubbles live shorter than salt-water ones.
+inline float foam_age(float p_foam, float p_decay = SweParams().foam_decay) {
+	return std::log(1.f / std::min(1.f, std::max(1e-3f, p_foam))) / p_decay; // s, at most ~31
+}
+// What is left of foam made p_age seconds ago, with a lifetime of p_life seconds: e^(-3 t / L), brought to 0 exactly at L.
+inline float foam_left(float p_age, float p_life) {
+	if (p_life <= 0.f) return 0.f;
+	const float e3 = 0.049787068f; // e^-3
+	return std::max(0.f, (std::exp(-3.f * p_age / p_life) - e3) / (1.f - e3));
+}
+// The factor on the solver's foam: what the lifetime leaves over what the solver left (capped, so the faint foam far
+// downstream isn't magnified into noise by a long lifetime). river_water.gdshader: keep alike.
+inline float foam_relife(float p_age, float p_life, float p_decay = SweParams().foam_decay) {
+	return std::min(4.f, foam_left(p_age, p_life) * std::exp(p_decay * p_age));
+}
 
 // The active cells in a row, then the inactive ones beside them (dry ground that swallows what flows there).
 struct SweGrid {

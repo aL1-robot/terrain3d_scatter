@@ -3418,6 +3418,26 @@ int main() {
 		CHECK(kept, "slice: a triangle no cut crosses is kept as it is");
 	}
 
+	{ // foam lifetime: foam fading as the solver fades it (its implicit step), read back as an age and faded over a lifetime
+		const SweParams p;
+		const float dt = 0.05f;
+		float f = 1.f, worst = 0.f, after_life = 1.f, old_kept = 0.f;
+		for (int k = 1; k <= 400; k++) { // 20 s
+			f /= 1.f + dt * p.foam_decay;
+			const float t = k * dt;
+			worst = std::max(worst, std::fabs(foam_age(f) - t) / t);
+			if (std::fabs(t - 5.f) < 1e-3f) after_life = f * foam_relife(foam_age(f), 5.f);
+			if (std::fabs(t - 4.f) < 1e-3f) old_kept = f * foam_relife(foam_age(f), 3.f / p.foam_decay) / f;
+		}
+		const float fresh = 0.9f * foam_relife(foam_age(1.f), 5.f);
+		printf("      foam age within %.1f%% of the time it faded; after a 5 s lifetime %.4f left; 13.6 s keeps %.2f of the solver's at 4 s\n",
+				worst * 100.f, after_life, old_kept);
+		CHECK(worst < 0.03f, "foam lifetime: the age read back from the faded foam is the time it faded (within 3%)");
+		CHECK(after_life < 1e-3f && fresh == 0.9f, "foam lifetime: gone at the end of its lifetime, fresh foam untouched");
+		CHECK(old_kept > 0.9f && old_kept < 1.f, "foam lifetime: about 13.6 s fades about as the solver did (the look before)");
+		CHECK(foam_relife(0.f, 0.f) == 0.f && foam_relife(30.f, 30.f) <= 4.f, "foam lifetime: 0 s = no carried foam; the factor stays capped");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

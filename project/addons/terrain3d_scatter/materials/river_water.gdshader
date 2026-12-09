@@ -93,6 +93,8 @@ instance uniform float wave_strength_mult = 1.0;
 instance uniform float wave_size_mult = 1.0;
 instance uniform float foam_mult = 1.0;
 instance uniform float rapids_mult = 1.0;
+/** Seconds the foam carried by the current lasts after the water broke (TerrainPath water_foam_lifetime). */
+instance uniform float foam_lifetime = 5.0;
 instance uniform float river_ior = -1.0; // < 1: the material's refraction
 instance uniform float reflectivity_mult = 1.0;
 instance uniform float caustics_mult = 1.0;
@@ -113,7 +115,7 @@ uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest, repeat_disable;
 
 varying vec4 flow_data; // xy flow direction (UV2 space), z speed factor (< 0: simulated speed in m/s, negated), w steepness 0..1
-varying vec4 sim_data; // x foam 0..1, y depth (m, simulated meshes)
+varying vec4 sim_data; // x foam 0..1, y depth (m, simulated meshes), z agitation, w age of the carried foam + 1 (s; 0 = not stored)
 
 void vertex() {
 	flow_data = CUSTOM0;
@@ -125,6 +127,15 @@ vec3 scene_view(vec2 p_uv, mat4 p_inv_proj) {
 	float d = texture(depth_tex, p_uv).r;
 	vec4 v = p_inv_proj * vec4(p_uv * 2.0 - 1.0, d, 1.0); // Forward+ / Mobile NDC
 	return v.xyz / v.w;
+}
+
+// The factor on the solver's carried foam made p_age seconds ago, for a lifetime of p_life seconds: what is left after
+// e^(-3 t / L), brought to 0 at L, over what the solver left at its fixed fade rate (0.22 /s). river_swe.h foam_relife:
+// keep alike.
+float foam_relife(float p_age, float p_life) {
+	if (p_life <= 0.0) return 0.0;
+	float left = max(0.0, (exp(-3.0 * p_age / p_life) - 0.049787068) / (1.0 - 0.049787068));
+	return min(4.0, left * exp(0.22 * p_age));
 }
 
 // Foam at p_pos (metres): x streaks (noise averaged along the current, so it draws out along it without turning the
@@ -375,6 +386,9 @@ void fragment() {
 	float amount = rapids_mult * rapids_foam / 0.6;
 	float agitated = simulated ? sim_data.z : smoothstep(0.05, 0.3, steep) * 0.65;
 	float carried = simulated ? sim_data.x : max(sim_data.x, agitated * 0.6);
+	// real foam on a river bursts within seconds of where it was made: faded over this river's lifetime;
+	// simulated meshes built before 0.10 have no age (w = 0): read it from how much the foam (1.2 x the solver's) has faded
+	if (simulated) carried *= foam_relife(sim_data.w > 0.0 ? sim_data.w - 1.0 : log(1.2 / clamp(sim_data.x, 1.2e-3, 1.0)) / 0.22, foam_lifetime);
 	agitated = clamp(agitated * amount, 0.0, 1.0);
 	carried = clamp((1.0 - pow(1.0 - clamp(carried, 0.0, 1.0), 2.0)) * amount, 0.0, 1.0);
 	// the waves' faces: how steep the surface the normal maps draw is here (the same samples as the lighting)

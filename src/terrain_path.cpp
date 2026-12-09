@@ -1004,6 +1004,7 @@ void TerrainPath::push_water_params() {
 	set("wave_size_mult", water_wave_size);
 	set("foam_mult", water_foam);
 	set("rapids_mult", water_rapids);
+	if (sm->get_shader()->get_code().contains("foam_lifetime")) set("foam_lifetime", water_foam_lifetime); // F1
 	// W1: the index of refraction itself; a material made from an older copy of the shader has the multiplier instead
 	if (sm->get_shader()->get_code().contains("river_ior")) set("river_ior", water_refraction);
 	else set("refraction_mult", 1.f);
@@ -2830,6 +2831,7 @@ struct TerrainPath::SimField {
 	std::vector<uint8_t> wet, inset; // inset: 1 water, 2 the ring around it (under the bank), 3 inside an obstacle
 	std::vector<float> surf, fu, fv, foam;
 	std::vector<float> agit; // how agitated the water is right here, 0..1 (shear, converging flow, above critical, drops)
+	std::vector<float> age; // s since the carried foam was made (sc::foam_age; 0 without the solver's foam): the shader's lifetime
 };
 
 // r_level: the rivers' own level along their lines; worked out from this grid when empty.
@@ -3088,8 +3090,9 @@ void TerrainPath::sim_field(const SimGrid &A, const std::vector<int> &p_samples,
 			return inset[j] ? (p_u ? fu[j] : fv[j]) : (p_u ? fu[i] : fv[i]);
 		};
 		std::vector<float> raw(n, 0.f);
-		std::vector<float> &agit = F.agit;
+		std::vector<float> &agit = F.agit, &age = F.age;
 		agit.assign(n, 0.f);
+		age.assign(n, 0.f);
 		for (int i : S.cells) {
 			if (!wet[i]) continue;
 			const int x = i % nx, z = i / nx;
@@ -3107,6 +3110,7 @@ void TerrainPath::sim_field(const SimGrid &A, const std::vector<int> &p_samples,
 			agit[i] = std::min(1.f, deep) * std::min(1.f, a);
 			if (!S.foam.empty()) { // carried by the flow: whitewater where it broke and downstream of it
 				raw[i] = std::min(1.f, deep) * std::min(1.f, 1.2f * S.foam[i]);
+				age[i] = sc::foam_age(S.foam[i]);
 				continue;
 			}
 			raw[i] = std::min(1.f, deep) * std::min(1.f, std::max(0.f, (fr - 0.8f) / 0.5f) + std::min(0.35f, std::fabs(curl) * 0.15f) * moving);
@@ -3120,17 +3124,19 @@ void TerrainPath::sim_field(const SimGrid &A, const std::vector<int> &p_samples,
 				continue;
 			}
 			const int x = i % nx, z = i / nx;
-			float s = 0.f, sa = 0.f;
+			float s = 0.f, sa = 0.f, sg = 0.f;
 			int c = 0;
 			for (int dz = -1; dz <= 1; dz++)
 				for (int dx = -1; dx <= 1; dx++) {
 					if (!in(x + dx, z + dz) || !wet[S.idx(x + dx, z + dz)]) continue;
 					s += raw[S.idx(x + dx, z + dz)];
 					sa += agit[S.idx(x + dx, z + dz)];
+					sg += age[S.idx(x + dx, z + dz)];
 					c++;
 				}
 			foam_c[i] = c > 0 ? s / (float)c : 0.f;
 			agit[i] = c > 0 ? sa / (float)c : 0.f;
+			age[i] = c > 0 ? sg / (float)c : 0.f;
 		}
 	}
 	{ // where falling water lands it churns the pool: whitewater spreads about 5 m over the flat water from the foot of a fall
@@ -3153,7 +3159,10 @@ void TerrainPath::sim_field(const SimGrid &A, const std::vector<int> &p_samples,
 			churn.swap(next);
 		}
 		for (int i : S.cells)
-			if (wet[i]) foam_c[i] = std::max(foam_c[i], std::min(1.f, churn[i] * 1.15f));
+			if (wet[i] && churn[i] * 1.15f > foam_c[i]) {
+				foam_c[i] = std::min(1.f, churn[i] * 1.15f);
+				F.age[i] = 0.f; // the pool under a fall is churned up right now (its own 5 m reach): not faded by the lifetime
+			}
 	}
 }
 
@@ -3215,11 +3224,12 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 				const float sp = std::sqrt(fu[i] * fu[i] + fv[i] * fv[i]);
 				const float foam = foam_c[i];
 				const float agitated = i < (int)F.agit.size() ? F.agit[i] : 0.f;
+				const float age = i < (int)F.age.size() ? F.age[i] : 0.f;
 				st->set_uv(Vector2(wx, wz) / uvs);
 				st->set_uv2(Vector2(wx, wz)); // metres, world X / Z: the flow below is in the same frame
 				st->set_color(Color(1.f, 1.f, 1.f, 1.f)); // the simulation already slows the banks
 				st->set_custom(0, sp > 1e-4f ? Color(fu[i] / sp, fv[i] / sp, -(sp + 0.001f), steep) : Color(1.f, 0.f, -0.001f, steep));
-				st->set_custom(1, Color(foam, wet[i] ? S.d[i] : 0.f, agitated, 0.f)); // z: agitation (the shader's whitewater)
+				st->set_custom(1, Color(foam, wet[i] ? S.d[i] : 0.f, agitated, age + 1.f)); // z: agitation (the shader's whitewater), w: foam age + 1 (s; 0 = before 0.10)
 				// the normal from the shared surface's slope, so two rivers meeting get the same normals at the join (no seam)
 				st->set_normal(Vector3(-gx, 1.f, -gz).normalized());
 				st->add_vertex(Vector3(wx, surf[i], wz));
@@ -3297,6 +3307,7 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 				mix(F.fv, M.fv);
 				mix(F.foam, M.foam);
 				mix(F.agit, M.agit);
+				mix(F.age, M.age);
 				if (border) {
 					const bool deep = std::isfinite(blend(x, z, [](int) { return 0.f; }, [&](int q) { return M.inset[q] == 1; }));
 					F.inset[i] = deep ? 1 : 2;
@@ -3722,6 +3733,7 @@ void TerrainPath::_bind_methods() {
 	SP_BIND_RANGE(water_wave_size, Variant::FLOAT, "0.1,5,0.01,or_greater")
 	SP_BIND_RANGE(water_foam, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_rapids, Variant::FLOAT, "0,3,0.01,or_greater")
+	SP_BIND_RANGE(water_foam_lifetime, Variant::FLOAT, "0,30,0.1,or_greater,suffix:s")
 	SP_BIND_RANGE(water_refraction, Variant::FLOAT, "1,2,0.001")
 	SP_BIND_RANGE(water_reflectivity, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_caustics, Variant::FLOAT, "0,3,0.01,or_greater")
