@@ -621,9 +621,20 @@ The river shader provides depth-based absorption, refraction, Fresnel reflection
 rapids on steep stretches and waterfalls on very steep ones. Each river can look different through its **Water**
 group, passed as instance uniforms so all rivers share one material: `preset` (Clear stream, Turquoise, Green river,
 Dark forest creek, Muddy, or Custom), `flow_direction`, and multipliers for flow speed, waves, foam, rapids,
-refraction, reflectivity, caustics and shore softness. A named preset always uses its own values (Clear stream has no
+reflectivity, caustics and shore softness. A named preset always uses its own values (Clear stream has no
 tint: the bed shows in its own colours); choose Custom to set the colour and the absorption per channel
 (`water_absorption_red`, `_green`, `_blue`: how fast each fades with depth).
+
+- `water_refraction` (1.333): the water's index of refraction. The bed is shifted as real water bends light (by metres,
+  more where the water is deeper and the waves steeper), and the surface reflects as much as that index gives
+  (Fresnel). 1.333 is fresh water; 1.0 bends and reflects nothing. The material's own `refraction` is the same index,
+  used where a river sets none.
+- `water_foam_lifetime` (5 s): how long the foam carried by the current lasts after the water breaks. It is densest
+  where it forms and gone at this age, so it trails about lifetime × current speed: 5 s on a 2 m/s current is about
+  10 m. 0 removes it. Simulated rivers only; changes show at once.
+- `water_fall_speed` (1): a multiplier on how fast the water is drawn where it drops (small steps, chutes, the faces
+  of falls; from about 20° of slope, fully from about 40°), including the falling strands. Looks only; changes show
+  at once.
 
 Rivers that follow the terrain keep its cliffs (`keep_cliffs`) and on a side slope sit as low as their downhill edge
 (`seat_low`). `water_displacement` makes the water use the ground as Terrain3D's displacement draws it.
@@ -637,7 +648,10 @@ Rivers that follow the terrain keep its cliffs (`keep_cliffs`) and on a side slo
 
 Press **Simulate river** (or `sim_simulate_now`) to run a 2D simulation of the carved channel in the background. The
 water mesh is then built from it: pools, fast water on slopes, currents that cross pools and eddy behind rocks,
-hydraulic jumps, and foam that forms where the flow breaks and drifts downstream.
+hydraulic jumps, and foam that forms where the flow breaks, drifts downstream and fades (`water_foam_lifetime`).
+The simulated water slides and can't fall, so over a step steeper than about 27° the mesh is drawn at the speed water
+gains falling from the top of the step (√(v² + 2·g·drop), measured over at most 1.5 m); gentle slopes keep the
+simulated speed.
 
 The solver (shallow water with full momentum, second-order finite volume) runs as compute shaders, or on the CPU when
 there is no GPU compute. The bed's roughness follows its slope (Jarrett 1984: steep streams are rough), and once the
@@ -765,6 +779,7 @@ problems show a warning icon in the Scene dock.
 - `preview_while_dragging` generates at `preview_density` while you drag sliders (and areas, with the setting above
   on), then redoes the cells at full density after `preview_settle_seconds`.
 - `pause_updates` holds all automatic updates and applies them once when turned off.
+- Removing an area or path always takes out what it made, also with `auto_update` off or `pause_updates` on.
 - `debug_log` prints update triggers and run statistics: time spent building snapshots, generating and writing, cells
   left unchanged, and the layer cache's use.
 
@@ -803,7 +818,10 @@ in its data folder, `data_directory` (a folder picker), one subfolder per kind:
 **Where the files go when `data_directory` is empty:** into the Terrain3D node's data directory (next to its
 `terrain3d_*.res` region files), or into `res://terrain_scatter_data` if the terrain data has no directory yet.
 Changing `data_directory` moves the existing files to the new folder. Keep the folder with the project (and in version
-control).
+control). A `TerrainScatter` without `data_directory` shows a warning icon in the Scene dock naming the folder in use.
+
+**The files are written when the scene is saved**, together with Terrain3D's own data, so they always match the
+terrain as saved: closing without saving leaves both as they were. A scatter run marks the scene as unsaved.
 
 **Tip: give each scene its own folder** (for example `res://scatter_data/main`, `res://scatter_data/level_2`; one per
 `TerrainScatter` if a scene has several). Everything that node saved is then in one place:
@@ -835,7 +853,11 @@ the record does not explain is treated as hand-painted:
 With a record, Scatter all also clears cells that no volume covers any more.
 
 **Deleting a `TerrainScatter`** in the editor removes everything it placed and changed (`clear_on_delete`, on by
-default); undo restores it. Nodes freed from a script are not cleaned up: call `clear_all()` first.
+default); undo restores it. The same holds for a deleted area or path: its scatter, carved terrain and paint are taken
+out, also when the scene is then closed without saving or saved right away. Once a second the editor also removes
+recorded scatter that no area covers any more (left by an earlier session). Instances the record doesn't list are
+never touched; leftovers from before 0.9.0 need Clear all, then Scatter all. Nodes freed from a script are not cleaned
+up: call `clear_all()` first.
 
 ## Upgrading from earlier builds
 
@@ -849,6 +871,12 @@ default); undo restores it. Nodes freed from a script are not cleaned up: call `
   the old behaviour.
 - **0.9.0, water:** `water_absorption` (one vector) is now three sliders; saved values load into them. Rivers on a
   named preset use the preset's values.
+- **0.9.0, refraction:** `water_refraction` (river) and `refraction` (material) are now the index of refraction, not
+  multipliers. A value you had set is read as the index: set 1.333 for water (below 1 means no refraction or
+  reflection). Rivers left at the default get 1.333.
+- **0.9.0, foam and step speed:** carried foam fades within `water_foam_lifetime` (5 s; about 14 s looks like before).
+  The faster water on steps is written into the water mesh: press **Simulate again** on a river simulated before
+  0.9.0 to get it.
 
 - **Profiles moved to the areas.** `TerrainScatter.profile` and `whole_terrain_without_volumes` are no longer shown
   or saved. When a scene from an earlier build is opened (or run), the node's profile is given to every Scatter area
