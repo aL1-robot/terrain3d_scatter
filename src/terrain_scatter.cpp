@@ -931,6 +931,11 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 	PackedStringArray w;
 	if (!is_inside_tree()) return w;
 	if (!get_terrain()) w.push_back("terrain_path must point to a Terrain3D node.");
+	// Same warning as Terrain3D's: the fallback folder works, but this node's files are easy to lose track of there.
+	if (data_directory.is_empty()) {
+		w.push_back(String("No data directory specified. This node's data files go to ") + get_data_dir() +
+				" for now. Select a directory in data_directory (e.g. res://scatter_data/main) then save the scene.");
+	}
 	std::vector<TerrainArea *> vols = find_volumes();
 	int positive = 0;
 	int sculpts = 0; // E1
@@ -3499,6 +3504,7 @@ void TerrainScatter::set_data_directory(const String &p) {
 		files(before);
 	}
 	data_directory = nd;
+	refresh_warnings(); // the "no data directory" warning
 	if (!move) return;
 	std::vector<String> after;
 	files(after);
