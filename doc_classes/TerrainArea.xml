@@ -177,7 +177,7 @@
 			Scatter and Patch. Distance in metres over which density fades to zero toward the edge. 0 = hard edge. In a Patch, the replaced layers fade out over the same distance, so the two blend.
 		</member>
 <member name="profile" type="ScatterProfile" setter="set_profile" getter="get_profile" default="null">
-			Scatter: the layers scattered inside this shape. Every Scatter area has its own (a new one added in the editor gets a new Starter profile; one undo step); empty = it scatters nothing and shows a warning. Several areas can share one profile: they then scatter the same layers, and editing it changes all of them (use Make Unique in the inspector to split one off). Patch: the layers scattered in place of the removed ones; empty = the patch only removes.
+			Scatter: the layers scattered inside this shape. Every Scatter area has its own (a new one added in the editor gets a new, empty profile: add layers or pick a preset; one undo step); empty = it scatters nothing and shows a warning. Several areas can share one profile: they then scatter the same layers, and editing it changes all of them (use Make Unique in the inspector to split one off). Patch: the layers scattered in place of the removed ones; empty = the patch only removes.
 		</member>
 		<member name="scatter_node" type="NodePath" setter="set_scatter_node" getter="get_scatter_node" default="NodePath(&quot;&quot;)">
 			The [TerrainScatter] this volume belongs to. Empty = the nearest TerrainScatter above it in the scene tree (the usual case). Set it to keep a volume elsewhere in the scene, or to give a volume that sits under one TerrainScatter to another one.

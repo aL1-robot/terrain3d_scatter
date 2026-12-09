@@ -62,7 +62,7 @@ void TerrainArea::_ready() {
 		// just added by the user: the editor sets the owner after this, and a saved, copied or undone node has a curve
 		if (Engine::get_singleton()->is_editor_hint() && get_owner() == nullptr) {
 			callable_mp(this, &TerrainArea::place_at_camera).call_deferred();
-			callable_mp(this, &TerrainArea::give_starter_profile).call_deferred(); // Phase 4 A1
+			callable_mp(this, &TerrainArea::give_empty_profile).call_deferred(); // Phase 4 A1
 		}
 		reset_to_circle(shape_radius); // new node: smooth closed circle (a path: a straight line) you can drag
 	} else if (get_curve()->is_closed() == path_node) {
@@ -73,28 +73,25 @@ void TerrainArea::_ready() {
 	refresh_warnings();
 }
 
-// Phase 4 A1: a Scatter area the user just added gets its own new Starter profile (one undo step). Only new areas:
-// switching an existing area to Scatter mode leaves the slot empty (its warning says so), so undo / redo of modes never
-// creates profiles.
-void TerrainArea::give_starter_profile() {
+// Phase 4 A1: a Scatter area the user just added gets its own new, empty profile (one undo step), so the layer list with
+// Add layer / Preset is there at once. No preset layers: the user picks what to scatter. Only new areas: switching an
+// existing area to Scatter mode leaves the slot empty (its warning says so), so undo / redo of modes never creates profiles.
+void TerrainArea::give_empty_profile() {
 	if (!is_inside_tree() || path_node || !is_scatter() || profile.is_valid()) return;
 	Node *root = get_tree() ? get_tree()->get_edited_scene_root() : nullptr;
 	if (!root || get_owner() != root) return; // not added to the edited scene (a script, a preview)
-	TerrainScatter *ts = get_scatter();
-	Ref<ScatterProfile> sp = ts ? ts->make_starter_profile(ts->get_terrain_object()) : Ref<ScatterProfile>();
-	if (sp.is_null()) return;
-	TerrainScatter::warn_starter_meshes(sp);
+	Ref<ScatterProfile> sp;
+	sp.instantiate();
 	ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton();
 	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
 	if (ur) {
-		ur->create_action("Starter profile for the new area", UndoRedo::MERGE_DISABLE, this);
+		ur->create_action("New profile for the new area", UndoRedo::MERGE_DISABLE, this);
 		ur->add_do_property(this, "profile", sp);
 		ur->add_undo_property(this, "profile", Ref<ScatterProfile>());
 		ur->commit_action();
 	} else {
 		set_profile(sp);
 	}
-	UtilityFunctions::print("TerrainArea '", get_name(), "': new Scatter area, so it got its own Starter profile (Ctrl+Z removes it).");
 }
 
 void TerrainArea::place_at_camera() {

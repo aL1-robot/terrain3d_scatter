@@ -159,7 +159,7 @@ private:
 
 	void on_curve_changed();
 	void place_at_camera();
-	void give_starter_profile(); // Phase 4 A1
+	void give_empty_profile(); // Phase 4 A1
 
 protected:
 	void notify_changed();

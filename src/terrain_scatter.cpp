@@ -479,13 +479,15 @@ void TerrainScatter::apply_setup(bool p_force) {
 		summary.push_back("settings reset");
 	}
 
-	// 3. A 10 m circle Scatter area with a Starter profile (Phase 4 A1: profiles live on the areas), only if there is none
+	// 3. A 10 m circle Scatter area with its own empty profile (Phase 4 A1: profiles live on the areas; A1b: no preset
+	// layers, the user adds layers or picks a preset), only if there is none
 	if (find_volumes().empty()) {
 		TerrainArea *vol = memnew(TerrainArea);
 		vol->set_name("TerrainArea");
 		vol->set_shape_radius(10.f);
-		vol->set_profile(make_starter_profile(terrain));
-		warn_starter_meshes(vol->get_profile());
+		Ref<ScatterProfile> empty_profile;
+		empty_profile.instantiate();
+		vol->set_profile(empty_profile);
 		// where the editor camera looks at the terrain; else this node's origin when that is over the terrain; else the
 		// middle of the first terrain region
 		if (terrain) {
@@ -517,7 +519,7 @@ void TerrainScatter::apply_setup(bool p_force) {
 			add_child(vol, true);
 			vol->set_owner(root);
 		}
-		summary.push_back("10 m circle area with a starter profile");
+		summary.push_back("10 m circle area with an empty profile");
 		new_volume = vol;
 	}
 

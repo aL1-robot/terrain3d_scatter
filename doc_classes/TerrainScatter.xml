@@ -100,7 +100,7 @@
 		<method name="make_starter_profile" qualifiers="const">
 			<return type="ScatterProfile" />
 			<description>
-			A new Starter profile (Trees, Rocks, Grass layers; meshes guessed from the names in the terrain's Terrain3D assets). New Scatter areas added in the editor get one automatically.
+			A new Starter profile (Trees, Rocks, Grass layers; meshes guessed from the names in the terrain's Terrain3D assets).
 			</description>
 		</method>
 		<method name="get_plugin_version" qualifiers="static">
@@ -131,7 +131,7 @@
 			<return type="void" />
 			<param index="0" name="force" type="bool" />
 			<description>
-			Editor only. Fills in what a new node is missing as one undoable action: [member terrain_path] (first Terrain3D in the scene) and, if there is no area, a 10 m circle Scatter [TerrainArea] on the terrain with a new Starter profile. With [param force] it also overwrites [member terrain_path] and resets this node's settings to their defaults; existing areas and their profiles are never touched. Does nothing in a running game.
+			Editor only. Fills in what a new node is missing as one undoable action: [member terrain_path] (first Terrain3D in the scene) and, if there is no area, a 10 m circle Scatter [TerrainArea] on the terrain with a new, empty profile (add layers or pick a preset). With [param force] it also overwrites [member terrain_path] and resets this node's settings to their defaults; existing areas and their profiles are never touched. Does nothing in a running game.
 			</description>
 		</method>
 		<method name="get_last_duration_ms">
