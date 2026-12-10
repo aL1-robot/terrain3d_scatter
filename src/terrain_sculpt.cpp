@@ -747,7 +747,7 @@ int TerrainScatter::sculpt_add_regions(const AABB &p_area, const PackedVector2Ar
 		const int64_t key = ((int64_t)x0 * 73856093) ^ ((int64_t)z0 * 19349663) ^ ((int64_t)x1 * 83492791) ^ ((int64_t)z1 * 2654435761LL);
 		if (key != add_regions_warned) { // once per size, not on every step of a drag
 			add_regions_warned = key;
-			UtilityFunctions::push_warning(String("TerrainScatter: a paint area would need ") + itos((int64_t)missing.size()) + " new Terrain3D regions (" + itos(x1 - x0 + 1) + " x " + itos(z1 - z0 + 1) + " regions of " + rtos(size) + " m); at most " + itos(MAX_ADD_REGIONS) + " are added at once. Make the area or its strokes smaller, or add the regions with Terrain3D's region tool. Outside the regions the strokes have no effect.");
+			UtilityFunctions::push_warning(String("TerrainScatter: an area would need ") + itos((int64_t)missing.size()) + " new Terrain3D regions (" + itos(x1 - x0 + 1) + " x " + itos(z1 - z0 + 1) + " regions of " + rtos(size) + " m); at most " + itos(MAX_ADD_REGIONS) + " are added at once. Make the area or its strokes smaller, or add the regions with Terrain3D's region tool. Outside the regions the strokes have no effect.");
 		}
 		return 0;
 	}
@@ -764,11 +764,25 @@ int TerrainScatter::sculpt_add_regions(const AABB &p_area, const PackedVector2Ar
 	return added;
 }
 
-// What an area with add_regions needs: every region its outline touches (moved, scaled or reshaped, the terrain follows),
+// What an area or path with add_regions needs: every region its outline touches (moved, scaled or reshaped, the terrain follows),
 // and where strokes reach past the outline (not clipped to it), those too.
 int TerrainScatter::sculpt_add_regions_for(const TerrainArea *p_area) {
+	if (p_area->is_path()) { // an open centre line: the band as wide as the path reaches (carve, shoulders, paint)
+		const PackedVector2Array line = p_area->get_polygon_xz();
+		if (line.size() < 2) return 0;
+		const TypedArray<PackedVector2Array> band = Geometry2D::get_singleton()->offset_polyline(line, p_area->get_bounds_margin(), Geometry2D::JOIN_ROUND, Geometry2D::END_ROUND);
+		int added = 0;
+		for (int i = 0; i < band.size(); i++) {
+			const PackedVector2Array poly = band[i];
+			if (poly.size() < 3) continue;
+			Vector2 mn = poly[0], mx = poly[0];
+			for (int k = 1; k < poly.size(); k++) { mn = mn.min(poly[k]); mx = mx.max(poly[k]); }
+			added += sculpt_add_regions(AABB(Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x, 1, mx.y - mn.y)), poly);
+		}
+		return added;
+	}
 	int added = sculpt_add_regions(p_area->get_bounds(), p_area->get_polygon_xz());
-	if (p_area->get_clip_to_outline()) return added; // the strokes stay inside the outline
+	if (!p_area->is_sculpt() || p_area->get_clip_to_outline()) return added; // no strokes, or they stay inside the outline
 	const sc::SculptXform xf = p_area->get_sculpt_xform();
 	for (const auto &s : p_area->get_effective_strokes()) {
 		const sc::SculptRect r = sc::sculpt_stroke_rect(*s, xf, 1.f);

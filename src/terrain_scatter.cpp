@@ -1117,8 +1117,8 @@ int TerrainScatter::add_needed_regions() {
 	const bool dragging = change_streak >= DRAG_MIN_STREAK && (now - last_change_usec) < DRAG_WINDOW_USEC;
 	int added = 0;
 	bool wanted = false;
-	for (TerrainArea *v : find_sculpts()) {
-		if (!v->get_add_regions()) continue;
+	for (TerrainArea *v : find_shapes()) { // every mode and paths: scatter, holes, patches and roads need ground too
+		if (!v->get_enabled() || !v->get_add_regions()) continue;
 		wanted = true;
 		if (!dragging) added += sculpt_add_regions_for(v);
 	}
@@ -1126,7 +1126,7 @@ int TerrainScatter::add_needed_regions() {
 	if (added > 0) {
 		Object *data = get_data(get_terrain());
 		if (data) data->call("update_maps", 3 /* TYPE_MAX */, true, false);
-		if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': added ", added, " region(s) under paint areas.");
+		if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': added ", added, " region(s) under areas with add_regions.");
 	}
 	return added;
 }
@@ -3339,12 +3339,12 @@ void TerrainScatter::_process(double p_delta) {
 			if (debug_log && dragging) UtilityFunctions::print("TerrainScatter: dragging, generating at ", preview_density, " density.");
 		}
 	}
-	// a paint area was dragged past the terrain: now that it has stopped, add the regions it touches and redo it there
+	// an area with add_regions was dragged past the terrain: now that it has stopped, add the regions it touches and redo it there
 	if (regions_after_drag && (now_usec - last_change_usec) > DRAG_WINDOW_USEC && !sculpt_live_id && terrain_changes_active()) {
 		const int added = add_needed_regions();
 		if (added > 0)
-			for (TerrainArea *v : find_sculpts())
-				if (v->get_add_regions()) mark_cells_dirty(cells_of(v->get_bounds()), "regions added under a paint area");
+			for (TerrainArea *v : find_shapes())
+				if (v->get_enabled() && v->get_add_regions()) mark_cells_dirty(cells_of(v->get_bounds()), "regions added under an area");
 	}
 	// B3: changes stopped, bring the previewed cells to full density
 	if (auto_update && !paused && !sculpt_live_id && dirty.empty() && !preview_cells.empty() &&

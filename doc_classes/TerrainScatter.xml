@@ -149,7 +149,7 @@
 		<method name="remove_empty_added_regions">
 			<return type="int" />
 			<description>
-				Removes the Terrain3D regions that paint areas added ([member TerrainArea.add_regions]) and that hold nothing: flat at height 0, unpainted, without instances. Returns how many. Cannot be undone.
+				Removes the Terrain3D regions that areas and paths added ([member TerrainArea.add_regions]) and that hold nothing: flat at height 0, unpainted, without instances. Returns how many. Cannot be undone.
 			</description>
 		</method>
 		<method name="get_base_height">
@@ -244,7 +244,7 @@
 			Press to remove everything the scatter placed (all mesh IDs used by any layer). Instances of other mesh IDs, such as hand-painted ones, stay. Streamed layers ([member ScatterLayer.stream_near_camera]) are hidden until the next Scatter all.
 		</member>
 		<member name="added_regions" type="Array" setter="set_added_regions" getter="get_added_regions" default="[]">
-			Regions that paint areas of this node added.
+			Regions that areas and paths of this node added ([member TerrainArea.add_regions]).
 		</member>
 		<member name="stream_cleared" type="bool" setter="set_stream_cleared" getter="get_stream_cleared" default="false">
 			Saved state, not shown in the inspector. [code]true[/code] after [method clear_all]: layers with [member ScatterLayer.stream_near_camera] are not drawn, in the editor and in a game, until the next scatter run finishes (Scatter all, or a re-scatter after an edit). Undo of Clear all brings them back.

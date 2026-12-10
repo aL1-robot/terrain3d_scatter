@@ -3760,7 +3760,7 @@ void TerrainPath::_validate_property(PropertyInfo &p_property) const {
 		p_property.usage = PROPERTY_USAGE_NONE;
 		return;
 	}
-	if (n == StringName("amount") || n == StringName("apply_order") || n == StringName("clip_to_outline") || n == StringName("respect_protect") || n == StringName("add_regions") ||
+	if (n == StringName("amount") || n == StringName("apply_order") || n == StringName("clip_to_outline") || n == StringName("respect_protect") ||
 			n == StringName("strokes") || n == StringName("stroke_offset") || n == StringName("Fill") || String(n).begins_with("fill_")) { // E1: areas only
 		p_property.usage = PROPERTY_USAGE_NONE;
 		return;
