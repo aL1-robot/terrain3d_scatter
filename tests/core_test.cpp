@@ -1735,6 +1735,18 @@ int main() {
 			L[0].id = 2; L[1].id = 0; L[1].stamps = 4; L[2].id = 1; L[2].enabled = false;
 			auto o1 = sculpt_order(ids, L);
 			CHECK(o1.size() == 3 && o1[0].index == 3 && o1[1].index == 0 && o1[2].index == 2 && o1[1].stamps == 4, "layers: layer by layer in list order, painting order within; off layer and deleted layer (5) left out");
+			// deleting the first layer (id 0) and adding one: the new one must not take over layer 0's kept strokes
+			CHECK(sculpt_next_layer_id({ 1 }, { 0, 1, 0 }) == 2 && sculpt_next_layer_id({}, { 0 }) == 1 && sculpt_next_layer_id({}, {}) == 0 && sculpt_next_layer_id({ 0, 3 }, {}) == 4,
+					"layers: a new layer's id is above every layer's and stroke's (a deleted layer's strokes are never handed on)");
+			const std::vector<int> legacy = { 0, 0, 0 };
+			auto ul = sculpt_unlayered_ids(legacy);
+			std::vector<SculptLayer> LL(ul.size());
+			for (size_t i = 0; i < ul.size(); i++) LL[i].id = ul[i];
+			auto o2 = sculpt_order(legacy, LL);
+			bool same = o2.size() == legacy.size();
+			for (size_t i = 0; i < o2.size(); i++) same = same && o2[i].index == i && o2[i].stamps == 1 && o2[i].strength == 1.f;
+			CHECK(ul == std::vector<int>({ 0 }) && same, "layers: an area from before layers gets one layer (id 0) on load, and applies exactly what it did");
+			CHECK(sculpt_unlayered_ids(ids) == std::vector<int>({ 0, 1, 2, 5 }), "layers: strokes left without layers get one layer per id, in id order");
 
 			// stamps: one click with 20 = the same stamp held 20 times; strength scales
 			SculptStroke click = stroke(SCULPT_RAISE, 16.f, 0.3f);

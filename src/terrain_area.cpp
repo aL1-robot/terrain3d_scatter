@@ -311,12 +311,15 @@ void TerrainArea::_notification(int p_what) {
 			push_wind();
 		}
 	}
-	if (p_what == NOTIFICATION_ENTER_TREE && !area_uid.is_empty()) {
+	if (p_what == NOTIFICATION_ENTER_TREE) {
 		// P2: the strokes the scene keeps in a file, before anything reads them (a game needs them only to test terrain changes)
 		static const bool test_override = OS::get_singleton() && OS::get_singleton()->get_environment("T3D_SCATTER_TEST_TERRAIN_CHANGES") == "1";
 		if (Engine::get_singleton()->is_editor_hint() || test_override) {
-			load_strokes_file();
-			if (Engine::get_singleton()->is_editor_hint()) callable_mp(this, &TerrainArea::check_uid_clash).call_deferred();
+			if (!area_uid.is_empty()) {
+				load_strokes_file();
+				if (Engine::get_singleton()->is_editor_hint()) callable_mp(this, &TerrainArea::check_uid_clash).call_deferred();
+			}
+			adopt_unlayered_strokes(); // strokes without a layer get one
 		}
 	}
 	if (p_what == NOTIFICATION_EDITOR_PRE_SAVE) {
@@ -666,6 +669,7 @@ void TerrainArea::rebuild_effective() {
 	effective.clear();
 	effective_hash.clear();
 	effective_stamps = 0;
+	if (paint_layers.is_empty() && paint_layers_checked) return; // every layer deleted: their strokes go at the next save
 	std::vector<int> ids;
 	ids.reserve(parsed.size());
 	for (const auto &s : parsed) ids.push_back(s->layer);
@@ -679,17 +683,50 @@ void TerrainArea::rebuild_effective() {
 }
 
 int TerrainArea::next_paint_layer_id() const {
-	int id = 0; // the first layer gets 0: the strokes painted before there were layers are its
-	bool taken = true;
-	while (taken) {
-		taken = false;
-		for (int i = 0; i < paint_layers.size() && !taken; i++) {
-			Ref<ScatterPaintLayer> l = paint_layers[i];
-			taken = l.is_valid() && l->get_layer_id() == id;
-		}
-		if (taken) id++;
+	std::vector<int> layer_ids, stroke_ids;
+	for (int i = 0; i < paint_layers.size(); i++) {
+		Ref<ScatterPaintLayer> l = paint_layers[i];
+		if (l.is_valid()) layer_ids.push_back(l->get_layer_id());
 	}
-	return id;
+	for (const auto &s : parsed) stroke_ids.push_back(s->layer);
+	return sc::sculpt_next_layer_id(layer_ids, stroke_ids);
+}
+
+bool TerrainArea::is_stroke_layer_kept(int p_layer_id) const {
+	if (paint_layers.is_empty()) return !paint_layers_checked;
+	for (int i = 0; i < paint_layers.size(); i++) {
+		Ref<ScatterPaintLayer> l = paint_layers[i];
+		if (l.is_valid() && l->get_layer_id() == p_layer_id) return true;
+	}
+	return false;
+}
+
+void TerrainArea::set_paint_layers_checked(bool v) {
+	paint_layers_checked = v;
+	rebuild_effective();
+}
+
+// Once the strokes are known (editor, or a game testing terrain changes): an area with strokes but no layers, from
+// before layers (or one whose layers were all deleted by 0.9.0, which kept applying their strokes), gets a layer for
+// its strokes. Same result as before, and from then on deleting the last layer takes its strokes away.
+void TerrainArea::adopt_unlayered_strokes() {
+	if (paint_layers_checked || strokes_pending) return;
+	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
+	if (ts && ts->is_read_only()) return; // a newer plugin's data: changed by nothing
+	paint_layers_checked = true;
+	if (!paint_layers.is_empty() || parsed.empty()) return;
+	std::vector<int> stroke_ids;
+	for (const auto &s : parsed) stroke_ids.push_back(s->layer);
+	const std::vector<int> ids = sc::sculpt_unlayered_ids(stroke_ids);
+	Array ls;
+	for (size_t i = 0; i < ids.size(); i++) {
+		Ref<ScatterPaintLayer> l;
+		l.instantiate();
+		l->set_layer_name(String("Layer ") + String::num_int64((int64_t)i + 1));
+		l->set_layer_id(ids[i]);
+		ls.push_back(l);
+	}
+	set_paint_layers(ls);
 }
 
 void TerrainArea::set_paint_layers(const Array &v) {
@@ -712,9 +749,13 @@ void TerrainArea::set_paint_layers(const Array &v) {
 			Ref<ScatterPaintLayer> o = paint_layers[k];
 			if (o.is_valid() && o->get_layer_id() == l->get_layer_id()) l->set_layer_id(-1); // a copy of a layer: its own strokes
 		}
-		if (l->get_layer_id() < 0) l->set_layer_id(next_paint_layer_id());
 		paint_layers.push_back(l);
 		if (!l->is_connected("changed", cb)) l->connect("changed", cb);
+	}
+	// new layers get their ids once the whole list is known, so none takes an id a later entry keeps
+	for (int i = 0; i < paint_layers.size(); i++) {
+		Ref<ScatterPaintLayer> l = paint_layers[i];
+		if (l->get_layer_id() < 0) l->set_layer_id(next_paint_layer_id());
 	}
 	active_paint_layer = std::max(0, std::min(active_paint_layer, (int)paint_layers.size() - 1));
 	paint_layer_names = String();
@@ -745,7 +786,7 @@ void TerrainArea::set_active_paint_layer(int v) {
 }
 
 int TerrainArea::get_active_layer_id() const {
-	if (paint_layers.is_empty()) return 0;
+	if (paint_layers.is_empty()) return next_paint_layer_id(); // the layer the first stroke makes (0 in a new area)
 	Ref<ScatterPaintLayer> l = paint_layers[std::max(0, std::min(active_paint_layer, (int)paint_layers.size() - 1))];
 	return l.is_valid() ? l->get_layer_id() : 0;
 }
@@ -753,7 +794,8 @@ int TerrainArea::get_active_layer_id() const {
 bool TerrainArea::get_layer_effect(int p_layer_id, int &r_stamps, float &r_strength) const {
 	r_stamps = 1;
 	r_strength = 1.f;
-	if (paint_layers.is_empty()) return true;
+	// no layers: an area from before layers applies all; otherwise only the stroke being painted, whose layer it makes
+	if (paint_layers.is_empty()) return !paint_layers_checked || p_layer_id == next_paint_layer_id();
 	for (const sc::SculptLayer &l : layer_params(paint_layers)) {
 		if (l.id != p_layer_id) continue;
 		r_stamps = std::max(1, std::min(l.stamps, sc::SCULPT_MAX_STAMPS));
@@ -772,7 +814,7 @@ uint64_t TerrainArea::effective_stroke_hash(uint64_t p_hash, int p_layer_id) con
 
 // Strokes of layers that were deleted stay until the scene is saved, so undoing the deletion brings them back.
 void TerrainArea::prune_deleted_layer_strokes() {
-	if (paint_layers.is_empty() || strokes_pending) return;
+	if (strokes_pending || (paint_layers.is_empty() && !paint_layers_checked)) return; // no layers yet: all strokes apply
 	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
 	if (ts && ts->is_read_only()) return; // a newer plugin's data: changed by nothing
 	const std::vector<sc::SculptLayer> layers = layer_params(paint_layers);
@@ -944,6 +986,14 @@ void TerrainArea::add_stroke(int p_tool, const PackedVector3Array &p_points, con
 	s.ah = a.y;
 	s.bh = b.y;
 	const float rot = (float)(double)p_settings.get("rotation", 0.0);
+	if (paint_layers.is_empty() && paint_layers_checked) { // as painting does: the first stroke makes "Layer 1"
+		Ref<ScatterPaintLayer> l;
+		l.instantiate();
+		l->set_layer_name("Layer 1");
+		Array ls;
+		ls.push_back(l);
+		set_paint_layers(ls);
+	}
 	s.layer = get_active_layer_id();
 	for (int i = 0; i < p_points.size(); i++) {
 		sc::SculptStamp st;
@@ -1109,6 +1159,9 @@ void TerrainArea::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_active_paint_layer"), &TerrainArea::get_active_paint_layer);
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "paint_layers", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPaintLayer"), "set_paint_layers", "get_paint_layers");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "active_paint_layer", PROPERTY_HINT_ENUM, ""), "set_active_paint_layer", "get_active_paint_layer");
+	ClassDB::bind_method(D_METHOD("set_paint_layers_checked", "value"), &TerrainArea::set_paint_layers_checked);
+	ClassDB::bind_method(D_METHOD("get_paint_layers_checked"), &TerrainArea::get_paint_layers_checked);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "paint_layers_checked", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_paint_layers_checked", "get_paint_layers_checked");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "respect_protect"), "set_respect_protect", "get_respect_protect");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "add_regions"), "set_add_regions", "get_add_regions");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "edge_falloff", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_edge_falloff", "get_edge_falloff");

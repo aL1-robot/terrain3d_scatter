@@ -189,6 +189,22 @@ inline std::vector<SculptStep> sculpt_order(const std::vector<int> &p_stroke_lay
 	}
 	return out;
 }
+// A new layer's id: above every layer's and every stroke's. A deleted layer's strokes stay until the scene is saved
+// (so undo brings them back): reusing its id would hand them to the new layer.
+inline int sculpt_next_layer_id(const std::vector<int> &p_layer_ids, const std::vector<int> &p_stroke_layers) {
+	int id = 0;
+	for (int l : p_layer_ids) id = std::max(id, l + 1);
+	for (int l : p_stroke_layers) id = std::max(id, l + 1);
+	return id;
+}
+// The layers an area with strokes but no layers gets when it loads (an area from before layers: all its strokes are
+// layer 0, so one layer and the same result): one per layer id its strokes use, in id order.
+inline std::vector<int> sculpt_unlayered_ids(const std::vector<int> &p_stroke_layers) {
+	std::vector<int> ids = p_stroke_layers;
+	std::sort(ids.begin(), ids.end());
+	ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+	return ids;
+}
 // The stroke as its layer applies it: every stamp p_stamps times in place (as if held still there), the strength scaled.
 // A collapsed (raster) stroke is scaled by p_strength; its stamps don't apply.
 inline SculptStroke sculpt_effective(const SculptStroke &p_s, int p_stamps, float p_strength) {

@@ -32,6 +32,7 @@ using namespace godot;
 static constexpr int32_t PASS = EditorPlugin::AFTER_GUI_INPUT_PASS;
 static constexpr int32_t STOP = EditorPlugin::AFTER_GUI_INPUT_STOP;
 static constexpr float HOLD_STEP = 0.05f; // seconds between stamps while the mouse is held still
+static constexpr float CLICK_TIME = 0.2f; // held still this long first: a click (~0.1 s down) stays one stamp
 static constexpr float SPACING = 0.1f; // stamps per brush size
 
 struct ToolInfo {
@@ -314,7 +315,7 @@ void ScatterSculptEditor::end_stroke(bool p_keep) {
 		bytes.resize((int64_t)raw.size());
 		memcpy(bytes.ptrw(), raw.data(), raw.size());
 		ur->create_action(String("Paint: ") + tool_name(stroke.tool), UndoRedo::MERGE_DISABLE, a);
-		if (a->get_paint_layers().is_empty()) { // the first stroke makes "Layer 1" (id 0: it also holds strokes from before layers), in the same step
+		if (a->get_paint_layers().is_empty()) { // the first stroke makes "Layer 1" (stroke.layer: its id), in the same step
 			Ref<ScatterPaintLayer> l;
 			l.instantiate();
 			l->set_layer_name("Layer 1");
@@ -348,7 +349,7 @@ void ScatterSculptEditor::tick(double p_delta) {
 	// holding still: these tools keep building up
 	if (stroke.tool == sc::SCULPT_SLOPE || stroke.tool == sc::SCULPT_PAINT || stroke.tool == sc::SCULPT_HOLES || stroke.tool == sc::SCULPT_NAVIGATION || stroke.tool == sc::SCULPT_AUTOSHADER) return;
 	hold += (float)p_delta;
-	if (hold < HOLD_STEP * 2.f) return;
+	if (hold < CLICK_TIME + HOLD_STEP) return;
 	hold -= HOLD_STEP;
 	add_stamp(last_hit);
 	if (TerrainScatter *ts = scatter()) ts->sculpt_live_stamps(get_area(), stroke, stroke.stamps.size() - 1);
@@ -521,9 +522,20 @@ void ScatterSculptEditor::undo_stroke() {
 	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
 	if (!a || !ur || a->get_stroke_count() == 0) return;
 	const Array s = a->get_strokes();
+	const auto &parsed = a->get_parsed_strokes();
+	int64_t last = (int64_t)parsed.size() - 1; // the last stroke of a layer that is still there: removed layers' don't show
+	while (last >= 0 && !a->is_stroke_layer_kept(parsed[(size_t)last]->layer)) last--;
+	if (last < 0) return;
 	ur->create_action("Remove last stroke", UndoRedo::MERGE_DISABLE, a);
-	ur->add_do_method(a, "pop_stroke");
-	ur->add_undo_method(a, "push_stroke", s[s.size() - 1]);
+	if (last == s.size() - 1) {
+		ur->add_do_method(a, "pop_stroke");
+		ur->add_undo_method(a, "push_stroke", s[s.size() - 1]);
+	} else { // removed layers' strokes come after it: keep them, in place
+		Array next = s.duplicate();
+		next.remove_at(last);
+		ur->add_do_method(a, "set_strokes", next);
+		ur->add_undo_method(a, "set_strokes", s.duplicate());
+	}
 	ur->commit_action();
 }
 
@@ -551,8 +563,8 @@ void ScatterSculptEditor::collapse_strokes() {
 	}
 	const Array layers = a->get_paint_layers();
 	Array next, next_layers;
-	if (layers.is_empty()) next.push_back(raster);
-	else { // with layers: the result is a new first layer, "Collapsed", with the layers' Stamps and Strength baked in
+	if (layers.is_empty() && !a->get_paint_layers_checked()) next.push_back(raster); // an area from before layers
+	else { // with layers (or all of them deleted): the result is a new first layer, "Collapsed", with the layers' Stamps and Strength baked in
 		Ref<ScatterPaintLayer> c;
 		c.instantiate();
 		c->set_layer_name("Collapsed");
@@ -578,7 +590,7 @@ void ScatterSculptEditor::collapse_strokes() {
 		if (!sc::sculpt_is_height(parsed[i]->tool) || !applied) next.push_back(old[i]);
 	}
 	ur->create_action("Collapse strokes", UndoRedo::MERGE_DISABLE, a);
-	if (!layers.is_empty()) {
+	if (!next_layers.is_empty()) {
 		ur->add_do_method(a, "set_paint_layers", next_layers);
 		ur->add_do_method(a, "set_active_paint_layer", a->get_active_paint_layer() + 1);
 	}
@@ -586,7 +598,7 @@ void ScatterSculptEditor::collapse_strokes() {
 	ur->add_do_method(a, "set_fill_tool", 0);
 	ur->add_undo_method(a, "set_fill_tool", a->get_fill_tool());
 	ur->add_undo_method(a, "set_strokes", old.duplicate());
-	if (!layers.is_empty()) {
+	if (!next_layers.is_empty()) {
 		ur->add_undo_method(a, "set_paint_layers", layers.duplicate());
 		ur->add_undo_method(a, "set_active_paint_layer", a->get_active_paint_layer());
 	}
@@ -924,7 +936,13 @@ void SculptPanel::sync() {
 	amount->set_value_no_signal(a->get_amount());
 	if (order->get_selected() != a->get_apply_order()) order->select(a->get_apply_order());
 	clip->set_pressed_no_signal(a->get_clip_to_outline());
-	String t = String::num_int64(a->get_stroke_count()) + (a->get_stroke_count() == 1 ? " stroke, " : " strokes, ") + String::num_int64(a->get_stamp_count()) + " stamps";
+	int64_t ns = 0, nst = 0; // strokes of removed layers (kept until the save, for undo) are not counted
+	for (const auto &st : a->get_parsed_strokes()) {
+		if (!a->is_stroke_layer_kept(st->layer)) continue;
+		ns++;
+		nst += (int64_t)st->stamps.size();
+	}
+	String t = String::num_int64(ns) + (ns == 1 ? " stroke, " : " strokes, ") + String::num_int64(nst) + (nst == 1 ? " stamp" : " stamps");
 	{
 		const Array ls = a->get_paint_layers();
 		const int al = a->get_active_paint_layer();

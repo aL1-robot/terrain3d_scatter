@@ -150,6 +150,10 @@ private:
 	Array paint_layers;
 	int active_paint_layer = 0;
 	String paint_layer_names; // as the inspector last listed them
+	// Set once the area's strokes are known and every one has a layer (adopt_unlayered_strokes): from then on no layers
+	// means nothing applies (all were deleted), not "all strokes as painted" (an area from before layers).
+	bool paint_layers_checked = false;
+	void adopt_unlayered_strokes();
 	std::vector<std::shared_ptr<const sc::SculptStroke>> effective;
 	std::vector<uint64_t> effective_hash;
 	int64_t effective_stamps = 0;
@@ -274,12 +278,16 @@ public:
 	Array get_paint_layers() const { return paint_layers; }
 	void set_active_paint_layer(int v);
 	int get_active_paint_layer() const { return active_paint_layer; }
-	// The layer new strokes go into (0 without layers), and how a layer changes its strokes. false: it is off or gone.
+	// The layer new strokes go into (without layers: the one the first stroke will make), and how a layer changes its strokes. false: it is off or gone.
 	int get_active_layer_id() const;
 	bool get_layer_effect(int p_layer_id, int &r_stamps, float &r_strength) const;
 	// The cache key of a stroke with raw hash p_hash once its layer has changed it.
 	uint64_t effective_stroke_hash(uint64_t p_hash, int p_layer_id) const;
 	int next_paint_layer_id() const;
+	// false: the stroke's layer was removed (the stroke stays until the scene is saved, for undo; it isn't applied)
+	bool is_stroke_layer_kept(int p_layer_id) const;
+	void set_paint_layers_checked(bool v);
+	bool get_paint_layers_checked() const { return paint_layers_checked; }
 	sc::SculptXform get_sculpt_xform() const;
 	// Script access: paints a stroke along world positions. Keys of p_settings: size, strength, gamma, brush, height,
 	// subtract, texture, color, wetness, rotation, slope_from, slope_to (Vector3). Not undoable by itself.
