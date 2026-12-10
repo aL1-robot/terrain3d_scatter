@@ -1070,12 +1070,14 @@ void TerrainScatter::track_owned_ids() {
 void TerrainScatter::on_settings_changed() {
 	if (!is_inside_tree()) return; // property loading before the node enters the tree
 	stream_kick = 0.f; // S1: show the change in the stream without waiting for the whole re-scatter
+	// First, whatever the change: a rule or layer just added (to a streamed layer too) must be listened to, or editing
+	// it later changes nothing until the scene is reopened.
+	resync_watchers();
 	if (settings_change_is_stream_only()) { // S2: only streamed layers (and streamed ones that follow them) changed
 		if (debug_log) UtilityFunctions::print("TerrainScatter: only streamed layers changed; the stored layers are left as they are.");
 		return;
 	}
 	if (auto_update) track_owned_ids(); // with auto_update off nothing re-scatters, so nothing could be cleared yet
-	resync_watchers();
 	if (!auto_update) return;
 	mark_dirty_all("settings changed");
 }
