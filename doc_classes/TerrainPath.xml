@@ -98,7 +98,7 @@
 	</methods>
 	<members>
 		<member name="path_mode" type="int" setter="set_path_mode" getter="get_path_mode" default="0">
-			[b]Road[/b] (0): flat ([member depth] 0), heights follow the terrain smoothed. [b]River[/b] (1): sets [member depth] to 1.5 m if it was 0 and turns [member downhill] on. [b]Custom[/b] (2): changes nothing. Picking a mode is only a starting point; every value stays editable.
+			[b]Road[/b] (0): flat ([member depth] 0), heights follow the terrain smoothed. [b]River[/b] (1): sets [member depth] to 1.5 m if it was 0, turns [member downhill] on and, when the water colour is Material, sets [member water_preset] to Clear stream. [b]Custom[/b] (2): changes nothing. Picking a mode is only a starting point; every value stays editable.
 		</member>
 		<member name="width" type="float" setter="set_width" getter="get_width" default="4.0">
 			Metres: width of the flat part (the road surface, the river channel).
@@ -283,6 +283,7 @@
 		</member>
 		<member name="water_preset" type="int" setter="set_water_preset" getter="get_water_preset" default="0">
 			Colour of this river (Water surface with the addon's river shader). [b]Material[/b]: the material's own colour. [b]Clear stream[/b] (no tint: the bed in its own colours, a little darker with depth), [b]Turquoise (glacial)[/b], [b]Green river[/b], [b]Dark forest creek[/b] (tea-brown), [b]Muddy[/b]: presets of absorption, scatter colour and turbidity. [b]Custom[/b]: [member water_absorption_red], [member water_absorption_green], [member water_absorption_blue], [member water_scatter_color] and [member water_turbidity] (choosing a preset first fills them in).
+			A path made a [b]River[/b] in the editor starts with [b]Clear stream[/b] (when it was on Material); rivers already saved keep their colour, and a river's branches take its colour.
 		</member>
 		<member name="water_absorption" type="Vector3" setter="set_water_absorption" getter="get_water_absorption" default="Vector3(0.42, 0.11, 0.075)">
 			Replaced by [member water_absorption_red], [member water_absorption_green] and [member water_absorption_blue] (x, y, z). Not shown or saved; scenes saved with it still load into the three.

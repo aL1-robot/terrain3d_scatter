@@ -118,6 +118,9 @@ void TerrainPath::set_path_mode(int v) {
 		height_mode = 0;
 		if (steep_narrowing <= 0.f) steep_narrowing = 0.5f; // P5: rapids on steep stretches
 		// bed_steps stays as it is (off by default): a stepped bed is opt-in
+		// a new river's water is clear (Clear stream), not the material's tint. Only when made a river while editing (the
+		// node is ready): a scene loading sets path_mode before that, so saved rivers keep the colour they had
+		if (is_node_ready() && water_preset == 0) set_water_preset(1);
 	}
 	notify_property_list_changed();
 	notify_changed();
@@ -1985,6 +1988,10 @@ TerrainPath *TerrainPath::make_branch(const PackedVector3Array &p_points) const 
 		b->set_depth(depth);
 		b->set_water_level(water_level);
 		b->set_mesh_type(mesh_type);
+		b->water_preset = water_preset; // the same water as the main river (its colour values too, for Custom)
+		b->water_absorption = water_absorption;
+		b->water_scatter_color = water_scatter_color;
+		b->water_turbidity = water_turbidity;
 		if (sim_discharge > 0.f) b->set_sim_discharge(std::max(0.05f, std::round(sim_discharge * 0.4f * 100.f) / 100.f));
 	} else { // a road's side road looks like it: every saved setting but its shape and what is made from it
 		static const char *own[] = { "script", "curve", "surface_mesh", "width_curve", "stroke_offset", "strokes", "baked_bounds", "scatter_node" };
