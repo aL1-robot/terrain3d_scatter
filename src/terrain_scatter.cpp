@@ -1303,10 +1303,35 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 }
 
 // ------------------------------------------------------------------ snapshot
+// The name's part of each layer's seed (ScatterLayer.name_seed): the hash of its name, taken once, so a rename doesn't
+// move its instances. Taken now it is what the seed used before, so nothing moves. One exception keeps two layers from
+// placing on top of each other: a copy of a layer (same name_seed and seed) that has been renamed gets its own, from its
+// new name. Over all layers in list order, before Isolate hides any.
+void TerrainScatter::freeze_name_seeds(const Array &p_layers) {
+	std::vector<const ScatterLayer *> seen;
+	for (int i = 0; i < p_layers.size(); i++) {
+		Ref<ScatterLayer> l = p_layers[i];
+		if (l.is_null()) continue;
+		int64_t s = l->get_name_seed();
+		if (s < 0) s = (int64_t)l->get_layer_name().hash();
+		bool copy = false;
+		for (const ScatterLayer *o : seen) copy = copy || (o->get_name_seed() == s && o->get_seed() == l->get_seed() && o->get_layer_name() != l->get_layer_name());
+		if (copy) {
+			s = (int64_t)l->get_layer_name().hash();
+			bool taken = false;
+			for (const ScatterLayer *o : seen) taken = taken || (o->get_name_seed() == s && o->get_seed() == l->get_seed());
+			if (taken) s = (int64_t)(l->get_layer_name() + "#" + String::num_int64(i)).hash(); // renamed to an existing name
+		}
+		if (s != l->get_name_seed()) l->set_name_seed(s);
+		seen.push_back(l.ptr());
+	}
+}
+
 bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<ScatterProfile> &prof, VolumeScene &vs, TerrainArea *p_area) {
 	struct Entry { Ref<ScatterLayer> layer; };
 	std::vector<Entry> entries;
 	Array layers = prof->get_layers();
+	freeze_name_seeds(layers);
 	for (int i = 0; i < layers.size(); i++) {
 		Ref<ScatterLayer> l = layers[i];
 		if (l.is_null() || !prof->layer_is_active(l.ptr())) continue; // B5b: in the editor, Isolate hides the other layers
@@ -1381,7 +1406,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.name = std::string(L.layer_name.utf8().get_data());
 		p.mesh_ids = own_mesh_ids[i];
 		p.mesh_weights = own_mesh_weights[i];
-		p.seed = sc::splitmix64((uint64_t)gseed * 0x9E3779B97F4A7C15ull ^ ((uint64_t)L.seed << 7) ^ ((uint64_t)L.layer_name.hash() << 21));
+		p.seed = sc::splitmix64((uint64_t)gseed * 0x9E3779B97F4A7C15ull ^ ((uint64_t)L.seed << 7) ^ ((uint64_t)L.get_name_seed() << 21));
 		p.density = L.density * snap.density_scale; // B3: preview runs use a fraction of the density
 		p.min_spacing = L.min_spacing;
 		p.footprint = kept_mesh_radius[i] > 0.f ? kept_mesh_radius[i] : L.footprint_radius;

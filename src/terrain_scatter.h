@@ -408,6 +408,7 @@ private:
 	void leave_preview();
 	void mark_dirty_all(const char *p_reason);
 	void request_viewport_redraw();
+	void freeze_name_seeds(const Array &p_layers);
 	bool build_layers(Snapshot &p_snap, Object *p_assets, const Ref<ScatterProfile> &p_profile, VolumeScene &r_vs, TerrainArea *p_area = nullptr);
 	void queue_cell(int cx, int cz);
 	void start_next_batch();
