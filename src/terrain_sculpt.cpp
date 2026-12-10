@@ -469,7 +469,13 @@ void TerrainScatter::sculpt_live_layer_stamps(TerrainArea *p_area, const sc::Scu
 	for (size_t i = p_from; i < p_stroke.stamps.size(); i++) need.add(sc::sculpt_stamp_rect(p_stroke, p_stroke.stamps[i], xf, cache->field.vs));
 	if (p_area->get_add_regions()) {
 		const float vs = cache->field.vs;
-		if (sculpt_add_regions(AABB(Vector3(need.x0 * vs, 0, need.z0 * vs), Vector3((need.x1 - need.x0) * vs, 1, (need.z1 - need.z0) * vs))) > 0) cache->valid = false; // new ground
+		if (sculpt_add_regions(AABB(Vector3(need.x0 * vs, 0, need.z0 * vs), Vector3((need.x1 - need.x0) * vs, 1, (need.z1 - need.z0) * vs))) > 0) {
+			cache->valid = false; // new ground
+			// sculpt_add_regions leaves the update to its caller, and add_needed_regions won't do it later (they aren't
+			// missing any more): without it the new regions have no height / control / colour layer on the GPU and
+			// show as flat, black, mirror-wet ground until some other full update
+			if (Object *data = get_data(get_terrain())) data->call("update_maps", 3 /* TYPE_MAX */, true, false);
+		}
 	}
 	if (!cache->valid || (!cache->field.rect.contains(need) && !p_area->get_clip_to_outline())) { // larger field: rebuilt, then the stroke so far again
 		sc::SculptRect grow = cache->field.rect;
