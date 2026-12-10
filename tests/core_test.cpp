@@ -14,6 +14,7 @@
 #include "../src/core/river_live.h"
 #include "../src/core/river_patch.h"
 #include "../src/core/river_sound.h"
+#include "../src/core/river_spray.h"
 #include "../src/core/terrain_displacement_math.h"
 #include <array>
 #include <chrono>
@@ -2137,6 +2138,64 @@ int main() {
 			CHECK(mid > 0.6f && side < 0.5f * mid, "swe: a jet keeps its momentum across a pool, with a back eddy or slack beside it");
 			CHECK(foam > 0.2f, "swe: foam where the flow breaks");
 		}
+		{ // foam from shear (Ihmsen et al. 2012's trapped air): a deep, subcritical jet enters still water. Nothing breaks
+			// (no jump, Froude ~0.5, a smooth bed), but the eddy line between the jet and the pool whitens; the still pool
+			// beside it and the jet's own middle upstream stay clear.
+			RiverSim s;
+			const int nx = 61, nz = 120;
+			s.resize(nx, nz);
+			s.cell = 0.25f;
+			s.manning = 0.02f;
+			s.inflow = 2.f * 1.2f * 2.f; // 2 m/s, 1.2 m deep, 2 m wide
+			for (int i = 0; i < nx * nz; i++) {
+				const int x = i % nx, z = i / nx;
+				const bool ch = std::abs(x - 30) <= 4;
+				s.b[i] = z < 30 && !ch ? 4.f : -1.2f;
+				s.kind[i] = x < 1 || x > nx - 2 || z < 1 || z > nz - 2 ? RiverSim::INACTIVE : (z < 4 && ch ? RiverSim::SOURCE : (z > nz - 5 && ch ? RiverSim::OUTLET : RiverSim::WATER));
+				s.outlet_level[i] = 0.f;
+				s.d[i] = s.b[i] < 0.f ? 1.2f : 0.f;
+				if (s.kind[i] == RiverSim::INACTIVE) s.b[i] = 8.f, s.d[i] = 0.f;
+			}
+			s.finish_setup();
+			SweCpu w;
+			w.setup(s);
+			while (w.time < 60.0) w.step(w.time > 45.0);
+			w.finish(s);
+			float line = 0.f, pool = 0.f, jet = 0.f, fr = 0.f;
+			for (int z = 40; z < 80; z++) {
+				for (int x = 23; x <= 37; x++) line = std::max(line, s.foam[s.idx(x, z)]);
+				pool = std::max(pool, s.foam[s.idx(6, z)]);
+			}
+			for (int z = 10; z < 28; z++) jet = std::max(jet, s.foam[s.idx(30, z)]);
+			for (int z = 10; z < 80; z++) fr = std::max(fr, std::hypot(s.u[s.idx(30, z)], s.v[s.idx(30, z)]) / std::sqrt(9.81f * std::max(0.01f, s.d[s.idx(30, z)])));
+			printf("      swe: deep jet (Froude %.2f) into still water: foam on the eddy line %.2f, in the still pool %.2f, in the jet upstream %.2f\n", fr, line, pool, jet);
+			CHECK(fr < 0.9f && line > 0.15f, "swe: foam on the eddy line between a fast jet and still water (shear), with nothing breaking");
+			CHECK(pool < 0.05f && jet < 0.05f, "swe: no shear foam in still water nor in the jet's even middle");
+		}
+		{ // energy weighting: a 1 cm film running 0.5 m/s down a smooth 10 % slab is above critical (Froude ~1.6) but has too
+			// little energy to take in air: it stays clear. (Before: the Froude term alone whitened it to about 0.35.)
+			RiverSim s;
+			const int nx = 9, nz = 80;
+			s.resize(nx, nz);
+			s.manning = 0.03f;
+			s.inflow = 5.f * 0.005f; // 0.005 m2/s over 5 cells
+			for (int i = 0; i < nx * nz; i++) {
+				const int x = i % nx, z = i / nx;
+				s.b[i] = -0.1f * z + (x < 2 || x > 6 ? 5.f : 0.f);
+				s.kind[i] = x < 1 || x > 7 || z < 1 || z > nz - 2 ? RiverSim::INACTIVE : (z < 3 && x >= 2 && x <= 6 ? RiverSim::SOURCE : (z > nz - 4 ? RiverSim::OUTLET : RiverSim::WATER));
+				s.outlet_level[i] = s.b[i] + 0.005f;
+				if (z == 0) s.b[i] += 5.f;
+			}
+			s.finish_setup();
+			SweCpu w;
+			w.setup(s);
+			while (w.time < 300.0) w.step(w.time > 250.0);
+			w.finish(s);
+			const int c = s.idx(4, 40);
+			const float v = std::hypot(s.u[c], s.v[c]), fr = v / std::sqrt(9.81f * std::max(1e-4f, s.d[c]));
+			printf("      swe: thin film %.3f m deep, %.2f m/s, Froude %.2f: foam %.3f\n", s.d[c], v, fr, s.foam[c]);
+			CHECK(fr > 1.2f && v < 0.8f && s.foam[c] < 0.05f, "swe: slow water stays clear even above critical (foam needs energy)");
+		}
 		{ // the open 60 degree face again, with full momentum
 			RiverSim s;
 			const int nx = 51, nz = 44;
@@ -3437,6 +3496,56 @@ int main() {
 		CHECK(after_life < 1e-3f && fresh == 0.9f, "foam lifetime: gone at the end of its lifetime, fresh foam untouched");
 		CHECK(old_kept > 0.9f && old_kept < 1.f, "foam lifetime: about 13.6 s fades about as the solver did (the look before)");
 		CHECK(foam_relife(0.f, 0.f) == 0.f && foam_relife(30.f, 30.f) <= 4.f, "foam lifetime: 0 s = no carried foam; the factor stays capped");
+	}
+
+	{ // spray (Ihmsen et al.'s energy x torn-up water, read from a water mesh): a 40 x 20 m river of simulated water at
+		// 1 m/s, a fall across it at x 10-11 (steep, 4.5 m/s) and an agitated patch (a jump, 3.5 m/s) around x 30, z 10
+		auto river = [](float p_cell, bool p_slow, bool p_fixed) {
+			std::vector<float> v, nrm, c0, c1;
+			std::vector<int> idx;
+			const int nx = (int)std::lround(40.f / p_cell) + 1, nz = (int)std::lround(20.f / p_cell) + 1;
+			for (int z = 0; z < nz; z++)
+				for (int x = 0; x < nx; x++) {
+					const float X = x * p_cell, Z = z * p_cell;
+					const bool fall = !p_slow && X >= 10.f && X < 11.f - 1e-3f;
+					const bool jump = !p_slow && std::hypot(X - 30.f, Z - 10.f) < 1.5f;
+					const float sp = fall ? 4.5f : (jump ? 3.5f : 1.f);
+					v.insert(v.end(), { X, fall ? 4.f - (X - 10.f) * 4.f : (X < 10.f ? 4.f : 0.f), Z });
+					nrm.insert(nrm.end(), { fall ? 0.7f : 0.f, fall ? 0.7f : 1.f, 0.f }); // leans downstream (+x) on the fall
+					// fixed-level water stores a speed multiplier (about 1), not m/s: its fall sprays from the height it drops
+					c0.insert(c0.end(), { p_fixed ? 0.f : 1.f, p_fixed ? 1.f : 0.f, p_fixed ? 1.f : -sp, fall ? 1.f : 0.05f });
+					c1.insert(c1.end(), { 0.f, 0.5f, jump ? 0.8f : 0.f, 1.f });
+				}
+			for (int z = 0; z + 1 < nz; z++)
+				for (int x = 0; x + 1 < nx; x++) {
+					const int a = z * nx + x;
+					idx.insert(idx.end(), { a, a + 1, a + nx, a + 1, a + nx + 1, a + nx });
+				}
+			return find_spray(v, nrm, c0, c1, idx);
+		};
+		const std::vector<SprayEmitter> E = river(0.5f, false, false), F = river(0.25f, false, false), S = river(0.5f, true, false), X = river(0.5f, false, true);
+		float wf = 0.f, wj = 0.f, wf2 = 0.f, stray = 0.f, worst_dir = 1.f, ymax = -1.f;
+		for (const SprayEmitter &e : E) {
+			if (e.x >= 9.f && e.x <= 12.f) wf += e.weight, ymax = std::max(ymax, e.y);
+			else if (std::hypot(e.x - 30.f, e.z - 10.f) < 2.5f) wj += e.weight;
+			else stray += e.weight;
+			worst_dir = std::min(worst_dir, e.fx);
+		}
+		for (const SprayEmitter &e : F) wf2 += e.x >= 9.f && e.x <= 12.f ? e.weight : 0.f;
+		float xdir = 1.f, xfall = 0.f, xjump = 0.f;
+		for (const SprayEmitter &e : X) {
+			xdir = std::min(xdir, e.x <= 12.f ? e.fx : 1.f);
+			(e.x <= 12.f ? xfall : xjump) += e.weight;
+		}
+		printf("      spray: %d emitters; fall %.1f m2 (finer mesh %.1f), jump %.1f m2, elsewhere %.2f; slow river %d emitters\n",
+				(int)E.size(), wf, wf2, wj, stray, (int)S.size());
+		CHECK(wf > 3.f * wj && wj > 0.5f && stray == 0.f, "spray: rises at the fall and the jump only, more at the fall");
+		CHECK(S.empty(), "spray: none over slow water");
+		CHECK(std::fabs(wf2 - wf) < 0.15f * wf, "spray: the same amount on a finer mesh");
+		printf("      spray, fixed-level water (speed multiplier 1): fall %.1f m2, slow agitated patch %.1f m2\n", xfall, xjump);
+		CHECK(worst_dir > 0.99f && xdir > 0.9f, "spray: drifts with the current (simulated) or down the surface (fixed-level water)");
+		CHECK(xfall > 9.f && xjump == 0.f, "spray: fixed-level water sprays below its lip from the height it drops (the 10 m2 row 2 m down; no speed stored), not where it is slow");
+		CHECK(ymax <= 2.5f + 1e-4f, "spray: rises from the foot of the fall (lowest row 2 m + 0.5), not halfway up its face (3 m)");
 	}
 
 	{ // fall speed (F6): a step's water is drawn at the speed it gains falling from the lip; sliding water keeps the solver's

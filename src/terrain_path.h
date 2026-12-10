@@ -5,6 +5,7 @@
 #include <godot_cpp/classes/curve.hpp>
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/packed_scene.hpp>
 #include <godot_cpp/variant/rid.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
@@ -28,6 +29,7 @@ struct StepMark;
 }
 class GroundDisplacement;
 class RiverSound;
+class RiverSpray;
 class RiverSoundMarker;
 
 // D3: a road or river. An open centre line, edited in the viewport like a TerrainArea (same editor, same draping);
@@ -161,6 +163,8 @@ private:
 	float water_rapids = 1.f;
 	float water_fall_speed = 1.f; // F7: multiplier on how fast water is drawn where it drops (steps, chutes, falls)
 	float water_foam_lifetime = 5.f; // s: how long foam the current carries lasts after the water broke (F1)
+	Ref<PackedScene> water_spray_scene; // the user's own spray effect, placed where the water sprays (none: no spray); river_spray.h
+	float water_spray_spacing = 4.f; // m between the copies
 	float water_refraction = 1.333f; // index of refraction (was a multiplier before W1)
 	float water_reflectivity = 1.f;
 	float water_caustics = 1.f;
@@ -192,6 +196,8 @@ private:
 	PackedFloat32Array point_sound_modes; // one per curve point (sc::RiverSoundMode); < 0 or missing = Auto
 	uint32_t sound_version = 0; // counts changes of the point sound modes
 	std::unique_ptr<RiverSound> sound;
+	std::unique_ptr<RiverSpray> spray;
+	void update_spray();
 	RiverSound *ensure_sound();
 	void sound_changed();
 	std::unique_ptr<GroundDisplacement> make_displacement() const;
@@ -456,6 +462,11 @@ public:
 	SP_WATER_PROP(float, water_rapids)
 	SP_WATER_PROP(float, water_foam_lifetime)
 	SP_WATER_PROP(float, water_fall_speed)
+	void set_water_spray_scene(const Ref<PackedScene> &v);
+	Ref<PackedScene> get_water_spray_scene() const { return water_spray_scene; }
+	void set_water_spray_spacing(float v);
+	float get_water_spray_spacing() const { return water_spray_spacing; }
+	Dictionary get_spray_stats() const; // instances, points, strengths (empty without a spray scene)
 	SP_WATER_PROP(float, water_refraction)
 	SP_WATER_PROP(float, water_reflectivity)
 	SP_WATER_PROP(float, water_caustics)

@@ -99,7 +99,7 @@ void main() {
 	if (i >= pc.active_n) return;
 	vec4 s = st(i), d = vec4(0.0), B = bed[i];
 	vec2 vi = vel(i, s);
-	float lost = 0.0, div = 0.0;
+	float lost = 0.0, div = 0.0, curl = 0.0, vmax = 0.0;
 	for (int k = 0; k < 2; k++) {
 		int a = k == 0 ? nb[i].x : nb[i].z, c = k == 0 ? nb[i].y : nb[i].w;
 		vec4 q = sl[i * 2 + k];
@@ -117,8 +117,11 @@ void main() {
 		if (a >= pc.active_n) lost += max(0.0, -ml);
 		if (s.x > 0.02) {
 			vec4 A = st(a), C = st(c);
-			vec2 dv = (C.x > 0.02 ? vel(c, C) : vi) - (A.x > 0.02 ? vel(a, A) : vi);
+			vec2 va = A.x > 0.02 ? vel(a, A) : vi, vc = C.x > 0.02 ? vel(c, C) : vi, dv = vc - va;
 			div += (k == 0 ? dv.x : dv.y) / (2.0 * pc.dx);
+			curl += (k == 0 ? dv.y : -dv.x) / (2.0 * pc.dx); // dv/dx - du/dz
+			if (A.x > 0.02) vmax = max(vmax, length(va));
+			if (C.x > 0.02) vmax = max(vmax, length(vc));
 		}
 	}
 	vec4 n = s + d * (dt / pc.dx);
@@ -132,7 +135,9 @@ void main() {
 		float froude = sp / sqrt(pc.g * n.x);
 		float rough = pc.g * B.w * sp * sp * sp / pow(n.x, 4.0 / 3.0);
 		float tear = smoothstep(0.8, 5.8, rough);
-		float make = 0.35 * tear + 1.2 * max(0.0, -div - 0.25) + 0.5 * clamp((froude - 1.2) / 1.5, 0.0, 1.0);
+		float sh = smoothstep(1.0, 4.0, abs(curl)); // shear: eddy lines (trapped air)
+		float en = smoothstep(0.4, 1.6, max(vmax, sp)); // energy: slow water takes in no air
+		float make = en * (0.35 * tear + 1.2 * max(0.0, -div - 0.25) + 0.5 * clamp((froude - 1.2) / 1.5, 0.0, 1.0) + 0.6 * sh);
 		float foam = min(1.0, n.w / min(n.x, 0.4));
 		n.w = (foam + dt * make * (1.0 - foam)) / (1.0 + dt * pc.foam_decay) * min(n.x, 0.4);
 	} else n.yzw = vec3(0.0);

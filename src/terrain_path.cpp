@@ -29,6 +29,7 @@
 #include "river_gpu.h"
 #include "river_live.h"
 #include "river_sound.h"
+#include "river_spray.h"
 #include "terrain_displacement.h"
 #include "scatter_editor_plugin.h"
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
@@ -893,6 +894,7 @@ void TerrainPath::_notification(int p_what) {
 	if (p_what == NOTIFICATION_EXIT_TREE) {
 		river_live::remove(this);
 		sound.reset(); // (its players leave with the path)
+		spray.reset(); // (its copies of the spray scene go)
 		free_mesh_instance(); // out of the world (it is made again on entering)
 		if (sim_job) { // removed while simulating: stop it (the river that runs it waits and frees the others)
 			std::shared_ptr<SimJob> job = sim_job;
@@ -966,6 +968,42 @@ void TerrainPath::show_mesh() {
 	rs->instance_set_visible(mesh_instance, on && is_visible_in_tree());
 	push_water_params();
 	river_live::changed(this);
+	update_spray();
+}
+
+// The user's spray effect where the water sprays (river_spray.h); hidden while a simulation's live view runs.
+void TerrainPath::update_spray() {
+	if (water_spray_scene.is_null() && !spray) return;
+	const bool live = sim_job && is_live_previewing();
+	const bool on = mesh_type == 2 && get_enabled() && is_visible_in_tree() && !live;
+	if (!spray) spray = std::make_unique<RiverSpray>();
+	spray->update(this, mesh_type == 2 ? surface_mesh : Ref<ArrayMesh>(), water_spray_scene, water_spray_spacing, on);
+}
+
+void TerrainPath::set_water_spray_scene(const Ref<PackedScene> &v) {
+	water_spray_scene = v;
+	if (is_inside_tree()) update_spray();
+}
+
+void TerrainPath::set_water_spray_spacing(float v) {
+	water_spray_spacing = std::max(0.5f, v);
+	if (is_inside_tree()) update_spray();
+}
+
+Dictionary TerrainPath::get_spray_stats() const {
+	Dictionary d;
+	const bool on = spray && water_spray_scene.is_valid();
+	d["instances"] = on ? spray->get_instance_count() : 0;
+	PackedVector3Array pts;
+	PackedFloat32Array str;
+	if (on)
+		for (const sc::SprayEmitter &e : spray->get_emitters()) {
+			pts.push_back(Vector3(e.x, e.y, e.z));
+			str.push_back(e.strength);
+		}
+	d["points"] = pts;
+	d["strengths"] = str;
+	return d;
 }
 
 // P3: colour presets for the water shader: absorption per metre (r, g, b), scattered colour (sRGB), turbidity
@@ -3914,6 +3952,10 @@ void TerrainPath::_bind_methods() {
 	SP_BIND_RANGE(water_rapids, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_foam_lifetime, Variant::FLOAT, "0,30,0.1,or_greater,suffix:s")
 	SP_BIND_RANGE(water_fall_speed, Variant::FLOAT, "0,4,0.01,or_greater")
+	ClassDB::bind_method(D_METHOD("set_water_spray_scene", "value"), &TerrainPath::set_water_spray_scene);
+	ClassDB::bind_method(D_METHOD("get_water_spray_scene"), &TerrainPath::get_water_spray_scene);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_spray_scene", PROPERTY_HINT_RESOURCE_TYPE, "PackedScene"), "set_water_spray_scene", "get_water_spray_scene");
+	SP_BIND_RANGE(water_spray_spacing, Variant::FLOAT, "0.5,20,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(water_refraction, Variant::FLOAT, "1,2,0.001")
 	SP_BIND_RANGE(water_reflectivity, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_caustics, Variant::FLOAT, "0,3,0.01,or_greater")
@@ -3975,6 +4017,7 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_sound_marker", "world_position"), &TerrainPath::add_sound_marker);
 	ClassDB::bind_method(D_METHOD("set_point_sound_mode", "index", "mode"), &TerrainPath::set_point_sound_mode);
 	ClassDB::bind_method(D_METHOD("get_water_at", "position"), &TerrainPath::get_water_at);
+	ClassDB::bind_method(D_METHOD("get_spray_stats"), &TerrainPath::get_spray_stats);
 	ADD_SIGNAL(MethodInfo("water_entered", PropertyInfo(Variant::OBJECT, "body", PROPERTY_HINT_NODE_TYPE, "Node3D"), PropertyInfo(Variant::VECTOR3, "position"), PropertyInfo(Variant::FLOAT, "speed")));
 	ADD_SIGNAL(MethodInfo("water_exited", PropertyInfo(Variant::OBJECT, "body", PROPERTY_HINT_NODE_TYPE, "Node3D"), PropertyInfo(Variant::VECTOR3, "position"), PropertyInfo(Variant::FLOAT, "speed")));
 	ADD_GROUP("Simulation", "sim_");

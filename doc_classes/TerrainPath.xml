@@ -47,6 +47,12 @@
 				The water of this river at a world position (water meshes only): [code]in_water[/code] (bool), [code]level[/code] (the surface height), [code]depth[/code] (m, surface to ground) and [code]current[/code] (Vector3, m/s, slower toward the banks). The level is the simulated one once the river was simulated. Use it for footsteps, buoyancy or swimming.
 			</description>
 		</method>
+		<method name="get_spray_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Where this river's spray effect is placed: [code]instances[/code] (copies of [member water_spray_scene]), [code]points[/code] (PackedVector3Array: where the water sprays, strongest first) and [code]strengths[/code] (PackedFloat32Array, 0..1). Empty without a spray scene.
+			</description>
+		</method>
 		<method name="get_centerline" qualifiers="const">
 			<return type="PackedVector3Array" />
 			<param index="0" name="spacing" type="float" default="1.0" />
@@ -331,6 +337,14 @@
 		</member>
 		<member name="water_caustics" type="float" setter="set_water_caustics" getter="get_water_caustics" default="1.0">
 			Multiplier on the light patterns on the bed.
+		</member>
+		<member name="water_spray_scene" type="PackedScene" setter="set_water_spray_scene" getter="get_water_spray_scene">
+			Your own spray effect (for example a scene with a [GPUParticles3D] of mist or splashes), placed by the plugin wherever this river's water sprays: at the foot of falls and steps, down chutes and over the strongest whitewater (jumps, standing waves). Empty (the default) = no spray; the plugin has no spray effect of its own. The root of the scene must be a [Node3D]; author the effect at the origin, rising along +Y, with the current running toward -Z (each copy is turned so -Z points downstream).
+			Where: read from the water mesh, the way Blender's whitewater (Ihmsen et al. 2012) weighs energy against torn-up water: fast water (from about 1.5 m/s, fully at 5 m/s, or the speed it gains falling down a steep face) that drops steeply or breaks. Calm and slow water gets none. Works for simulated and fixed-level water, also rivers simulated with older versions, without a new simulation.
+			Each copy: particle nodes in it (anything with [code]amount_ratio[/code]) emit 25 % to 100 % of their amount by how strongly the water sprays there; the root has the metadata [code]spray_strength[/code] (0..1), [code]spray_speed[/code] (m/s) and [code]spray_radius[/code] (m) for your own scripts ([code]@tool[/code] scripts also run in the editor). The copies are internal children of the path: not saved and not listed in the Scene dock. After editing the effect's scene file, set it again (or reopen the scene) to see the change. Cost: what your effect costs, times the number of copies ([method get_spray_stats]); at most 64 per river.
+		</member>
+		<member name="water_spray_spacing" type="float" setter="set_water_spray_spacing" getter="get_water_spray_spacing" default="4.0">
+			Metres between copies of [member water_spray_scene]: nearby spraying water is gathered into one copy. Larger = fewer, bigger effects (a 20 m wide fall with 4 m gets about 5 copies along its foot). Has no effect without a spray scene.
 		</member>
 		<member name="water_shore_softness" type="float" setter="set_water_shore_softness" getter="get_water_shore_softness" default="1.0">
 			Multiplier on how softly the water fades in where it meets the ground.
