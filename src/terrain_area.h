@@ -153,6 +153,7 @@ private:
 	// Set once the area's strokes are known and every one has a layer (adopt_unlayered_strokes): from then on no layers
 	// means nothing applies (all were deleted), not "all strokes as painted" (an area from before layers).
 	bool paint_layers_checked = false;
+	bool paint_gizmo_hidden = false; // we put the editor's lock mark on while painting (set_paint_gizmo_hidden)
 	void adopt_unlayered_strokes();
 	std::vector<std::shared_ptr<const sc::SculptStroke>> effective;
 	std::vector<uint64_t> effective_hash;
@@ -286,6 +287,9 @@ public:
 	int next_paint_layer_id() const;
 	// false: the stroke's layer was removed (the stroke stays until the scene is saved, for undo; it isn't applied)
 	bool is_stroke_layer_kept(int p_layer_id) const;
+	// While painting: Godot's move gizmo hidden by its lock mark ("_edit_lock_"), never saved. A lock of the user's is
+	// left as it is.
+	void set_paint_gizmo_hidden(bool p_hidden);
 	void set_paint_layers_checked(bool v);
 	bool get_paint_layers_checked() const { return paint_layers_checked; }
 	sc::SculptXform get_sculpt_xform() const;

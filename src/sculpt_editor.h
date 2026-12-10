@@ -62,6 +62,8 @@ public:
 	TerrainArea *get_area() const;
 	// Painting (true) or editing the outline (false) while a Sculpt area is selected.
 	bool is_painting_mode() const { return paint_mode && get_area() != nullptr; }
+	// The area being painted has no move gizmo (it would cover the brush, and isn't used while painting).
+	void sync_gizmo_hidden();
 	void set_painting_mode(bool v);
 	bool get_paint_mode_setting() const { return paint_mode; }
 	void set_tool(int p_tool);
@@ -93,6 +95,9 @@ private:
 	bool has_hover = false;
 	float hold = 0.f;
 	float stroke_angle = 0.f;
+	uint64_t gizmo_hidden_id = 0; // the area whose move gizmo is hidden while painting
+	uint64_t node3d_editor_id = 0;
+	void refresh_transform_gizmo();
 	String message;
 	float message_timer = 0.f;
 

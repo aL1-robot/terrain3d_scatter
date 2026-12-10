@@ -29,6 +29,8 @@
 
 using namespace godot;
 
+static const char *PAINT_LOCK_MARK = "_t3ds_paint_lock_"; // ours: a copy (Ctrl+D) or a crash leftover is told by it
+
 void TerrainArea::notify_changed() {
 	if (suppress_notify) return;
 	refresh_warnings();
@@ -321,6 +323,18 @@ void TerrainArea::_notification(int p_what) {
 			}
 			adopt_unlayered_strokes(); // strokes without a layer get one
 		}
+	}
+	if (p_what == NOTIFICATION_ENTER_TREE && !paint_gizmo_hidden && has_meta(PAINT_LOCK_MARK)) { // a copy of a painted area
+		remove_meta("_edit_lock_");
+		remove_meta(PAINT_LOCK_MARK);
+	}
+	if (p_what == NOTIFICATION_EDITOR_PRE_SAVE && paint_gizmo_hidden) { // the painting lock is not saved
+		remove_meta("_edit_lock_");
+		remove_meta(PAINT_LOCK_MARK);
+	}
+	if (p_what == NOTIFICATION_EDITOR_POST_SAVE && paint_gizmo_hidden) {
+		set_meta("_edit_lock_", true);
+		set_meta(PAINT_LOCK_MARK, true);
 	}
 	if (p_what == NOTIFICATION_EDITOR_PRE_SAVE) {
 		prune_deleted_layer_strokes();
@@ -690,6 +704,21 @@ int TerrainArea::next_paint_layer_id() const {
 	}
 	for (const auto &s : parsed) stroke_ids.push_back(s->layer);
 	return sc::sculpt_next_layer_id(layer_ids, stroke_ids);
+}
+
+void TerrainArea::set_paint_gizmo_hidden(bool p_hidden) {
+	if (p_hidden == paint_gizmo_hidden) return;
+	if (p_hidden) {
+		if (has_meta("_edit_lock_")) return; // locked by the user: nothing to do, nothing to undo
+		set_meta("_edit_lock_", true);
+		set_meta(PAINT_LOCK_MARK, true);
+	} else {
+		if (has_meta(PAINT_LOCK_MARK)) {
+			remove_meta("_edit_lock_");
+			remove_meta(PAINT_LOCK_MARK);
+		}
+	}
+	paint_gizmo_hidden = p_hidden;
 }
 
 bool TerrainArea::is_stroke_layer_kept(int p_layer_id) const {

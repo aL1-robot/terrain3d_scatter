@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include <godot_cpp/classes/button_group.hpp>
+#include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/editor_plugin.hpp>
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 #include <godot_cpp/classes/font.hpp>
@@ -72,13 +73,42 @@ void ScatterSculptEditor::set_area(TerrainArea *p_area) {
 	area_id = id;
 	has_hover = false;
 	pick = PICK_NONE;
+	sync_gizmo_hidden();
 }
 
 void ScatterSculptEditor::set_painting_mode(bool v) {
 	end_stroke(true);
 	paint_mode = v;
 	pick = PICK_NONE;
+	sync_gizmo_hidden();
 	redraw();
+}
+
+void ScatterSculptEditor::sync_gizmo_hidden() {
+	const uint64_t want = is_painting_mode() ? area_id : 0;
+	if (want == gizmo_hidden_id) return;
+	if (TerrainArea *o = gizmo_hidden_id ? Object::cast_to<TerrainArea>(UtilityFunctions::instance_from_id((int64_t)gizmo_hidden_id)) : nullptr)
+		o->set_paint_gizmo_hidden(false);
+	gizmo_hidden_id = want;
+	if (TerrainArea *a = want ? get_area() : nullptr) a->set_paint_gizmo_hidden(true);
+	refresh_transform_gizmo();
+}
+
+// What Godot's own Lock / Unlock do after changing the mark (Node3DEditor, MENU_LOCK_SELECTED): the gizmo, the Scene
+// dock's lock icon and the toolbar's lock buttons follow it now, not at the next selection change.
+void ScatterSculptEditor::refresh_transform_gizmo() {
+	Object *ed = node3d_editor_id ? UtilityFunctions::instance_from_id((int64_t)node3d_editor_id) : nullptr;
+	if (!ed) {
+		EditorInterface *ei = EditorInterface::get_singleton();
+		Control *base = ei ? ei->get_base_control() : nullptr;
+		TypedArray<Node> found = base ? base->find_children("*", "Node3DEditor", true, false) : TypedArray<Node>();
+		ed = found.is_empty() ? nullptr : Object::cast_to<Object>(found[0]);
+		node3d_editor_id = ed ? ed->get_instance_id() : 0;
+	}
+	if (!ed) return;
+	if (ed->has_signal("item_lock_status_changed")) ed->emit_signal("item_lock_status_changed");
+	if (ed->has_method("_refresh_menu_icons")) ed->call("_refresh_menu_icons");
+	if (ed->has_method("update_transform_gizmo")) ed->call("update_transform_gizmo");
 }
 
 void ScatterSculptEditor::set_tool(int p_tool) {
@@ -341,6 +371,7 @@ void ScatterSculptEditor::tick(double p_delta) {
 			redraw();
 		}
 	}
+	sync_gizmo_hidden(); // the area's mode can change in the inspector
 	if (!painting) return;
 	if (!get_area() || !Input::get_singleton()->is_mouse_button_pressed(MOUSE_BUTTON_LEFT)) {
 		if (!get_area()) end_stroke(false);
