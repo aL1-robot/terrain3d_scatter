@@ -340,11 +340,13 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	outline_box->add_theme_constant_override("separation", 4);
 	HFlowContainer *shape_flow = add_outline_section("Shape", false);
 	HFlowContainer *point_flow = add_outline_section("Point", true);
+	HBoxContainer *height_box = add_outline_line(point_flow); // Height [field] [To ground]
+	GridContainer *point_grid = add_outline_grid(point_flow); // Width, Depth, Speed
+	HFlowContainer *step_flow = add_outline_section("Step", true);
+	GridContainer *step_grid = add_outline_grid(step_flow); // the Fall's or the Waterfall's values
+	HFlowContainer *sound_flow = add_outline_section("Sound", true);
 	HFlowContainer *river_flow = add_outline_section("River", true);
 	HFlowContainer *status_flow = add_outline_section("", false);
-	HBoxContainer *height_box = memnew(HBoxContainer); // label + field (+ button) stay together when the row wraps
-	HBoxContainer *width_box = memnew(HBoxContainer);
-	HBoxContainer *depth_box = memnew(HBoxContainer);
 	outline_toggle = memnew(Button);
 	outline_toggle->set_text("Edit outline");
 	outline_toggle->set_toggle_mode(true);
@@ -377,8 +379,7 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	smooth_all_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_smooth_all_pressed));
 	shape_flow->add_child(smooth_all_button);
 	// D3: exact height of the selected path point
-	point_height_label = memnew(Label);
-	point_height_label->set_text("Height");
+	point_height_label = outline_field_label("Height");
 	height_box->add_child(point_height_label);
 	point_height = memnew(SpinBox);
 	point_height->set_min(-10000.0);
@@ -396,9 +397,8 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	ground_button->set_tooltip_text("Put the selected path point on the terrain under it (switches height_mode to Follow curve).");
 	ground_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_ground_pressed));
 	height_box->add_child(ground_button);
-	point_width_label = memnew(Label);
-	point_width_label->set_text("Width");
-	width_box->add_child(point_width_label);
+	point_width_label = outline_field_label("Width");
+	point_grid->add_child(point_width_label);
 	point_width = memnew(SpinBox);
 	point_width->set_min(-100.0);
 	point_width->set_max(100.0);
@@ -410,11 +410,10 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	point_width->set_custom_minimum_size(Vector2(110, 0));
 	point_width->set_tooltip_text("Width offset of the selected path point: + wider, - narrower than the path's width there. It blends smoothly to the next points. In the viewport: drag the round knob on the edge, or Ctrl+wheel over the point (Shift: 1 m steps).");
 	point_width->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_width_changed));
-	width_box->add_child(point_width);
+	point_grid->add_child(point_width);
 	// P8: depth offset and pin of the selected path point
-	point_depth_label = memnew(Label);
-	point_depth_label->set_text("Depth");
-	depth_box->add_child(point_depth_label);
+	point_depth_label = outline_field_label("Depth");
+	point_grid->add_child(point_depth_label);
 	point_depth = memnew(SpinBox);
 	point_depth->set_min(-50.0);
 	point_depth->set_max(50.0);
@@ -426,35 +425,32 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	point_depth->set_custom_minimum_size(Vector2(110, 0));
 	point_depth->set_tooltip_text("Extra depth at the selected point: + a deeper pool, - a shallow riffle. Added to the path's depth and blended to the next points; the water level stays the same, so a pool is deeper water.");
 	point_depth->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_depth_changed));
-	depth_box->add_child(point_depth);
-	point_speed_box = memnew(HBoxContainer);
-	Label *speed_label = memnew(Label);
-	speed_label->set_text("Speed");
-	speed_label->set_mouse_filter(Control::MOUSE_FILTER_PASS);
-	point_speed_box->add_child(speed_label);
+	point_grid->add_child(point_depth);
+	point_speed_label = outline_field_label("Speed");
+	point_grid->add_child(point_speed_label);
 	point_speed = memnew(SpinBox);
 	point_speed->set_min(0.0);
 	point_speed->set_max(10.0);
 	point_speed->set_step(0.05);
 	point_speed->set_allow_greater(true);
 	point_speed->set_prefix("x");
-	point_speed->set_custom_minimum_size(Vector2(90, 0));
+	point_speed->set_custom_minimum_size(Vector2(110, 0));
 	point_speed->set_tooltip_text("How fast the current runs at the selected point (1 = normal), blended to the next points. For fixed-level water; simulated water has its own speed everywhere.");
-	speed_label->set_tooltip_text(point_speed->get_tooltip_text());
+	point_speed_label->set_tooltip_text(point_speed->get_tooltip_text());
 	point_speed->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_speed_changed));
-	point_speed_box->add_child(point_speed);
+	point_grid->add_child(point_speed);
 	// stepped bed: what the river does at the selected point
 	step_mode = memnew(OptionButton);
-	step_mode->add_item("Step: Auto", 0);
-	step_mode->add_item("Step: Fall here", 1);
-	step_mode->add_item("Step: No fall", 2);
-	step_mode->add_item("Step: Waterfall", 3);
-	step_mode->set_tooltip_text("What the river bed does at the selected point.\nAuto: as the bed is; with bed_steps, falls where the drop needs them (reaches no steeper than step_reach_slope, falls up to step_max_height).\nFall here: a waterfall at this point, exactly as tall as you set (Fall), with its own plunge pool (Pool deep, Pool long). Only the stretch just below it changes: the bed there is cut that much lower and runs gently until it meets the ground again, so a small fall stays small.\nNo fall: no fall near this point (half way to its neighbours); the bed follows the slope there, a rapid or chute.\nWaterfall: the terrain stays as you shaped it (the bed as Auto); the simulated water flies off the edge here as a falling sheet and ends where it meets the water below (Throw, Width, Break-up, Mist, Rocks). Put the point at or just above the edge; it needs a simulated river.\nFalls show in the viewport as cyan marks with their height.");
+	step_mode->add_item("Auto", 0);
+	step_mode->add_item("Fall here", 1);
+	step_mode->add_item("No fall", 2);
+	step_mode->add_item("Waterfall", 3);
+	step_mode->set_tooltip_text("What the river bed does at the selected point.\nAuto: as the bed is; with bed_steps, falls where the drop needs them (reaches no steeper than step_reach_slope, falls up to step_max_height).\nFall here: a waterfall at this point, exactly as tall as you set (Fall), with its own plunge pool (Pool deep, Pool long). Only the stretch just below it changes: the bed there is cut that much lower and runs gently until it meets the ground again, so a small fall stays small.\nNo fall: no fall near this point (half way to its neighbours); the bed follows the slope there, a rapid or chute.\nWaterfall: the terrain stays as you shaped it (the bed as Auto); the simulated water flies off the edge here as a falling sheet and ends where it meets the water below (Throw, Width, Volume, Break-up, Mist). Put the point at or just above the edge; it needs a simulated river.\nFalls show in the viewport as cyan marks with their height.");
 	step_mode->connect("item_selected", callable_mp(this, &ScatterEditorPlugin::on_step_mode_selected));
-	point_flow->add_child(step_mode);
-	// a Fall point's carved fall (height, pool depth, pool length); a Waterfall point's sheet (Throw .. Rocks)
+	step_flow->add_child(step_mode);
+	// a Fall point's carved fall (height, pool depth, pool length); a Waterfall point's sheet (Throw .. Mist, Volume)
 	{
-		static const char *labels[] = { "Fall", "Pool deep", "Pool long", "Throw", "Width", "Break-up", "Mist", "Rocks" };
+		static const char *labels[] = { "Fall", "Pool deep", "Pool long", "Throw", "Width", "Break-up", "Mist", "Rocks", "Volume" };
 		static const char *tips[] = {
 			"Height of this point's waterfall (m): the bed drops exactly this much here. Its lip stays on the ground; the stretch just below is cut this much lower and runs at step_reach_slope until it meets the ground again (on steep ground a few metres, on gentle ground much further: put falls where the ground drops). Starts at step_max_height.",
 			"Extra depth of the plunge pool below this fall (m), deepest just below it and rising back over Pool long. 0 = no pool. Starts at step_pool_depth x the fall's height. The water level stays the same: a pool is deeper water.",
@@ -463,15 +459,14 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 			"How wide the waterfall is (m). Starts at the water's own width over the lip. Changes only the waterfall.",
 			"How soon the falling water tears into strands (x). 1 = as measured for real falls (Horeni's break-up length), 2 = twice as soon, 0 = a smooth sheet all the way down.",
 			"How much spray and mist rises where the water lands (x). 0 = none. Uses water_spray_scene, or the addon's mist when it is empty.",
-			"How many rocks frame this fall (x): under its lip, on the banks beside it and at its foot. 0 = none. Needs rock scenes in Water > Waterfall > Rocks.",
+			"", // (removed: rocks)
+			"How thick the falling water is (x). Its top leaves the lip at the water's speed; its underside leaves from the river bed, slower, so it falls closer to the rock: 1 = about a third slower, 2 = it hugs the rock, 0 = a thin sheet off the surface only.",
 		};
-		for (int k = 0; k < 8; k++) {
-			step_value_box[k] = memnew(HBoxContainer);
-			step_value_label[k] = memnew(Label);
-			step_value_label[k]->set_text(labels[k]);
-			step_value_label[k]->set_tooltip_text(tips[k]);
-			step_value_label[k]->set_mouse_filter(Control::MOUSE_FILTER_PASS);
-			step_value_box[k]->add_child(step_value_label[k]);
+		static const int ORDER[9] = { 0, 1, 2, 3, 4, 8, 5, 6, 7 }; // the Waterfall's: Throw, Width, Volume, Break-up, Mist
+		for (int i = 0; i < 9; i++) {
+			const int k = ORDER[i];
+			step_value_label[k] = outline_field_label(labels[k], tips[k]);
+			step_grid->add_child(step_value_label[k]);
 			step_value[k] = memnew(SpinBox);
 			step_value[k]->set_min(0.0);
 			step_value[k]->set_max(k == 2 ? 100.0 : (k >= 5 ? 3.0 : 30.0));
@@ -479,32 +474,27 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 			step_value[k]->set_allow_greater(true);
 			if (k >= 5) step_value[k]->set_prefix("x");
 			else step_value[k]->set_suffix("m");
-			step_value[k]->set_custom_minimum_size(Vector2(90, 0));
+			step_value[k]->set_custom_minimum_size(Vector2(110, 0));
 			step_value[k]->set_tooltip_text(tips[k]);
 			step_value[k]->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_step_value_changed).bind(k));
-			step_value_box[k]->add_child(step_value[k]);
-			point_flow->add_child(step_value_box[k]);
+			step_grid->add_child(step_value[k]);
 		}
 	}
-	point_flow->add_child(height_box);
-	point_flow->add_child(width_box);
-	point_flow->add_child(depth_box);
-	point_flow->add_child(point_speed_box);
 	// river sound at the selected point, and markers placed by hand
 	sound_mode = memnew(OptionButton);
-	sound_mode->add_item("Sound: Auto", 0);
-	sound_mode->add_item("Sound: Calm", 1);
-	sound_mode->add_item("Sound: Rapids", 2);
-	sound_mode->add_item("Sound: Fall", 3);
-	sound_mode->add_item("Sound: Silent", 4);
+	sound_mode->add_item("Auto", 0);
+	sound_mode->add_item("Calm", 1);
+	sound_mode->add_item("Rapids", 2);
+	sound_mode->add_item("Fall", 3);
+	sound_mode->add_item("Silent", 4);
 	sound_mode->set_tooltip_text("The river's sound around the selected point (half way to its neighbours).\nAuto: calm, rapids or a fall, from the water's depth and slope.\nCalm / Rapids: that sound there, whatever the water does.\nFall: a waterfall's sound at the lowest point of the stretch (as tall as it drops, at least this point's Fall height or 2 m), rapids along it.\nSilent: no river sound there (markers still play).\nNeeds sounds in the Sound group.");
 	sound_mode->connect("item_selected", callable_mp(this, &ScatterEditorPlugin::on_sound_mode_selected));
-	point_flow->add_child(sound_mode);
+	sound_flow->add_child(sound_mode);
 	marker_button = memnew(Button);
 	marker_button->set_text("Add sound marker");
 	marker_button->set_tooltip_text("A RiverSoundMarker on the water at the selected point (or the middle), of the sound the water makes there; it is selected: drag it anywhere with the move gizmo. Each marker plays the river's sound of its kind (or its own stream) with its own volume, range and size. Its circles in the viewport: full loudness inside the bright one, silent beyond the faint one. Delete it like any node.");
 	marker_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_marker_pressed));
-	point_flow->add_child(marker_button);
+	sound_flow->add_child(marker_button);
 	// P6: bank check for rivers
 	bank_label = memnew(Label);
 	bank_label->set_tooltip_text("Freeboard: how far the water stays below the lower bank at the selected point (the numbers at the points in the viewport). Red = it spills over, yellow = within 15 cm.\nTo contain it: widen the river there (simulated water runs lower in a wider channel), deepen it (depth), lower that stretch (point height, Follow curve), or send less water (sim_discharge). Without a simulation the water sits water_level above the bed, so lower water_level or raise depth.");
@@ -889,32 +879,73 @@ HFlowContainer *ScatterEditorPlugin::add_outline_section(const char *p_title, bo
 	sec.heading->set_v_size_flags(Control::SIZE_SHRINK_BEGIN); // beside the first line of a wrapped row
 	sec.heading->set_modulate(Color(1, 1, 1, 0.55f)); // dim on light and dark editor themes
 	row->add_child(sec.heading);
+	sec.body = memnew(VBoxContainer);
+	sec.body->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	sec.body->add_theme_constant_override("separation", 4);
+	row->add_child(sec.body);
 	sec.flow = memnew(HFlowContainer);
 	sec.flow->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-	row->add_child(sec.flow);
+	sec.body->add_child(sec.flow);
 	outline_box->add_child(row);
 	sec.row = row;
 	outline_sections.push_back(sec);
 	return sec.flow;
 }
 
+GridContainer *ScatterEditorPlugin::add_outline_grid(HFlowContainer *p_section) {
+	for (OutlineSection &sec : outline_sections)
+		if (sec.flow == p_section) {
+			GridContainer *g = memnew(GridContainer);
+			g->set_columns(4); // two label + field pairs a row (hidden pairs close up: they are hidden together)
+			g->add_theme_constant_override("h_separation", 6);
+			g->add_theme_constant_override("v_separation", 4);
+			sec.body->add_child(g);
+			sec.lines.push_back(g);
+			return g;
+		}
+	return nullptr;
+}
+
+HBoxContainer *ScatterEditorPlugin::add_outline_line(HFlowContainer *p_section) {
+	for (OutlineSection &sec : outline_sections)
+		if (sec.flow == p_section) {
+			HBoxContainer *h = memnew(HBoxContainer);
+			h->add_theme_constant_override("separation", 6);
+			sec.body->add_child(h);
+			sec.lines.push_back(h);
+			return h;
+		}
+	return nullptr;
+}
+
+Label *ScatterEditorPlugin::outline_field_label(const String &p_text, const String &p_tooltip) {
+	Label *l = memnew(Label);
+	l->set_text(p_text);
+	l->set_custom_minimum_size(Vector2(64, 0)); // all as wide, so the fields line up in columns
+	l->set_vertical_alignment(VERTICAL_ALIGNMENT_CENTER);
+	if (!p_tooltip.is_empty()) l->set_tooltip_text(p_tooltip);
+	l->set_mouse_filter(Control::MOUSE_FILTER_PASS);
+	return l;
+}
+
 void ScatterEditorPlugin::refresh_outline_sections() {
 	const float line_h = outline_toggle ? outline_toggle->get_combined_minimum_size().y : 0.f;
+	// a container is shown while any of its controls other than labels is (labels are hidden with their fields)
+	auto shows = [](Control *p_c) {
+		for (int j = 0; j < p_c->get_child_count(); j++) {
+			Control *cc = Object::cast_to<Control>(p_c->get_child(j));
+			if (cc && cc->is_visible() && !Object::cast_to<Label>(cc)) return true;
+		}
+		return false;
+	};
 	bool first = true;
 	for (const OutlineSection &sec : outline_sections) {
-		bool any = false;
-		for (int i = 0; i < sec.flow->get_child_count(); i++) {
-			Control *c = Object::cast_to<Control>(sec.flow->get_child(i));
-			if (!c) continue;
-			if (Object::cast_to<HBoxContainer>(c)) { // a label+field box: shown while its field is
-				bool inner = false;
-				for (int j = 0; j < c->get_child_count(); j++) {
-					Control *cc = Object::cast_to<Control>(c->get_child(j));
-					inner = inner || (cc && cc->is_visible());
-				}
-				c->set_visible(inner);
-			}
-			any = any || c->is_visible();
+		bool any = shows(sec.flow);
+		sec.flow->set_visible(any);
+		for (Container *l : sec.lines) {
+			const bool on = shows(l);
+			l->set_visible(on);
+			any = any || on;
 		}
 		sec.row->set_visible(any);
 		if (sec.separator) sec.separator->set_visible(any && !first);
@@ -1035,7 +1066,8 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		const TerrainPath *spp = path ? Object::cast_to<TerrainPath>(outline->get_volume()) : nullptr;
 		float fs = 1.f;
 		const bool has_speed = spp && spp->get_mesh_type() == 2 && has_point && outline->get_selected_flow_speed(fs);
-		point_speed_box->set_visible(spp && spp->get_mesh_type() == 2);
+		point_speed_label->set_visible(spp && spp->get_mesh_type() == 2);
+		point_speed->set_visible(spp && spp->get_mesh_type() == 2);
 		point_speed->set_editable(has_speed && !spp->has_simulation());
 		if (has_speed && !point_speed->get_line_edit()->has_focus()) point_speed->set_value_no_signal(std::round(fs * 100.0) / 100.0);
 		const bool water = spp && spp->get_mesh_type() == 2;
@@ -1049,9 +1081,9 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		const int sm = steps && has_point ? outline->get_selected_step() : -1;
 		step_mode->set_disabled(sm < 0);
 		if (sm >= 0 && step_mode->get_selected_id() != sm) step_mode->select(step_mode->get_item_index(sm));
-		for (int k = 0; k < 8; k++) { // a Fall point: its height and pool; a Waterfall point: its sheet
-			const bool shown = k < 3 ? sm == TerrainPath::STEP_MODE_FALL : sm == TerrainPath::STEP_MODE_WATERFALL;
-			step_value_label[k]->set_visible(shown); // the box follows them (refresh_outline_sections)
+		for (int k = 0; k < 9; k++) { // a Fall point: its height and pool; a Waterfall point: its sheet
+			const bool shown = k == TerrainPath::STEP_VALUE_ROCKS ? false : k < 3 ? sm == TerrainPath::STEP_MODE_FALL : sm == TerrainPath::STEP_MODE_WATERFALL;
+			step_value_label[k]->set_visible(shown); // the section follows them (refresh_outline_sections)
 			step_value[k]->set_visible(shown);
 			if (!shown || step_value[k]->get_line_edit()->has_focus()) continue;
 			step_value[k]->set_value_no_signal(std::round(outline->get_selected_step_value(k) * 100.0) / 100.0);

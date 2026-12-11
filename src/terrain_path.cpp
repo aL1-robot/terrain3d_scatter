@@ -226,7 +226,7 @@ Array TerrainPath::get_curve_data() const {
 	snd.resize(n);
 	for (int i = 0; i < n; i++) snd.set(i, i < point_sound_modes.size() ? (float)point_sound_modes[i] : -1.f);
 	a.push_back(snd);
-	for (int w = STEP_VALUE_THROW; w < STEP_VALUE_COUNT; w++) { // 12-16: a Fall's waterfall
+	for (int w = STEP_VALUE_THROW; w < STEP_VALUE_COUNT; w++) { // 12-17: a Waterfall point's sheet
 		PackedFloat32Array v;
 		v.resize(n);
 		for (int i = 0; i < n; i++) v.set(i, get_point_step_value(i, w));
@@ -340,6 +340,7 @@ PackedFloat32Array &TerrainPath::step_values(int p_which) {
 		case STEP_VALUE_BREAK_UP: return point_fall_breakups;
 		case STEP_VALUE_MIST: return point_fall_mists;
 		case STEP_VALUE_ROCKS: return point_fall_rocks;
+		case STEP_VALUE_VOLUME: return point_fall_volumes;
 		default: return point_fall_heights;
 	}
 }
@@ -500,7 +501,7 @@ void TerrainPath::set_curve_data(const Array &p_data) {
 		point_sound_modes = p_data[11];
 		sound_version++;
 	}
-	for (int w = STEP_VALUE_THROW; w < STEP_VALUE_COUNT; w++) // 12-16: a Fall's waterfall
+	for (int w = STEP_VALUE_THROW; w < STEP_VALUE_COUNT; w++) // 12-17: a Waterfall point's sheet
 		if (p_data.size() > 12 + w - STEP_VALUE_THROW) step_values(w) = p_data[12 + w - STEP_VALUE_THROW];
 	Array d = p_data;
 	if (p_data.size() >= 3) {
@@ -1074,15 +1075,9 @@ void TerrainPath::set_water_fall_material(const Ref<Material> &v) {
 	show_mesh();
 }
 
-void TerrainPath::set_water_fall_rocks(const Array &v) {
-	water_fall_rocks = v;
-	show_mesh();
-}
-
-void TerrainPath::set_water_fall_rock_size(float v) {
-	water_fall_rock_size = std::max(0.1f, v);
-	show_mesh();
-}
+// Removed (unreleased): rocks placed around waterfalls. Kept bound, not shown, so scenes that saved them load quietly.
+void TerrainPath::set_water_fall_rocks(const Array &v) {}
+void TerrainPath::set_water_fall_rock_size(float v) {}
 
 // The Fall points' waterfalls as set: the lip at the point, downstream along the curve there.
 std::vector<sc::FallSpec> TerrainPath::fall_specs() const {
@@ -1111,7 +1106,7 @@ std::vector<sc::FallSpec> TerrainPath::fall_specs() const {
 		f.throw_dist = get_point_step_value(i, STEP_VALUE_THROW);
 		f.break_up = get_point_step_value_used(i, STEP_VALUE_BREAK_UP);
 		f.mist = get_point_step_value_used(i, STEP_VALUE_MIST);
-		f.rocks = get_point_step_value_used(i, STEP_VALUE_ROCKS);
+		f.volume = get_point_step_value_used(i, STEP_VALUE_VOLUME);
 		f.river_width = std::max(1.f, width + get_point_width_offset(i));
 		out.push_back(f);
 	}
@@ -1124,7 +1119,8 @@ void TerrainPath::update_waterfalls() {
 	const std::vector<sc::FallSpec> specs = fall_specs();
 	if (specs.empty() && !curtain) return;
 	if (!curtain) curtain = std::make_unique<RiverCurtain>();
-	curtain->update(this, mesh_type == 2 ? surface_mesh : Ref<ArrayMesh>(), specs, water_fall_rocks, water_fall_rock_size, water_fall_material, on);
+	curtain->update(this, mesh_type == 2 ? surface_mesh : Ref<ArrayMesh>(), specs, water_fall_material, on);
+	push_fall_params();
 }
 
 Dictionary TerrainPath::get_waterfall_stats() const {
@@ -1146,7 +1142,6 @@ Dictionary TerrainPath::get_waterfall_stats() const {
 	d["widths"] = widths;
 	d["throws"] = throws;
 	d["triangles"] = curtain ? curtain->get_triangle_count() : 0;
-	d["rocks"] = curtain ? curtain->get_rock_count() : 0;
 	return d;
 }
 
@@ -1173,6 +1168,7 @@ void TerrainPath::push_water_params() {
 		water_scatter_color = WATER_PRESETS[water_preset].scatter;
 		water_turbidity = WATER_PRESETS[water_preset].turbidity;
 	}
+	push_fall_params();
 	if (!mesh_instance.is_valid() || mesh_type != 2) return;
 	// only for a material that uses this addon's water shader (its instance uniforms); other materials are left alone
 	const Ref<ArrayMesh> shown = live_mesh.is_valid() ? live_mesh : surface_mesh;
@@ -1206,6 +1202,31 @@ void TerrainPath::push_water_params() {
 		set("river_scatter", Vector3(lin.r, lin.g, lin.b));
 		set("river_turbidity", std::max(0.f, water_turbidity));
 	}
+}
+
+// The sheet's clear water refracts and absorbs like the river's (river_fall.gdshader's instance uniforms), so the two
+// blend at the lip: the preset's colour, or the river material's own, and the river's index of refraction.
+void TerrainPath::push_fall_params() {
+	if (!curtain || !curtain->get_instance().is_valid()) return;
+	const Ref<ShaderMaterial> fm = curtain->get_material();
+	if (fm.is_null() || fm->get_shader().is_null() || !fm->get_shader()->get_code().contains("fall_absorption")) return;
+	Vector3 absorption = WATER_PRESETS[0].absorption;
+	Color scatter = WATER_PRESETS[0].scatter;
+	if (water_preset >= 1) absorption = water_absorption, scatter = water_scatter_color;
+	else { // the river material's own
+		const Ref<ShaderMaterial> wm = surface_mesh.is_valid() && surface_mesh->get_surface_count() > 0 ? surface_mesh->surface_get_material(0) : Ref<Material>();
+		if (wm.is_valid()) {
+			const Variant a = wm->get_shader_parameter("absorption"), c = wm->get_shader_parameter("scatter_color");
+			if (a.get_type() == Variant::VECTOR3) absorption = a;
+			if (c.get_type() == Variant::COLOR) scatter = c;
+		}
+	}
+	const Color lin = scatter.srgb_to_linear();
+	RenderingServer *rs = RenderingServer::get_singleton();
+	const RID inst = curtain->get_instance();
+	rs->instance_geometry_set_shader_parameter(inst, "fall_absorption", Vector3(std::max(0.f, absorption.x), std::max(0.f, absorption.y), std::max(0.f, absorption.z)));
+	rs->instance_geometry_set_shader_parameter(inst, "fall_scatter", Vector3(lin.r, lin.g, lin.b));
+	rs->instance_geometry_set_shader_parameter(inst, "fall_ior", water_refraction);
 }
 
 void TerrainPath::set_water_preset(int v) {
@@ -4059,7 +4080,10 @@ void TerrainPath::_bind_methods() {
 	SP_BIND_FALL_LOOK(point_fall_widths)
 	SP_BIND_FALL_LOOK(point_fall_breakups)
 	SP_BIND_FALL_LOOK(point_fall_mists)
-	SP_BIND_FALL_LOOK(point_fall_rocks)
+	ClassDB::bind_method(D_METHOD("set_point_fall_rocks", "value"), &TerrainPath::set_point_fall_rocks); // removed: kept so saved scenes load
+	ClassDB::bind_method(D_METHOD("get_point_fall_rocks"), &TerrainPath::get_point_fall_rocks);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_fall_rocks", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_point_fall_rocks", "get_point_fall_rocks");
+	SP_BIND_FALL_LOOK(point_fall_volumes)
 #undef SP_BIND_FALL_LOOK
 	ClassDB::bind_method(D_METHOD("get_point_step_value", "index", "which"), &TerrainPath::get_point_step_value);
 	ClassDB::bind_method(D_METHOD("set_point_step_value", "index", "which", "value"), &TerrainPath::set_point_step_value);
@@ -4071,7 +4095,7 @@ void TerrainPath::_bind_methods() {
 	BIND_CONSTANT(STEP_VALUE_WIDTH);
 	BIND_CONSTANT(STEP_VALUE_BREAK_UP);
 	BIND_CONSTANT(STEP_VALUE_MIST);
-	BIND_CONSTANT(STEP_VALUE_ROCKS);
+	BIND_CONSTANT(STEP_VALUE_VOLUME);
 	ClassDB::bind_method(D_METHOD("get_step_fall_marks"), &TerrainPath::get_step_fall_marks);
 	ClassDB::bind_method(D_METHOD("get_step_fall_heights"), &TerrainPath::get_step_fall_heights);
 	ClassDB::bind_method(D_METHOD("set_point_handle_modes", "value"), &TerrainPath::set_point_handle_modes);
@@ -4126,8 +4150,10 @@ void TerrainPath::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_fall_material", PROPERTY_HINT_RESOURCE_TYPE, "ShaderMaterial,StandardMaterial3D"), "set_water_fall_material", "get_water_fall_material");
 	ClassDB::bind_method(D_METHOD("set_water_fall_rocks", "value"), &TerrainPath::set_water_fall_rocks);
 	ClassDB::bind_method(D_METHOD("get_water_fall_rocks"), &TerrainPath::get_water_fall_rocks);
-	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "water_fall_rocks", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":PackedScene"), "set_water_fall_rocks", "get_water_fall_rocks");
-	SP_BIND_RANGE(water_fall_rock_size, Variant::FLOAT, "0.1,10,0.05,or_greater,suffix:m")
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "water_fall_rocks", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_water_fall_rocks", "get_water_fall_rocks"); // removed
+	ClassDB::bind_method(D_METHOD("set_water_fall_rock_size", "value"), &TerrainPath::set_water_fall_rock_size);
+	ClassDB::bind_method(D_METHOD("get_water_fall_rock_size"), &TerrainPath::get_water_fall_rock_size);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "water_fall_rock_size", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_water_fall_rock_size", "get_water_fall_rock_size"); // removed
 	ClassDB::bind_method(D_METHOD("get_waterfall_stats"), &TerrainPath::get_waterfall_stats);
 	SP_BIND_RANGE(water_refraction, Variant::FLOAT, "1,2,0.001")
 	SP_BIND_RANGE(water_reflectivity, Variant::FLOAT, "0,3,0.01,or_greater")

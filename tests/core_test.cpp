@@ -3605,12 +3605,32 @@ int main() {
 		CHECK(ok && std::fabs(C.drop - 3.3f) < 0.05f && std::fabs(C.width - 6.f) < 0.4f && std::fabs(C.lip_y - 5.3f) < 1e-3f && std::fabs(C.pool_y - 2.f) < 1e-3f,
 				"waterfall: across the water's own width at the Fall point, from its level above to the pool's");
 		CHECK(ok && std::fabs(C.throw_used - throw_exact) < 0.03f, "waterfall: automatic throw: leaves the lip at critical speed and falls free (x = v0 t)");
-		bool tris = !M.index.empty() && M.index.size() % 3 == 0, finite = true, layers[4] = {};
+		bool tris = !M.index.empty() && M.index.size() % 3 == 0, finite = true, layers[5] = {};
 		for (int i : M.index) tris = tris && i >= 0 && i < M.vertex_count();
 		for (float f : M.vert) finite = finite && std::isfinite(f);
-		for (int i = 0; i < M.vertex_count(); i++) layers[std::min(3, std::max(0, (int)M.uv[i * 2 + 1]))] = true;
-		CHECK(tris && finite && M.normal.size() == M.vert.size() && M.custom0.size() == (size_t)M.vertex_count() * 4 && layers[0] && layers[1] && layers[2] && layers[3],
-				"waterfall: a valid mesh: three layers of sheet and the churned patch where it lands");
+		for (int i = 0; i < M.vertex_count(); i++) layers[std::min(4, std::max(0, (int)M.uv[i * 2 + 1]))] = true;
+		CHECK(tris && finite && M.normal.size() == M.vert.size() && M.custom0.size() == (size_t)M.vertex_count() * 4 && layers[0] && layers[1] && layers[2] && layers[3] && layers[4],
+				"waterfall: a valid mesh: four sheets (core, shell, strands, underside) and the churned patch where it lands");
+		{ // Volume: the underside leaves from the bed at the lip, slower, so it lands closer to the face; none at 0
+			float y0 = 0.f, land_top = 0.f, land_in = 0.f, end_off = 0.f;
+			for (const CurtainColumn &k : C.cols) {
+				y0 = std::max(y0, std::fabs(k.inner[1].y - (k.y - k.depth)));
+				end_off = std::max(end_off, std::fabs(k.inner.back().y - k.path.back().y));
+				land_top += k.path.back().x - 10.f, land_in += k.inner.back().x - 10.f;
+			}
+			land_top /= C.cols.size(), land_in /= C.cols.size();
+			FallSpec Fv = F;
+			Fv.volume = 0.f;
+			Curtain Cv;
+			const bool okv = make_fall_curtain(Fv, G, Cv);
+			const CurtainMesh Mv = okv ? build_curtain_mesh({ Cv }, &G) : CurtainMesh();
+			bool under = false;
+			for (int i = 0; i < Mv.vertex_count(); i++) under = under || Mv.uv[i * 2 + 1] > 3.5f;
+			printf("      waterfall volume: underside from %.3f m off the bed, lands %.2f m out (top %.2f, %.2f x the speed); Volume 0: %s\n", y0, land_in, land_top,
+					curtain_inner_speed(1.f), under ? "has an underside" : "thin");
+			CHECK(y0 < 1e-3f && end_off < 0.02f && land_in < 0.8f * land_top && land_in > 0.3f * land_top && okv && !under && Cv.cols[0].inner.empty(),
+					"waterfall: Volume: the jet's underside leaves from the bed, slower, down to where its top lands, closer to the face; Volume 0: a thin sheet");
+		}
 		{ // the patch lies on the water and is gone where the water has dropped away (here: past a pool cut short at x 12)
 			WaterGrid Gs = G;
 			for (int z = 0; z < Gs.nz; z++)
@@ -3619,7 +3639,7 @@ int main() {
 			const CurtainMesh Ms = build_curtain_mesh({ C }, &Gs);
 			int shown = 0, off = 0, hidden_past = 0, past = 0;
 			for (int i = 0; i < Ms.vertex_count(); i++) {
-				if (Ms.uv[i * 2 + 1] < 2.5f) continue;
+				if (std::fabs(Ms.uv[i * 2 + 1] - 3.f) > 0.5f) continue;
 				const float x = Ms.vert[i * 3], y = Ms.vert[i * 3 + 1], z = Ms.vert[i * 3 + 2], a = Ms.color[i * 4 + 3];
 				if (x > 12.4f) past++, hidden_past += a == 0.f;
 				if (a > 0.f) shown++, off += std::fabs(y - (Gs.surface(x, z) + 0.03f)) > 0.01f;
@@ -3658,6 +3678,18 @@ int main() {
 				if (std::isfinite(w) && q.t > 0.06f) under6 = std::max(under6, w - q.y);
 			}
 		}
+		{ // its underside on that face: down the rock (not through it, not stopped by the film) to where the top lands
+			float worst_in = 1e30f, end_in = 0.f;
+			for (const CurtainColumn &k : C6.cols) {
+				end_in = std::max(end_in, std::fabs(k.inner.back().y - k.path.back().y));
+				for (const CurtainPt &q : k.inner) {
+					const float b = G6.bed(q.x, q.z);
+					if (std::isfinite(b) && q.t > 0.f) worst_in = std::min(worst_in, q.y - b);
+				}
+			}
+			printf("      its underside: ends %.3f m from the top's end, at least %.3f m off the rock\n", end_in, worst_in);
+			CHECK(end_in < 0.02f && worst_in > -1e-3f, "waterfall: the underside runs down the face, off the rock, to where the top lands");
+		}
 		printf("      waterfall off a 60 deg face: meets the film %.2f m down, %.2f m out; end %.3f m off the water, at most %.3f m under it\n", C6.drop, C6.throw_used, off6, under6);
 		CHECK(ok6 && C6.drop > 1.f && C6.drop < 4.f && off6 < 0.05f && under6 < 0.05f, "waterfall: flies off the lip and ends where it meets the water below (a slope's film), not through it");
 		// none where the water doesn't drop (the point not at an edge), none for fixed-level water
@@ -3684,25 +3716,6 @@ int main() {
 		CHECK(S1.size() == 3 && fxmin > 10.f + 0.9f * throw_exact, "waterfall spray: along its foot every 2 m, where the water lands");
 		CHECK(S2.size() > S1.size() && w2 > 2.f * w1 && S0.empty(), "waterfall spray: more with more Mist, none at 0");
 		CHECK(all.size() == S1.size() + 1 && all.back().x == 19.f, "waterfall spray: replaces the spray found on the face; keeps the rest");
-		// rocks: under the lip, both sides of the face, at the foot; none at 0, more above 1, the same every time
-		Curtain Cr = C;
-		const std::vector<FallRock> R1 = fall_rocks(Cr, 1.f), R1b = fall_rocks(Cr, 1.f);
-		Cr.rocks = 0.f;
-		const std::vector<FallRock> R0 = fall_rocks(Cr, 1.f);
-		Cr.rocks = 2.f;
-		const std::vector<FallRock> R2 = fall_rocks(Cr, 1.f);
-		int crest = 0, sides = 0, foot = 0, low_side = 0;
-		bool same = R1.size() == R1b.size();
-		for (size_t i = 0; i < R1.size(); i++) {
-			const FallRock &r = R1[i];
-			same = same && r.x == R1b[i].x && r.pick == R1b[i].pick;
-			if (std::fabs(r.z - 5.f) < 3.f && r.x < 10.f) crest++;
-			else if (std::fabs(r.z - 5.f) > 3.f && r.x < 10.6f) sides++, low_side += r.y < C.lip_y - 0.6f;
-			else if (r.x > 10.6f) foot++;
-		}
-		printf("      waterfall rocks: %d (crest %d, sides %d, foot %d), Rocks 2: %d, Rocks 0: %d\n", (int)R1.size(), crest, sides, foot, (int)R2.size(), (int)R0.size());
-		CHECK(crest >= 5 && sides >= 4 && low_side == 0 && foot >= 2 && R0.empty() && R2.size() > R1.size() && same,
-				"waterfall rocks: a crest under the lip, the banks beside it (none hung down the face), the foot; Rocks scales them; deterministic");
 	}
 
 	{ // fall speed (F6): a step's water is drawn at the speed it gains falling from the lip; sliding water keeps the solver's

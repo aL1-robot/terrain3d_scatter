@@ -1,4 +1,6 @@
 #include "scatter_outline_editor.h"
+
+#include <godot_cpp/classes/os.hpp>
 #include "terrain_path.h"
 
 #include <cmath>
@@ -73,6 +75,11 @@ void ScatterOutlineEditor::set_volume(TerrainArea *p_volume) {
 	selected = -1;
 	if (id != 0 && id == select_point_of) selected = select_point; // a branch that was just pulled out
 	select_point_of = 0;
+	{ // testing only (with the editor test hook, T3D_SCATTER_EDITOR_TEST): T3D_SCATTER_TEST_SELECT=n selects point n
+		OS *os = OS::get_singleton();
+		if (os && id != 0 && !os->get_environment("T3D_SCATTER_EDITOR_TEST").is_empty() && !os->get_environment("T3D_SCATTER_TEST_SELECT").is_empty())
+			selected = os->get_environment("T3D_SCATTER_TEST_SELECT").to_int();
+	}
 	redraw();
 }
 
@@ -792,8 +799,8 @@ void ScatterOutlineEditor::set_selected_step_value(int p_which, float p_value) {
 	const Array before = p->get_curve_data();
 	p->set_point_step_value(selected, p_which, std::max(0.f, p_value));
 	static const char *names[] = { "Path point fall height", "Path point pool depth", "Path point pool length", "Path point fall throw", "Path point fall width",
-		"Path point fall break-up", "Path point fall mist", "Path point fall rocks" };
-	commit(names[std::min(7, std::max(0, p_which))], before, p->get_curve_data(), UndoRedo::MERGE_ENDS);
+		"Path point fall break-up", "Path point fall mist", "Path point fall rocks", "Path point fall volume" };
+	commit(names[std::min(8, std::max(0, p_which))], before, p->get_curve_data(), UndoRedo::MERGE_ENDS);
 	redraw();
 }
 

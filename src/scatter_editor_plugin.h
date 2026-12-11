@@ -8,6 +8,7 @@
 #include <godot_cpp/classes/editor_plugin.hpp>
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 #include <godot_cpp/classes/h_box_container.hpp>
+#include <godot_cpp/classes/grid_container.hpp>
 #include <godot_cpp/classes/h_flow_container.hpp>
 #include <godot_cpp/classes/v_box_container.hpp>
 #include <godot_cpp/classes/label.hpp>
@@ -88,16 +89,23 @@ private:
 	bool path_tools_collapsed = true;
 	bool &tools_collapsed();
 	VBoxContainer *outline_box = nullptr; // the sections below, one per row
-	// A titled group of the outline panel: [separator] / [heading | wrapping row of controls]. Hidden when none of its
-	// controls is visible (e.g. River on a road).
+	// A titled group of the outline panel: [separator] / [heading | a wrapping row of buttons, then aligned rows of
+	// label + field]. Hidden when none of its controls is visible (e.g. River on a road); so is each of its rows.
 	struct OutlineSection {
 		Control *separator = nullptr;
 		Control *row = nullptr;
 		Label *heading = nullptr;
+		VBoxContainer *body = nullptr;
 		HFlowContainer *flow = nullptr;
+		std::vector<Container *> lines; // below the buttons: label + field rows and grids
 	};
 	std::vector<OutlineSection> outline_sections;
 	HFlowContainer *add_outline_section(const char *p_title, bool p_separator);
+	// Aligned rows under a section's buttons: a grid of label + field pairs, two pairs a row, labels all as wide; or one
+	// line (a label as wide, then any controls).
+	GridContainer *add_outline_grid(HFlowContainer *p_section);
+	HBoxContainer *add_outline_line(HFlowContainer *p_section);
+	static Label *outline_field_label(const String &p_text, const String &p_tooltip = String());
 	void refresh_outline_sections();
 	void on_outline_collapse_pressed();
 	Button *outline_toggle = nullptr;
@@ -112,12 +120,11 @@ private:
 	SpinBox *point_width = nullptr;
 	Label *point_depth_label = nullptr; // P8: depth offset of the selected path point
 	SpinBox *point_depth = nullptr;
-	HBoxContainer *point_speed_box = nullptr; // the current's speed at the selected point
+	Label *point_speed_label = nullptr; // the current's speed at the selected point
 	SpinBox *point_speed = nullptr;
-	OptionButton *step_mode = nullptr; // stepped bed: Auto / Fall / No fall at the selected point
-	HBoxContainer *step_value_box[8] = {}; // a Fall point's height, pool depth, pool length, and its waterfall's look
-	Label *step_value_label[8] = {};
-	SpinBox *step_value[8] = {}; // TerrainPath::STEP_VALUE_*
+	OptionButton *step_mode = nullptr; // stepped bed: Auto / Fall / No fall / Waterfall at the selected point
+	Label *step_value_label[9] = {};
+	SpinBox *step_value[9] = {}; // TerrainPath::STEP_VALUE_*
 	Label *bank_label = nullptr; // P6: does the selected point's water stay under its banks?
 	Button *widen_button = nullptr;
 	Button *fix_spills_button = nullptr;
