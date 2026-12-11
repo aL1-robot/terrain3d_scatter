@@ -137,6 +137,7 @@ private:
 	// a Fall point's waterfall (river_curtain.h): throw, width (m), break-up, mist, rocks (x), one per curve point; < 0 or
 	// missing = automatic
 	PackedFloat32Array point_fall_throws, point_fall_widths, point_fall_breakups, point_fall_mists, point_fall_rocks, point_fall_volumes;
+	PackedFloat32Array point_fall_core_sheets, point_fall_shell_sheets, point_fall_strand_sheets;
 	PackedFloat32Array point_flow_speeds; // one per curve point: the current's speed there (1 = normal); < 0 or missing = 1
 	// Curling: two octaves of world-space curl noise distort the whole shape. Each bank
 	// is pushed sideways by the flow where it lies, so the channel meanders and its banks swirl. amount: m (0 = off).
@@ -723,7 +724,11 @@ public:
 		STEP_VALUE_MIST = 6, // x the spray where it lands (automatic: 1)
 		STEP_VALUE_ROCKS = 7, // removed (rocks around it); the slot is kept so the values after it keep their numbers
 		STEP_VALUE_VOLUME = 8, // x how thick the falling water is: its underside from the bed, back toward the rock (automatic: 1)
-		STEP_VALUE_COUNT = 9,
+		// how many sheets of each kind it is made of (automatic: 1 each; 0 leaves that kind out)
+		STEP_VALUE_CORE_SHEETS = 9, // the jet's body, spread through its thickness (between its underside and top)
+		STEP_VALUE_SHELL_SHEETS = 10, // the streaky shell around it, each further out
+		STEP_VALUE_STRAND_SHEETS = 11, // loose strands and drops, each further out
+		STEP_VALUE_COUNT = 12,
 	};
 	PackedFloat32Array &step_values(int p_which);
 	std::vector<int> point_samples(int p_count) const;
@@ -746,6 +751,9 @@ public:
 	void set_point_fall_rocks(const PackedFloat32Array &v) { point_fall_rocks = v; } // removed: kept so saved scenes load
 	PackedFloat32Array get_point_fall_rocks() const { return PackedFloat32Array(); }
 	SP_FALL_LOOK(point_fall_volumes)
+	SP_FALL_LOOK(point_fall_core_sheets)
+	SP_FALL_LOOK(point_fall_shell_sheets)
+	SP_FALL_LOOK(point_fall_strand_sheets)
 #undef SP_FALL_LOOK
 	// Per centre-line sample (p_count, as get_centerline): sc::StepFlag from the points' step modes (No fall).
 	std::vector<uint8_t> step_flags_along(int p_count) const;

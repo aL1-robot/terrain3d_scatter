@@ -145,6 +145,9 @@ struct FallSpec {
 	float break_up = 1.f; // x how soon it tears into strands
 	float mist = 1.f; // x the spray where it lands (0: none)
 	float volume = 1.f; // x how thick: the underside leaves from the bed at (1 - 0.35 volume) x the speed (0: a thin sheet)
+	// how many sheets of each kind (0 .. CURTAIN_MAX_SHEETS): the core's spread through the jet's thickness (between its
+	// underside and top), the shell's and the strands' further and further out from its top
+	int core_sheets = 1, shell_sheets = 1, strand_sheets = 1;
 	float river_width = 5.f; // m: the river's width there (the most the automatic width looks across)
 };
 
@@ -181,7 +184,9 @@ struct Curtain {
 	float q = 0.f; // m2/s, unit discharge at the lip (mean)
 	float throw_used = 0.f; // m: where it lands, out from the lip (mean, from the paths)
 	float break_up = 1.f, mist = 1.f, volume = 1.f;
+	int core_sheets = 1, shell_sheets = 1, strand_sheets = 1;
 };
+constexpr int CURTAIN_MAX_SHEETS = 8; // of each kind (the mesh's uv.y keeps the copy in 0.02 steps over its layer)
 // The underside's speed over the top's for a Volume.
 inline float curtain_inner_speed(float p_volume) { return std::max(0.f, 1.f - 0.35f * std::max(0.f, p_volume)); }
 
@@ -298,6 +303,9 @@ inline bool make_fall_curtain(const FallSpec &f, const WaterGrid &G, Curtain &C,
 	C.ux = ux, C.uz = uz;
 	C.cx = lx + ax * mid, C.cz = lz + az * mid;
 	C.break_up = std::max(0.f, f.break_up), C.mist = std::max(0.f, f.mist), C.volume = std::max(0.f, f.volume);
+	C.core_sheets = std::clamp(f.core_sheets, 0, CURTAIN_MAX_SHEETS);
+	C.shell_sheets = std::clamp(f.shell_sheets, 0, CURTAIN_MAX_SHEETS);
+	C.strand_sheets = std::clamp(f.strand_sheets, 0, CURTAIN_MAX_SHEETS);
 	const int jc = G.at(C.cx - ux * 0.5f, C.cz - uz * 0.5f);
 	for (int k = 0; k < ncol; k++) {
 		const float s = mid - 0.5f * width + width * (float)k / (ncol - 1);
@@ -419,7 +427,8 @@ inline CurtainMesh build_curtain_mesh(const std::vector<Curtain> &p_curtains, co
 			longest = std::max(longest, curtain_path_length(c.path));
 		}
 		const int rows = std::min(p.max_rows, std::max(4, (int)std::ceil(longest / p.row_length)));
-		// the top (U), the underside (I, when it has volume) and half way between (M), each at equal steps of its own time
+		// the top (U) and the underside (I, when it has volume), each at equal steps of its own time; the core's sheets lie
+		// between the two
 		const bool vol = C.volume > 0.f;
 		std::vector<V3> PU((size_t)ncol * (rows + 1)), PI, PM;
 		std::vector<float> TU((size_t)ncol * (rows + 1)), TI, TM;
@@ -435,77 +444,141 @@ inline CurtainMesh build_curtain_mesh(const std::vector<Curtain> &p_curtains, co
 		if (vol) PI.resize(PU.size()), TI.resize(TU.size()), PM.resize(PU.size()), TM.resize(TU.size());
 		for (int k = 0; k < ncol; k++) {
 			sample(cols[k].path, k, PU, TU);
-			if (!vol) continue;
-			sample(cols[k].inner.size() >= 2 ? cols[k].inner : cols[k].path, k, PI, TI);
-			for (size_t i = (size_t)k * (rows + 1); i < (size_t)(k + 1) * (rows + 1); i++) {
-				PM[i] = { 0.5f * (PU[i].x + PI[i].x), 0.5f * (PU[i].y + PI[i].y), 0.5f * (PU[i].z + PI[i].z) };
-				TM[i] = 0.5f * (TU[i] + TI[i]);
-			}
+			if (vol) sample(cols[k].inner.size() >= 2 ? cols[k].inner : cols[k].path, k, PI, TI);
 		}
 		std::vector<float> s_along(ncol, 0.f);
 		for (int k = 1; k < ncol; k++) s_along[k] = s_along[k - 1] + std::hypot(cols[k].x - cols[k - 1].x, cols[k].z - cols[k - 1].z);
 		const float smid = 0.5f * s_along[ncol - 1];
-		// sheets: 4 its underside, 0 the core (half way through the jet), 1 its shell and 2 loose strands (off its top).
-		// Drawn in this order (one transparent mesh: by index): back to front as seen from downstream, its usual view
+		// sheets: 4 its underside, 0 the core (through the jet), 1 its shell and 2 loose strands (off its top), each kind as
+		// many times as set. Drawn in this order (one transparent mesh: by index): back to front as seen from downstream,
+		// its usual view; within a kind from the rock outward
 		static const int SHEETS[4] = { 4, 0, 1, 2 };
 		for (int sheet = vol ? 0 : 1; sheet < 4; sheet++) {
 			const int layer = SHEETS[sheet];
-			const std::vector<V3> &P = layer == 4 ? PI : (layer == 0 && vol) ? PM : PU;
-			const std::vector<float> &T = layer == 4 ? TI : (layer == 0 && vol) ? TM : TU;
-			const int base = M.vertex_count();
-			for (int k = 0; k < ncol; k++) {
-				const CurtainColumn &c = cols[k];
-				const float frac = smid > 1e-4f ? (s_along[k] - smid) / smid : 0.f; // -1 .. 1: it fans out from its middle
-				// where this sheet ends (m below the lip): the underside meets the water sooner, so each fades at its own end
-				const float end = std::max(0.f, c.y - P[k * (rows + 1) + rows].y);
-				for (int r = 0; r <= rows; r++) {
-					const V3 &q = P[k * (rows + 1) + r];
-					const V3 down = norm(sub(P[k * (rows + 1) + std::min(rows, r + 1)], P[k * (rows + 1) + std::max(0, r - 1)]));
-					const V3 across = norm(sub(P[std::min(ncol - 1, k + 1) * (rows + 1) + r], P[std::max(0, k - 1) * (rows + 1) + r]));
-					// the sheet's normal: across x down, facing out (away from the rock: the way it leaves, and up)
-					V3 n = norm({ down.y * across.z - down.z * across.y, down.z * across.x - down.x * across.z, down.x * across.y - down.y * across.x });
-					if (n.x * c.ux + n.y + n.z * c.uz < 0.f) n = { -n.x, -n.y, -n.z };
-					const float d = std::max(0.f, c.y - q.y);
-					// out from its path (the underside: in, toward the rock: the jet spreads both ways)
-					static const float OUT_H[5] = { 0.f, 0.5f, 1.1f, 0.f, 0.f }, OUT_S[5] = { 0.f, 1.f, 2.4f, 0.f, -1.f }, WIDE[5] = { 1.f, 1.4f, 1.9f, 1.f, 1.2f };
-					const float out = OUT_H[layer] * c.depth + OUT_S[layer] * p.spread * d + (layer == 2 ? 0.04f : 0.f);
-					const float wide = p.spread * d * frac * WIDE[layer];
-					V3 v{ q.x + n.x * out + across.x * wide, q.y + n.y * out, q.z + n.z * out + across.z * wide };
-					if (G) { // spread sideways over a sloping face: still on the rock, not in it
-						const float b = G->bed(v.x, v.z);
-						if (std::isfinite(b)) v.y = std::max(v.y, std::min(q.y + 0.5f, b + 0.02f));
+			const int copies = layer == 4 ? 1 : layer == 0 ? C.core_sheets : layer == 1 ? C.shell_sheets : C.strand_sheets;
+			for (int copy = 0; copy < copies; copy++) {
+				// the core's sheets at even fractions of the way from the underside to the top (one: half way, as before)
+				const float f = (copy + 1.f) / (copies + 1.f);
+				if (layer == 0 && vol)
+					for (size_t i = 0; i < PU.size(); i++) {
+						// (as (1 - f) a + f b: one sheet, f = 0.5, gives exactly the half way point it always had)
+						PM[i] = { (1.f - f) * PI[i].x + f * PU[i].x, (1.f - f) * PI[i].y + f * PU[i].y, (1.f - f) * PI[i].z + f * PU[i].z };
+						TM[i] = (1.f - f) * TI[i] + f * TU[i];
 					}
-					push(v, n, across, s_along[k], (float)layer, c.v0, c.depth, T[k * (rows + 1) + r], d, end, lb, (k == 0 || k == ncol - 1) ? 0.f : 1.f);
+				const std::vector<V3> &P = layer == 4 ? PI : (layer == 0 && vol) ? PM : PU;
+				const std::vector<float> &T = layer == 4 ? TI : (layer == 0 && vol) ? TM : TU;
+				// each further copy of the shell and the strands a little further out and wider than the one before; the
+				// core's without a thickness (Volume 0), spread about its top and further apart as they fall
+				const float out_h = layer == 1 ? 0.5f + 0.4f * copy : layer == 2 ? 1.1f + 0.5f * copy : layer == 0 && !vol ? -0.35f * (copy - 0.5f * (copies - 1)) : 0.f;
+				const float out_s = layer == 1 ? 1.f + 0.6f * copy : layer == 2 ? 2.4f + 0.9f * copy : layer == 4 ? -1.f
+						: layer == 0 && !vol ? -1.2f * (copy - 0.5f * (copies - 1)) : 0.f;
+				const float wide_k = layer == 1 ? 1.4f + 0.2f * copy : layer == 2 ? 1.9f + 0.3f * copy : layer == 4 ? 1.2f : 1.f;
+				const float out_c = layer == 2 ? 0.04f + 0.03f * copy : 0.f;
+				const float tag = (float)layer + 0.02f * (float)copy; // uv.y: the layer, and which copy (its own patterns)
+				const int base = M.vertex_count();
+				for (int k = 0; k < ncol; k++) {
+					const CurtainColumn &c = cols[k];
+					const float frac = smid > 1e-4f ? (s_along[k] - smid) / smid : 0.f; // -1 .. 1: it fans out from its middle
+					// where this sheet ends (m below the lip): the underside meets the water sooner, so each fades at its own end
+					const float end = std::max(0.f, c.y - P[k * (rows + 1) + rows].y);
+					for (int r = 0; r <= rows; r++) {
+						const V3 &q = P[k * (rows + 1) + r];
+						const V3 down = norm(sub(P[k * (rows + 1) + std::min(rows, r + 1)], P[k * (rows + 1) + std::max(0, r - 1)]));
+						const V3 across = norm(sub(P[std::min(ncol - 1, k + 1) * (rows + 1) + r], P[std::max(0, k - 1) * (rows + 1) + r]));
+						// the sheet's normal: across x down, facing out (away from the rock: the way it leaves, and up)
+						V3 n = norm({ down.y * across.z - down.z * across.y, down.z * across.x - down.x * across.z, down.x * across.y - down.y * across.x });
+						if (n.x * c.ux + n.y + n.z * c.uz < 0.f) n = { -n.x, -n.y, -n.z };
+						const float d = std::max(0.f, c.y - q.y);
+						// out from its path (the underside: in, toward the rock: the jet spreads both ways)
+						const float out = out_h * c.depth + out_s * p.spread * d + out_c;
+						const float wide = p.spread * d * frac * wide_k;
+						V3 v{ q.x + n.x * out + across.x * wide, q.y + n.y * out, q.z + n.z * out + across.z * wide };
+						if (G) { // spread sideways over a sloping face: still on the rock, not in it
+							const float b = G->bed(v.x, v.z);
+							if (std::isfinite(b)) v.y = std::max(v.y, std::min(q.y + 0.5f, b + 0.02f));
+						}
+						push(v, n, across, s_along[k], tag, c.v0, c.depth, T[k * (rows + 1) + r], d, end, lb, (k == 0 || k == ncol - 1) ? 0.f : 1.f);
+					}
 				}
+				for (int k = 0; k + 1 < ncol; k++)
+					for (int r = 0; r < rows; r++) {
+						const int a = base + k * (rows + 1) + r, b = a + 1, c = a + rows + 1, d = c + 1;
+						M.index.insert(M.index.end(), { a, c, b, b, c, d });
+					}
 			}
-			for (int k = 0; k + 1 < ncol; k++)
-				for (int r = 0; r < rows; r++) {
-					const int a = base + k * (rows + 1) + r, b = a + 1, c = a + rows + 1, d = c + 1;
-					M.index.insert(M.index.end(), { a, c, b, b, c, d });
-				}
 		}
 		// layer 3: the churned water where it lands, on the pool's surface
 		{
-			const float rad = (1.f + 0.12f * C.drop) * std::max(0.3f, std::sqrt(std::max(0.f, C.mist)));
+			// grows with the drop and Mist, but a big Mist mostly adds spray: past x2.5 the churn stops spreading
+			const float rad = (1.f + 0.12f * C.drop) * std::clamp(std::sqrt(std::max(0.f, C.mist)), 0.3f, 1.6f);
 			const float land = C.throw_used;
-			const int na = 8, nb = std::max(4, (int)std::ceil((C.width + 2.f * rad) / 0.5f));
+			// ~0.35 m cells both ways so the soft edge below follows the water smoothly instead of in triangles
+			const float span_a = 1.8f * rad, span_b = C.width + 2.f * rad;
+			const int na = std::clamp((int)std::ceil(span_a / 0.35f), 6, 80);
+			const int nb = std::clamp((int)std::ceil(span_b / 0.35f), 4, 80);
 			const int base = M.vertex_count();
+			const int nv = (na + 1) * (nb + 1);
+			std::vector<V3> pos(nv);
+			std::vector<float> wr(nv), sv(nv), bv(nv), av(nv);
 			for (int b = 0; b <= nb; b++) {
-				const float s = -0.5f * C.width - rad + (C.width + 2.f * rad) * (float)b / nb;
-				const float beyond = std::max(0.f, std::fabs(s) - 0.5f * C.width);
+				const float s = -0.5f * C.width - rad + span_b * (float)b / nb;
 				for (int a = 0; a <= na; a++) {
-					const float al = land - 0.6f * rad + 1.8f * rad * (float)a / na;
+					const int i = b * (na + 1) + a;
+					const float al = land - 0.6f * rad + span_a * (float)a / na;
 					const float along = std::max(0.05f, al); // never behind the face
-					V3 v{ C.cx + C.ux * along + ax * s, C.pool_y + 0.03f, C.cz + C.uz * along + az * s };
-					float edge = (a == 0 || a == na || b == 0 || b == nb) ? 0.f : 1.f;
-					// on the water where there is some (it can run on and down past a short pool); gone where there is
-					// none or it has dropped away below the pool, so the patch never hangs in the air as a flat slab
-					const float sy = G ? G->surface(v.x, v.z) : NAN;
-					if (std::isfinite(sy) && sy > C.pool_y - 0.4f) v.y = std::min(sy, C.pool_y + 0.5f) + 0.03f;
-					else if (G) edge = 0.f;
-					push(v, { 0.f, 1.f, 0.f }, { ax, 0.f, az }, s, 3.f, 0.f, 0.f, along - land, beyond, C.drop, rad, edge);
+					V3 v{ C.cx + C.ux * along + ax * s, C.pool_y + 0.06f, C.cz + C.uz * along + az * s };
+					float w = (a == 0 || a == na || b == 0 || b == nb) ? 0.f : 1.f;
+					if (G) {
+						// on the highest water close by plus a little, so the river's churned surface never pokes through it;
+						// only where that water is about the pool's level: gone where it has dropped away below the pool,
+						// and where it is still the film running down the face above it (it lies over the foam there: the
+						// line where the two crossed was a hard edge)
+						float sy = -INFINITY, lo = INFINITY;
+						int wet = 0;
+						static const float OFF[5][2] = { { 0.f, 0.f }, { 0.2f, 0.f }, { -0.2f, 0.f }, { 0.f, 0.2f }, { 0.f, -0.2f } };
+						for (const auto &o : OFF) {
+							const float y = G->surface(v.x + o[0], v.z + o[1]);
+							if (std::isfinite(y)) { sy = std::max(sy, y), lo = std::min(lo, y); wet++; }
+						}
+						if (wet < 5) w = 0.f;
+						else {
+							v.y = std::min(sy, C.pool_y + 1.f) + 0.06f;
+							const float k_lo = std::clamp((lo - (C.pool_y - 0.6f)) / 0.4f, 0.f, 1.f);
+							const float k_hi = std::clamp((C.pool_y + 0.9f - sy) / 0.6f, 0.f, 1.f);
+							w *= std::min(k_lo, k_hi) > 0.5f ? 1.f : 0.f;
+						}
+					}
+					pos[i] = v, wr[i] = w, sv[i] = s, bv[i] = std::max(0.f, std::fabs(s) - 0.5f * C.width), av[i] = along - land;
 				}
 			}
+			// fade over about a metre from wherever it ends (the rim, dry ground, the face's film, a drop-off) instead of
+			// across one cell: the distance to the nearest such vertex, two chamfer passes over the grid
+			{
+				const float da = span_a / na, db = span_b / nb, dd = std::hypot(da, db);
+				std::vector<float> dist(nv);
+				for (int i = 0; i < nv; i++) dist[i] = wr[i] > 0.5f ? 1e9f : 0.f;
+				auto relax = [&](int i, int b2, int a2, float step) {
+					if (a2 < 0 || a2 > na || b2 < 0 || b2 > nb) return;
+					dist[i] = std::min(dist[i], dist[b2 * (na + 1) + a2] + step);
+				};
+				for (int b = 0; b <= nb; b++)
+					for (int a = 0; a <= na; a++) {
+						const int i = b * (na + 1) + a;
+						relax(i, b, a - 1, da), relax(i, b - 1, a, db), relax(i, b - 1, a - 1, dd), relax(i, b - 1, a + 1, dd);
+					}
+				for (int b = nb; b >= 0; b--)
+					for (int a = na; a >= 0; a--) {
+						const int i = b * (na + 1) + a;
+						relax(i, b, a + 1, da), relax(i, b + 1, a, db), relax(i, b + 1, a + 1, dd), relax(i, b + 1, a - 1, dd);
+					}
+				const float fade = std::max(1.f, 0.25f * rad);
+				for (int i = 0; i < nv; i++) {
+					const float k = std::clamp(dist[i] / fade, 0.f, 1.f);
+					wr[i] = k * k * (3.f - 2.f * k);
+				}
+			}
+			for (int i = 0; i < nv; i++)
+				push(pos[i], { 0.f, 1.f, 0.f }, { ax, 0.f, az }, sv[i], 3.f, 0.f, 0.f, av[i], bv[i], C.drop, rad, wr[i]);
 			for (int b = 0; b < nb; b++)
 				for (int a = 0; a < na; a++) {
 					const int i0 = base + b * (na + 1) + a, i1 = i0 + 1, i2 = i0 + na + 1, i3 = i2 + 1;

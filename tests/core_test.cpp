@@ -3631,21 +3631,96 @@ int main() {
 			CHECK(y0 < 1e-3f && end_off < 0.02f && land_in < 0.8f * land_top && land_in > 0.3f * land_top && okv && !under && Cv.cols[0].inner.empty(),
 					"waterfall: Volume: the jet's underside leaves from the bed, slower, down to where its top lands, closer to the face; Volume 0: a thin sheet");
 		}
-		{ // the patch lies on the water and is gone where the water has dropped away (here: past a pool cut short at x 12)
+		{ // the patch lies just over the water (never under it, so the river can't cut through it) and fades out, softly
+		  // rather than in a hard on/off line, where the water has dropped away (here: past a pool cut short at x 12)
 			WaterGrid Gs = G;
 			for (int z = 0; z < Gs.nz; z++)
 				for (int x = 0; x < Gs.nx; x++)
 					if (x * Gs.cell > 12.f) Gs.surf[Gs.idx(x, z)] -= 3.f;
 			const CurtainMesh Ms = build_curtain_mesh({ C }, &Gs);
-			int shown = 0, off = 0, hidden_past = 0, past = 0;
+			int shown = 0, off = 0, hidden_past = 0, past = 0, soft = 0;
+			std::vector<std::array<float, 3>> pts; // x, z and strength of each of its vertices
 			for (int i = 0; i < Ms.vertex_count(); i++) {
 				if (std::fabs(Ms.uv[i * 2 + 1] - 3.f) > 0.5f) continue;
 				const float x = Ms.vert[i * 3], y = Ms.vert[i * 3 + 1], z = Ms.vert[i * 3 + 2], a = Ms.color[i * 4 + 3];
 				if (x > 12.4f) past++, hidden_past += a == 0.f;
-				if (a > 0.f) shown++, off += std::fabs(y - (Gs.surface(x, z) + 0.03f)) > 0.01f;
+				if (a > 0.f && a < 0.99f) soft++;
+				pts.push_back({ x, z, a });
+				if (a > 0.f) {
+					shown++;
+					const float d = y - Gs.surface(x, z);
+					off += d < 0.055f || d > 1.1f;
+				}
 			}
-			printf("      pool patch: %d vertices shown, %d off the water; past the pool %d of %d hidden\n", shown, off, hidden_past, past);
-			CHECK(shown > 10 && off == 0 && past > 0 && hidden_past == past, "waterfall: the pool's patch lies on the water, and is hidden where the water drops away");
+			float steep = 0.f; // how fast it fades: the most its strength changes per metre between vertices up to 0.6 m apart
+			for (size_t i = 0; i < pts.size(); i++)
+				for (size_t j = i + 1; j < pts.size(); j++) {
+					const float dist = std::hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]);
+					if (dist > 1e-3f && dist < 0.6f) steep = std::max(steep, std::fabs(pts[i][2] - pts[j][2]) / dist);
+				}
+			printf("      pool patch: %d vertices shown (%d partly faded), %d off the water, fades over at least %.2f m; past the pool %d of %d hidden\n", shown, soft,
+					off, steep > 0.f ? 1.f / steep : 0.f, hidden_past, past);
+			CHECK(shown > 10 && off == 0 && soft > 0 && steep < 1.6f && past > 0 && hidden_past == past,
+					"waterfall: the pool's patch lies just over the water, fades out over about a metre (not one cell) and is hidden where the water drops away");
+		}
+		{ // a sloping face: the simulated water runs down it as a film above the pool. The patch is not laid under that film
+		  // (the line where the film's surface crossed it was a hard edge): it fades out before the water rises above the pool
+			WaterGrid Gf;
+			std::vector<float> Vf;
+			std::vector<int> If;
+			Curtain Cf;
+			const bool okf = grid(4.f, 1.5f, 0.3f, 3.3f, false, Gf, Vf, If) && make_fall_curtain(F, Gf, Cf);
+			const CurtainMesh Mf = okf ? build_curtain_mesh({ Cf }, &Gf) : CurtainMesh();
+			int shown = 0, on_film = 0, under = 0;
+			for (int i = 0; i < Mf.vertex_count(); i++) {
+				if (std::fabs(Mf.uv[i * 2 + 1] - 3.f) > 0.5f || Mf.color[i * 4 + 3] <= 0.f) continue;
+				const float x = Mf.vert[i * 3], y = Mf.vert[i * 3 + 1], z = Mf.vert[i * 3 + 2], sy = Gf.surface(x, z);
+				shown++;
+				on_film += sy > Cf.pool_y + 0.9f;
+				under += y < sy + 0.05f;
+			}
+			printf("      pool patch below a sloping face: %d vertices shown, %d on the face's film, %d under the water\n", shown, on_film, under);
+			CHECK(okf && shown > 10 && on_film == 0 && under == 0, "waterfall: the pool's patch stays off the film running down a sloping face, and never under the water");
+		}
+		{ // how many sheets of each kind: core ones spread through the jet between its underside and top, the shell's and
+		  // strands' further out each; one of each is the mesh as it always was, 0 leaves that kind out
+			auto count = [&](int p_core, int p_shell, int p_strand, int r_n[3], float &r_core_lo, float &r_core_hi) {
+				FallSpec Fs = F;
+				Fs.core_sheets = p_core, Fs.shell_sheets = p_shell, Fs.strand_sheets = p_strand;
+				Curtain Cs;
+				if (!make_fall_curtain(Fs, G, Cs)) return false;
+				const CurtainMesh Mk = build_curtain_mesh({ Cs }, &G);
+				bool seen[3][CURTAIN_MAX_SHEETS] = {};
+				r_core_lo = 1e9f, r_core_hi = -1e9f;
+				for (int i = 0; i < Mk.vertex_count(); i++) {
+					const float tag = Mk.uv[i * 2 + 1];
+					const int layer = (int)std::floor(tag + 0.5f);
+					if (layer > 2) continue;
+					const int copy = (int)std::lround((tag - layer) / 0.02f);
+					if (copy >= 0 && copy < CURTAIN_MAX_SHEETS) seen[layer][copy] = true;
+					// how far out each core sheet is, half way down: its x (the fall goes +x) at the middle row
+					if (layer == 0 && std::fabs(Mk.vert[i * 3 + 2] - 5.f) < 0.15f && std::fabs(Mk.custom0[i * 4 + 1] - 0.5f * Cs.drop) < 0.2f)
+						r_core_lo = std::min(r_core_lo, Mk.vert[i * 3]), r_core_hi = std::max(r_core_hi, Mk.vert[i * 3]);
+				}
+				for (int l = 0; l < 3; l++) {
+					r_n[l] = 0;
+					for (int c = 0; c < CURTAIN_MAX_SHEETS; c++) r_n[l] += seen[l][c];
+				}
+				return true;
+			};
+			int n1[3], n2[3];
+			float lo1, hi1, lo2, hi2;
+			const bool ok1 = count(1, 1, 1, n1, lo1, hi1), ok2 = count(4, 3, 0, n2, lo2, hi2);
+			int n0[3];
+			float lo0, hi0;
+			const float vol_was = F.volume;
+			F.volume = 0.f; // a thin sheet: several core sheets still spread out as they fall
+			const bool ok0 = count(4, 1, 1, n0, lo0, hi0);
+			F.volume = vol_was;
+			printf("      waterfall sheets: 1/1/1 -> %d/%d/%d, 4/3/0 -> %d/%d/%d; core spread %.2f m (one: %.2f m; Volume 0: %.2f m)\n", n1[0], n1[1], n1[2], n2[0], n2[1], n2[2], hi2 - lo2,
+					hi1 - lo1, hi0 - lo0);
+			CHECK(ok1 && ok2 && n1[0] == 1 && n1[1] == 1 && n1[2] == 1 && n2[0] == 4 && n2[1] == 3 && n2[2] == 0 && hi2 - lo2 > 0.1f && hi1 - lo1 < 0.05f && ok0 && n0[0] == 4 && hi0 - lo0 > 0.1f,
+					"waterfall: Core / Shell / Strands set how many sheets of each kind; several core sheets spread through the jet's thickness");
 		}
 		// Throw set: it lands that far out
 		FallSpec F4 = F;

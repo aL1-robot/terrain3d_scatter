@@ -799,8 +799,9 @@ void ScatterOutlineEditor::set_selected_step_value(int p_which, float p_value) {
 	const Array before = p->get_curve_data();
 	p->set_point_step_value(selected, p_which, std::max(0.f, p_value));
 	static const char *names[] = { "Path point fall height", "Path point pool depth", "Path point pool length", "Path point fall throw", "Path point fall width",
-		"Path point fall break-up", "Path point fall mist", "Path point fall rocks", "Path point fall volume" };
-	commit(names[std::min(8, std::max(0, p_which))], before, p->get_curve_data(), UndoRedo::MERGE_ENDS);
+		"Path point fall break-up", "Path point fall mist", "Path point fall rocks", "Path point fall volume",
+		"Path point fall core sheets", "Path point fall shell sheets", "Path point fall strand sheets" };
+	commit(names[std::min(11, std::max(0, p_which))], before, p->get_curve_data(), UndoRedo::MERGE_ENDS);
 	redraw();
 }
 

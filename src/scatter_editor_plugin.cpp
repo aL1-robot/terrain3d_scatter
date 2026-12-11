@@ -448,9 +448,10 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	step_mode->set_tooltip_text("What the river bed does at the selected point.\nAuto: as the bed is; with bed_steps, falls where the drop needs them (reaches no steeper than step_reach_slope, falls up to step_max_height).\nFall here: a waterfall at this point, exactly as tall as you set (Fall), with its own plunge pool (Pool deep, Pool long). Only the stretch just below it changes: the bed there is cut that much lower and runs gently until it meets the ground again, so a small fall stays small.\nNo fall: no fall near this point (half way to its neighbours); the bed follows the slope there, a rapid or chute.\nWaterfall: the terrain stays as you shaped it (the bed as Auto); the simulated water flies off the edge here as a falling sheet and ends where it meets the water below (Throw, Width, Volume, Break-up, Mist). Put the point at or just above the edge; it needs a simulated river.\nFalls show in the viewport as cyan marks with their height.");
 	step_mode->connect("item_selected", callable_mp(this, &ScatterEditorPlugin::on_step_mode_selected));
 	step_flow->add_child(step_mode);
-	// a Fall point's carved fall (height, pool depth, pool length); a Waterfall point's sheet (Throw .. Mist, Volume)
+	// a Fall point's carved fall (height, pool depth, pool length); a Waterfall point's sheet (Throw .. Mist, Volume) and how
+	// many sheets of each kind it is made of
 	{
-		static const char *labels[] = { "Fall", "Pool deep", "Pool long", "Throw", "Width", "Break-up", "Mist", "Rocks", "Volume" };
+		static const char *labels[] = { "Fall", "Pool deep", "Pool long", "Throw", "Width", "Break-up", "Mist", "Rocks", "Volume", "Core", "Shell", "Strands" };
 		static const char *tips[] = {
 			"Height of this point's waterfall (m): the bed drops exactly this much here. Its lip stays on the ground; the stretch just below is cut this much lower and runs at step_reach_slope until it meets the ground again (on steep ground a few metres, on gentle ground much further: put falls where the ground drops). Starts at step_max_height.",
 			"Extra depth of the plunge pool below this fall (m), deepest just below it and rising back over Pool long. 0 = no pool. Starts at step_pool_depth x the fall's height. The water level stays the same: a pool is deeper water.",
@@ -460,20 +461,27 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 			"How soon the falling water tears into strands (x). 1 = as measured for real falls (Horeni's break-up length), 2 = twice as soon, 0 = a smooth sheet all the way down.",
 			"How much spray and mist rises where the water lands (x). 0 = none. Uses water_spray_scene, or the addon's mist when it is empty.",
 			"", // (removed: rocks)
-			"How thick the falling water is (x). Its top leaves the lip at the water's speed; its underside leaves from the river bed, slower, so it falls closer to the rock: 1 = about a third slower, 2 = it hugs the rock, 0 = a thin sheet off the surface only.",
+			"How thick the falling water is (x). Its top leaves the lip at the water's speed; its underside leaves from the river bed, slower, so it falls closer to the rock: 1 = about a third slower, 2 = it hugs the rock, 0 = a thin sheet off the surface only. The Core sheets fill that thickness.",
+			"How many sheets make the jet's body (0-8, starts at 1). They are spread evenly through its thickness, between its underside and its top (Volume), each with its own streaks: more look fuller and whiter from the side. 0 = no body, only the shell and strands. Each sheet costs about as much to draw as the waterfall's first.",
+			"How many streaky shells wrap the jet (0-8, starts at 1), each a little further out and wider than the one inside it: more look thicker and softer at the edges. The innermost one shows the refracted view through the clear water at the lip.",
+			"How many sheets of loose strands and drops fly off its outside (0-8, starts at 1), each further out: more make a wider, wispier spray of water around it. 0 = none.",
 		};
-		static const int ORDER[9] = { 0, 1, 2, 3, 4, 8, 5, 6, 7 }; // the Waterfall's: Throw, Width, Volume, Break-up, Mist
-		for (int i = 0; i < 9; i++) {
+		// the Waterfall's, in pairs: Throw Width, Break-up Mist, Volume (its thickness) Core, Shell Strands (its sheets)
+		static const int ORDER[12] = { 0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 7 };
+		for (int i = 0; i < 12; i++) {
 			const int k = ORDER[i];
 			step_value_label[k] = outline_field_label(labels[k], tips[k]);
 			step_grid->add_child(step_value_label[k]);
 			step_value[k] = memnew(SpinBox);
 			step_value[k]->set_min(0.0);
-			step_value[k]->set_max(k == 2 ? 100.0 : (k >= 5 ? 3.0 : 30.0));
-			step_value[k]->set_step(k == 2 ? 0.5 : 0.05);
-			step_value[k]->set_allow_greater(true);
-			if (k >= 5) step_value[k]->set_prefix("x");
-			else step_value[k]->set_suffix("m");
+			const bool sheets = k >= TerrainPath::STEP_VALUE_CORE_SHEETS; // a count
+			step_value[k]->set_max(sheets ? 8.0 : k == 2 ? 100.0 : (k >= 5 ? 3.0 : 30.0));
+			step_value[k]->set_step(sheets ? 1.0 : k == 2 ? 0.5 : 0.05);
+			step_value[k]->set_allow_greater(!sheets);
+			if (!sheets) {
+				if (k >= 5) step_value[k]->set_prefix("x");
+				else step_value[k]->set_suffix("m");
+			}
 			step_value[k]->set_custom_minimum_size(Vector2(110, 0));
 			step_value[k]->set_tooltip_text(tips[k]);
 			step_value[k]->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_step_value_changed).bind(k));
@@ -1081,7 +1089,7 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		const int sm = steps && has_point ? outline->get_selected_step() : -1;
 		step_mode->set_disabled(sm < 0);
 		if (sm >= 0 && step_mode->get_selected_id() != sm) step_mode->select(step_mode->get_item_index(sm));
-		for (int k = 0; k < 9; k++) { // a Fall point: its height and pool; a Waterfall point: its sheet
+		for (int k = 0; k < 12; k++) { // a Fall point: its height and pool; a Waterfall point: its sheet
 			const bool shown = k == TerrainPath::STEP_VALUE_ROCKS ? false : k < 3 ? sm == TerrainPath::STEP_MODE_FALL : sm == TerrainPath::STEP_MODE_WATERFALL;
 			step_value_label[k]->set_visible(shown); // the section follows them (refresh_outline_sections)
 			step_value[k]->set_visible(shown);

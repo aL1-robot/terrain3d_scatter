@@ -123,8 +123,8 @@ private:
 	Label *point_speed_label = nullptr; // the current's speed at the selected point
 	SpinBox *point_speed = nullptr;
 	OptionButton *step_mode = nullptr; // stepped bed: Auto / Fall / No fall / Waterfall at the selected point
-	Label *step_value_label[9] = {};
-	SpinBox *step_value[9] = {}; // TerrainPath::STEP_VALUE_*
+	Label *step_value_label[12] = {};
+	SpinBox *step_value[12] = {}; // TerrainPath::STEP_VALUE_*
 	Label *bank_label = nullptr; // P6: does the selected point's water stay under its banks?
 	Button *widen_button = nullptr;
 	Button *fix_spills_button = nullptr;

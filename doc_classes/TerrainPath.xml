@@ -173,7 +173,7 @@
 			A Waterfall point's sheet: how far out from the lip the water lands (m), one per curve point; &lt; 0 or missing = automatic (from the water's speed over the lip). Edit it with [b]Throw[/b] in the Path tools panel. See [member water_fall_material].
 		</member>
 		<member name="point_fall_volumes" type="PackedFloat32Array" setter="set_point_fall_volumes" getter="get_point_fall_volumes" default="PackedFloat32Array()">
-			A Waterfall point's sheet: how thick the falling water is (x), one per curve point; &lt; 0 or missing = 1. Its top leaves the lip at the water's speed; its underside leaves from the river bed, at (1 - 0.35 x Volume) of that speed, so it falls closer to the rock, and runs down the face, just off the rock, to where the top lands; a core sheet lies half way between. 0 = a thin sheet off the surface only; 2 = it hugs the rock; 3 = its back pours straight down the face. Edit it with [b]Volume[/b] in the Path tools panel.
+			A Waterfall point's sheet: how thick the falling water is (x), one per curve point; &lt; 0 or missing = 1. Its top leaves the lip at the water's speed; its underside leaves from the river bed, at (1 - 0.35 x Volume) of that speed, so it falls closer to the rock, and runs down the face, just off the rock, to where the top lands; the core sheets ([member point_fall_core_sheets]) lie between the two (one: half way). 0 = a thin sheet off the surface only; 2 = it hugs the rock; 3 = its back pours straight down the face. Edit it with [b]Volume[/b] in the Path tools panel.
 		</member>
 		<member name="point_fall_widths" type="PackedFloat32Array" setter="set_point_fall_widths" getter="get_point_fall_widths" default="PackedFloat32Array()">
 			A Waterfall point's sheet: its width (m), one per curve point; &lt; 0 or missing = the water's own width over the lip. Edit it with [b]Width[/b] in the Path tools panel.
@@ -183,6 +183,15 @@
 		</member>
 		<member name="point_fall_mists" type="PackedFloat32Array" setter="set_point_fall_mists" getter="get_point_fall_mists" default="PackedFloat32Array()">
 			A Waterfall point's sheet: the spray where it lands (x), one per curve point; &lt; 0 or missing = 1, 0 = none. Edit it with [b]Mist[/b] in the Path tools panel.
+		</member>
+		<member name="point_fall_core_sheets" type="PackedFloat32Array" setter="set_point_fall_core_sheets" getter="get_point_fall_core_sheets" default="PackedFloat32Array()">
+			A Waterfall point's sheet: how many sheets make the jet's body (0-8), one per curve point; &lt; 0 or missing = 1. They are spread evenly through the jet's thickness, between its underside and its top (see [member point_fall_volumes]; with Volume 0 around its top, further apart the further they fall), each with its own streaks, so more look fuller and whiter from the side. 0 = no body, only the shell and strands. Each sheet is drawn like the waterfall's first one (about the same cost each). Edit it with [b]Core[/b] in the Path tools panel.
+		</member>
+		<member name="point_fall_shell_sheets" type="PackedFloat32Array" setter="set_point_fall_shell_sheets" getter="get_point_fall_shell_sheets" default="PackedFloat32Array()">
+			A Waterfall point's sheet: how many streaky shells wrap the jet (0-8), one per curve point; &lt; 0 or missing = 1. Each is a little further out and wider than the one inside it. The innermost shows the refracted view through the clear water at the lip; the others are only white water. Edit it with [b]Shell[/b] in the Path tools panel.
+		</member>
+		<member name="point_fall_strand_sheets" type="PackedFloat32Array" setter="set_point_fall_strand_sheets" getter="get_point_fall_strand_sheets" default="PackedFloat32Array()">
+			A Waterfall point's sheet: how many sheets of loose strands and drops fly off its outside (0-8), one per curve point; &lt; 0 or missing = 1. Each is further out than the one before: more make a wider, wispier spray of water around the jet. 0 = none. Edit it with [b]Strands[/b] in the Path tools panel.
 		</member>
 		<member name="point_fall_heights" type="PackedFloat32Array" setter="set_point_fall_heights" getter="get_point_fall_heights" default="PackedFloat32Array()">
 			Per curve point set to Fall here ([member point_steps]): the fall's height in metres; below 0 or missing = [member step_max_height]. The bed drops exactly this much at the point: its lip stays on the ground and the stretch just below is cut that much lower, running at [member step_reach_slope] until it meets the ground again (on a 10 % slope a 1 m fall changes about 10 m below it; on gentle ground the same fall needs a much longer cut, so put falls where the ground drops). The automatic falls around it are unchanged. Set it with [b]Fall[/b] in the Path tools panel.

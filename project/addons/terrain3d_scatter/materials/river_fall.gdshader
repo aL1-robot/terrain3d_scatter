@@ -42,7 +42,7 @@ uniform float strand_scale : hint_range(0.5, 20.0) = 7.0;
 uniform float streak_length : hint_range(0.2, 4.0) = 1.0;
 /** How fast the patterns move (1 = with the water). */
 uniform float speed : hint_range(0.0, 3.0) = 1.0;
-/** Metres above where a sheet ends over which it fades out (at least a tenth of its height). */
+/** Metres above where a sheet ends over which it fades out (at least 3.5 % of its height), running into the foam where it lands. */
 uniform float foot_fade : hint_range(0.0, 2.0) = 0.4;
 /** Light scattered inside the white water: aerated water stays bright in shade (multiple scattering), where a lit-only
  * white surface turns as grey as the rock behind it. */
@@ -84,9 +84,18 @@ void fragment() {
 		float f1 = tex(p - vec2(0.0, TIME * 0.18)).a;
 		float f2 = tex(p * 1.7 + vec2(0.31, 0.0) - vec2(0.0, TIME * 0.11)).a;
 		float boil = tex(p * 0.6 + vec2(sin(TIME * 0.7) * 0.05, -TIME * 0.05)).b;
-		float foam = smoothstep(0.42, 0.75, f1 * 0.6 + f2 * 0.4);
-		float core = 1.0 - smoothstep(0.15, 1.0, r + (boil - 0.5) * 0.35);
-		float a = clamp(core * mix(0.35, 1.0, foam) * mix(0.75, 1.0, core) * pool_foam, 0.0, 1.0) * lip.z;
+		// milky churn with brighter patches, not hard-thresholded speckles
+		float foam = smoothstep(0.25, 0.8, f1 * 0.6 + f2 * 0.4);
+		// dense only right where it lands, thinning out gradually (about Gaussian) into broken foam with water between
+		float core = 1.0 - smoothstep(0.0, 1.0, r + (boil - 0.5) * 0.5);
+		core *= core;
+		float a = clamp(core * mix(0.12, 0.95, foam) * pool_foam, 0.0, 1.0);
+		// lip.z: 0 at the patch's rim and where the water drops away; a ragged, soft fade rather than a line
+		a *= smoothstep(0.0, 0.8, lip.z + (boil - 0.5) * 0.5) * smoothstep(0.0, 0.25, lip.z);
+		// seen edge-on (over the crest of the water heaped up where it lands) the foam would pack into a hard white line:
+		// thin it out there, using the surface's real slope (the mesh follows the water; its stored normal is just up)
+		vec3 gn = normalize(cross(dFdx(VERTEX), dFdy(VERTEX)));
+		a *= smoothstep(0.04, 0.3, abs(dot(gn, VIEW)) + (boil - 0.5) * 0.1);
 		ALBEDO = foam_color;
 		ALPHA = a;
 		EMISSION = foam_color * glow * a;
@@ -96,15 +105,26 @@ void fragment() {
 		NORMAL_MAP = vec3(0.5, 0.5, 1.0);
 	} else {
 		float t = fall.x, d = fall.y, D = fall.z, lb = max(fall.w, 0.3);
-		float seed = layer * 0.37;
+		// which copy of its kind (Core / Shell / Strands sheets: uv.y = layer + 0.02 x copy): its own patterns
+		float copy = floor((lip.y - layer) / 0.02 + 0.5);
+		float seed = layer * 0.37 + copy * 0.613;
 		bool under = layer > 3.5; // the underside: torn and aerated like the core, from its own seed
-		// the clear water: the outer shell shows what is behind, refracted; the sheets inside it (drawn before it) are mostly
-		// see-through there: the screen texture holds only what is opaque, so a clear inner sheet painting it in would cut
-		// holes in the white sheets in front of it
-		float glass = abs(layer - 1.0) < 0.5 ? 1.0 : 0.2;
+		// the clear water: the innermost shell shows what is behind, refracted; the other sheets (inside it drawn before it,
+		// further out after it) are mostly see-through there: the screen texture holds only what is opaque, so a clear
+		// inner sheet painting it in would cut holes in the white sheets in front of it
+		float glass = abs(layer - 1.0) < 0.5 && copy < 0.5 ? 1.0 : 0.2;
 		if (under) layer = 0.0;
-		float tau = TIME * speed - t; // when this water left the lip
-		float u = lip.x + seed * 3.1;
+		float s = t * max(v0, 0.3); // m along the flow from the lip (negative on the brink above it)
+		float tau = TIME * speed - t + copy * 0.29; // when this water left the lip
+		// what the lip does to the water across it, in patches a metre or two wide, drifting slowly: where it is rough
+		// (a stone, a step) the water leaves white straight away, where smooth it stays glassy longer; and it is thicker
+		// in some places than others. Real lips are never even across (the reference: glassy tongues between white ones)
+		float lip_a = tex(vec2(lip.x / 1.7 + 0.13, 0.37 + TIME * 0.015)).b;
+		float lip_b = tex(vec2(lip.x / 0.75 + 0.61, 0.71 - TIME * 0.02)).g;
+		float rough = smoothstep(0.5, 0.8, lip_a * 0.7 + lip_b * 0.3);
+		float thick_k = mix(0.45, 1.5, lip_b);
+		// the streaks meander a little as the water falls instead of running in perfectly parallel lines
+		float u = lip.x + seed * 3.1 + (tex(vec2(lip.x / 3.0 + seed, d * 0.035 - TIME * 0.01)).b - 0.5) * 0.6 * min(d, 1.5);
 		float rate = 1.0 / max(0.2, streak_length);
 		vec4 a = tex(vec2(u / streak_scale, tau * 0.35 * rate));
 		vec4 b = tex(vec2(u / strand_scale + 0.5, tau * 0.12 * rate));
@@ -115,6 +135,8 @@ void fragment() {
 		// glassy at the brink, white once it has fallen a little: the streaks only vary how soon, not how white in the end
 		float aer = clamp((1.0 - exp(-d / (aeration_length * mix(1.5, 0.6, streak)))) * 1.1 + 0.2 * layer, 0.0, 1.0);
 		if (under) aer = clamp(aer * 1.15, 0.0, 1.0); // (the underside draws air in from below as well)
+		// rough patches of the lip: white from the brink, in streaks
+		aer = max(aer, rough * smoothstep(-0.2, 0.4, s) * mix(0.55, 1.0, streak));
 		float cover, dens;
 		if (layer < 0.5) { // the core: a sheet that holds together, torn into wide strands lower down
 			float n = strand * 0.55 + streak * 0.3 + clump * 0.15;
@@ -133,8 +155,15 @@ void fragment() {
 			dens = 0.75;
 		}
 		cover *= smoothstep(0.0, 0.9, lip.z * (0.6 + streak)); // ragged ends
-		cover *= smoothstep(0.0, max(foot_fade, 0.1 * D) + 1e-3, D - d + (clump - 0.5) * 0.25); // into the water where this sheet ends
-		cover *= smoothstep(-0.3, -0.05, t * max(v0, 0.3)); // out of the river's surface above the brink
+		cover *= smoothstep(0.0, max(foot_fade, 0.035 * D) + 1e-3, D - d + 0.1 + (clump - 0.5) * 0.25); // into the water (and its foam) where this sheet ends
+		// out of the river's surface above the brink: a ragged start that wanders across the width and slowly over time,
+		// not one straight line (the river's surface is never level across a lip)
+		float rag = tex(vec2(lip.x / 2.3 + seed, TIME * 0.04)).b * 0.5 + lip_b * 0.25 + streak * 0.25;
+		float start = -0.6 + rag * 1.5 - rough * 0.4; // rough patches spill over first
+		cover *= smoothstep(start, start + 0.3 + 0.4 * clump, s);
+		// the clear sheet only takes over from the river's own water gradually: near the lip the river (drawn see-through,
+		// so not in the screen texture) shows through it, further down it is the jet's own refracted glass
+		glass *= smoothstep(start, start + 0.9, s + (streak - 0.5) * 0.3);
 		// ridges along the fall from the streaks: the sheet's shading normal (view space)
 		float e = 1.0 / 512.0;
 		float gx = tex(vec2(u / streak_scale + e, tau * 0.35 * rate)).r - tex(vec2(u / streak_scale - e, tau * 0.35 * rate)).r;
@@ -163,7 +192,7 @@ void fragment() {
 		}
 		if (scene_view(ruv, INV_PROJECTION_MATRIX).z > VERTEX.z - 0.01) ruv = SCREEN_UV; // that pixel is in front of the sheet
 		vec3 bg = textureLod(screen_tex, ruv, 1.5).rgb; // a little blurred: its surface is never still
-		float path = max(0.02, h0) * thickness / max(0.25, ndv); // m through the water along the view
+		float path = max(0.02, h0) * thickness * thick_k / max(0.25, ndv); // m through the water along the view
 		vec3 trans = exp(-fall_absorption * path);
 		float f0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
 		float fres = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);

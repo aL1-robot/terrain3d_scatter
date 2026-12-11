@@ -226,7 +226,7 @@ Array TerrainPath::get_curve_data() const {
 	snd.resize(n);
 	for (int i = 0; i < n; i++) snd.set(i, i < point_sound_modes.size() ? (float)point_sound_modes[i] : -1.f);
 	a.push_back(snd);
-	for (int w = STEP_VALUE_THROW; w < STEP_VALUE_COUNT; w++) { // 12-17: a Waterfall point's sheet
+	for (int w = STEP_VALUE_THROW; w < STEP_VALUE_COUNT; w++) { // 12-20: a Waterfall point's sheet
 		PackedFloat32Array v;
 		v.resize(n);
 		for (int i = 0; i < n; i++) v.set(i, get_point_step_value(i, w));
@@ -341,6 +341,9 @@ PackedFloat32Array &TerrainPath::step_values(int p_which) {
 		case STEP_VALUE_MIST: return point_fall_mists;
 		case STEP_VALUE_ROCKS: return point_fall_rocks;
 		case STEP_VALUE_VOLUME: return point_fall_volumes;
+		case STEP_VALUE_CORE_SHEETS: return point_fall_core_sheets;
+		case STEP_VALUE_SHELL_SHEETS: return point_fall_shell_sheets;
+		case STEP_VALUE_STRAND_SHEETS: return point_fall_strand_sheets;
 		default: return point_fall_heights;
 	}
 }
@@ -501,7 +504,7 @@ void TerrainPath::set_curve_data(const Array &p_data) {
 		point_sound_modes = p_data[11];
 		sound_version++;
 	}
-	for (int w = STEP_VALUE_THROW; w < STEP_VALUE_COUNT; w++) // 12-17: a Waterfall point's sheet
+	for (int w = STEP_VALUE_THROW; w < STEP_VALUE_COUNT; w++) // 12-20: a Waterfall point's sheet (older data: fewer)
 		if (p_data.size() > 12 + w - STEP_VALUE_THROW) step_values(w) = p_data[12 + w - STEP_VALUE_THROW];
 	Array d = p_data;
 	if (p_data.size() >= 3) {
@@ -1107,6 +1110,9 @@ std::vector<sc::FallSpec> TerrainPath::fall_specs() const {
 		f.break_up = get_point_step_value_used(i, STEP_VALUE_BREAK_UP);
 		f.mist = get_point_step_value_used(i, STEP_VALUE_MIST);
 		f.volume = get_point_step_value_used(i, STEP_VALUE_VOLUME);
+		f.core_sheets = (int)std::lround(get_point_step_value_used(i, STEP_VALUE_CORE_SHEETS));
+		f.shell_sheets = (int)std::lround(get_point_step_value_used(i, STEP_VALUE_SHELL_SHEETS));
+		f.strand_sheets = (int)std::lround(get_point_step_value_used(i, STEP_VALUE_STRAND_SHEETS));
 		f.river_width = std::max(1.f, width + get_point_width_offset(i));
 		out.push_back(f);
 	}
@@ -4084,6 +4090,9 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_point_fall_rocks"), &TerrainPath::get_point_fall_rocks);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_fall_rocks", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_point_fall_rocks", "get_point_fall_rocks");
 	SP_BIND_FALL_LOOK(point_fall_volumes)
+	SP_BIND_FALL_LOOK(point_fall_core_sheets)
+	SP_BIND_FALL_LOOK(point_fall_shell_sheets)
+	SP_BIND_FALL_LOOK(point_fall_strand_sheets)
 #undef SP_BIND_FALL_LOOK
 	ClassDB::bind_method(D_METHOD("get_point_step_value", "index", "which"), &TerrainPath::get_point_step_value);
 	ClassDB::bind_method(D_METHOD("set_point_step_value", "index", "which", "value"), &TerrainPath::set_point_step_value);
@@ -4096,6 +4105,9 @@ void TerrainPath::_bind_methods() {
 	BIND_CONSTANT(STEP_VALUE_BREAK_UP);
 	BIND_CONSTANT(STEP_VALUE_MIST);
 	BIND_CONSTANT(STEP_VALUE_VOLUME);
+	BIND_CONSTANT(STEP_VALUE_CORE_SHEETS);
+	BIND_CONSTANT(STEP_VALUE_SHELL_SHEETS);
+	BIND_CONSTANT(STEP_VALUE_STRAND_SHEETS);
 	ClassDB::bind_method(D_METHOD("get_step_fall_marks"), &TerrainPath::get_step_fall_marks);
 	ClassDB::bind_method(D_METHOD("get_step_fall_heights"), &TerrainPath::get_step_fall_heights);
 	ClassDB::bind_method(D_METHOD("set_point_handle_modes", "value"), &TerrainPath::set_point_handle_modes);

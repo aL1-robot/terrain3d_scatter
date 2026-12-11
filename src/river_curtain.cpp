@@ -66,7 +66,8 @@ void RiverCurtain::update(Node3D *p_owner, const Ref<ArrayMesh> &p_water, const 
 	uint64_t key = mix(1469598103934665603ull, p_water->get_rid().get_id());
 	for (const sc::FallSpec &f : p_specs) {
 		key = mix(key, (uint64_t)f.id);
-		for (float v : { f.x, f.z, f.ux, f.uz, f.width, f.throw_dist, f.break_up, f.mist, f.volume, f.river_width }) key = mixf(key, v);
+		for (float v : { f.x, f.z, f.ux, f.uz, f.width, f.throw_dist, f.break_up, f.mist, f.volume, f.river_width, (float)f.core_sheets, (float)f.shell_sheets,
+				 (float)f.strand_sheets }) key = mixf(key, v);
 	}
 	key = mix(key, p_material.is_valid() ? p_material->get_instance_id() : 0);
 	if (!built || key != built_key) { // the waterfalls: once per water mesh and settings
