@@ -1,0 +1,9 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://addons/terrain3d_scatter/materials/river_fall.gdshader" id="1_shader"]
+[ext_resource type="Texture2D" path="res://addons/terrain3d_scatter/textures/waterfall.png" id="2_tex"]
+
+[resource]
+render_priority = 1
+shader = ExtResource("1_shader")
+shader_parameter/waterfall_tex = ExtResource("2_tex")

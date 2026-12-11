@@ -5,6 +5,7 @@
 #include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/packed_scene.hpp>
 
+#include "core/river_curtain.h"
 #include "core/river_spray.h"
 
 using namespace godot;
@@ -23,7 +24,10 @@ public:
 	~RiverSpray();
 	// p_parent: the path (the copies' parent); p_mesh: the water mesh shown (null: none); p_shown: the mesh is drawn.
 	// Finds the places again only when the mesh or the spacing changed, makes the copies again only when they or the scene did.
-	void update(Node *p_parent, const Ref<ArrayMesh> &p_mesh, const Ref<PackedScene> &p_scene, float p_spacing, bool p_shown);
+	// p_curtains: the waterfall curtains (RiverCurtain): their spray lands where the water lands, and the places found on
+	// their faces give way to it.
+	void update(Node *p_parent, const Ref<ArrayMesh> &p_mesh, const Ref<PackedScene> &p_scene, float p_spacing, bool p_shown,
+			const std::vector<sc::Curtain> &p_curtains);
 	int get_instance_count() const { return (int)nodes.size(); }
 	const std::vector<sc::SprayEmitter> &get_emitters() const { return emitters; }
 
@@ -32,6 +36,7 @@ private:
 	std::vector<sc::SprayEmitter> emitters;
 	uint64_t mesh_id = 0; // the mesh the places were found on
 	float found_spacing = -1.f;
+	uint64_t found_curtains = 0; // a checksum of the curtains the places were found with
 	Ref<PackedScene> built_scene; // the scene the copies were made from
 	bool built = false, warned = false;
 

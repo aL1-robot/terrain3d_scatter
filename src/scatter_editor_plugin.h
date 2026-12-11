@@ -115,9 +115,9 @@ private:
 	HBoxContainer *point_speed_box = nullptr; // the current's speed at the selected point
 	SpinBox *point_speed = nullptr;
 	OptionButton *step_mode = nullptr; // stepped bed: Auto / Fall / No fall at the selected point
-	HBoxContainer *step_value_box[3] = {}; // a Fall point's height, pool depth, pool length
-	Label *step_value_label[3] = {};
-	SpinBox *step_value[3] = {};
+	HBoxContainer *step_value_box[8] = {}; // a Fall point's height, pool depth, pool length, and its waterfall's look
+	Label *step_value_label[8] = {};
+	SpinBox *step_value[8] = {}; // TerrainPath::STEP_VALUE_*
 	Label *bank_label = nullptr; // P6: does the selected point's water stay under its banks?
 	Button *widen_button = nullptr;
 	Button *fix_spills_button = nullptr;

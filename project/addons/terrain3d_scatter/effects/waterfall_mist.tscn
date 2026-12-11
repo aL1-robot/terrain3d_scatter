@@ -1,0 +1,183 @@
+[gd_scene format=3]
+
+[sub_resource type="Gradient" id="Gradient_soft"]
+offsets = PackedFloat32Array(0, 1)
+colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 0)
+
+[sub_resource type="GradientTexture2D" id="GradientTexture2D_soft"]
+gradient = SubResource("Gradient_soft")
+width = 64
+height = 64
+fill = 1
+fill_from = Vector2(0.5, 0.5)
+fill_to = Vector2(1, 0.5)
+
+[sub_resource type="Gradient" id="Gradient_mist_life"]
+offsets = PackedFloat32Array(0, 0.2, 1)
+colors = PackedColorArray(1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0)
+
+[sub_resource type="GradientTexture1D" id="GradientTexture1D_mist_life"]
+gradient = SubResource("Gradient_mist_life")
+
+[sub_resource type="Curve" id="Curve_mist_grow"]
+_data = [Vector2(0, 0.35), 0.0, 1.2, 0, 0, Vector2(1, 1), 0.0, 0.0, 0, 0]
+point_count = 2
+
+[sub_resource type="CurveTexture" id="CurveTexture_mist_grow"]
+curve = SubResource("Curve_mist_grow")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_mist"]
+emission_shape = 3
+emission_box_extents = Vector3(1.5, 0.3, 1.2)
+angle_min = -180.0
+angle_max = 180.0
+direction = Vector3(0, 1, -0.5)
+spread = 40.0
+initial_velocity_min = 0.5
+initial_velocity_max = 1.6
+gravity = Vector3(0, 0.12, 0)
+damping_min = 0.3
+damping_max = 0.6
+scale_min = 0.8
+scale_max = 1.4
+scale_curve = SubResource("CurveTexture_mist_grow")
+color_ramp = SubResource("GradientTexture1D_mist_life")
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_mist"]
+transparency = 1
+vertex_color_use_as_albedo = true
+albedo_color = Color(0.93, 0.95, 0.97, 0.07)
+albedo_texture = SubResource("GradientTexture2D_soft")
+roughness = 1.0
+disable_receive_shadows = true
+billboard_mode = 3
+billboard_keep_scale = true
+particles_anim_h_frames = 1
+particles_anim_v_frames = 1
+particles_anim_loop = false
+proximity_fade_enabled = true
+proximity_fade_distance = 2.0
+
+[sub_resource type="QuadMesh" id="QuadMesh_mist"]
+material = SubResource("StandardMaterial3D_mist")
+size = Vector2(3.5, 3.5)
+
+[sub_resource type="Gradient" id="Gradient_drop_life"]
+offsets = PackedFloat32Array(0, 0.7, 1)
+colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 0.8, 1, 1, 1, 0)
+
+[sub_resource type="GradientTexture1D" id="GradientTexture1D_drop_life"]
+gradient = SubResource("Gradient_drop_life")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_drops"]
+emission_shape = 3
+emission_box_extents = Vector3(1.0, 0.05, 0.6)
+direction = Vector3(0, 1, -0.4)
+spread = 45.0
+initial_velocity_min = 1.8
+initial_velocity_max = 4.2
+gravity = Vector3(0, -9.81, 0)
+scale_min = 0.5
+scale_max = 1.2
+color_ramp = SubResource("GradientTexture1D_drop_life")
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_drops"]
+transparency = 1
+vertex_color_use_as_albedo = true
+albedo_color = Color(0.95, 0.97, 1, 0.75)
+albedo_texture = SubResource("GradientTexture2D_soft")
+roughness = 0.3
+disable_receive_shadows = true
+billboard_mode = 3
+billboard_keep_scale = true
+particles_anim_h_frames = 1
+particles_anim_v_frames = 1
+particles_anim_loop = false
+
+[sub_resource type="QuadMesh" id="QuadMesh_drops"]
+material = SubResource("StandardMaterial3D_drops")
+size = Vector2(0.07, 0.07)
+
+[sub_resource type="Gradient" id="Gradient_splash_life"]
+offsets = PackedFloat32Array(0, 0.15, 0.6, 1)
+colors = PackedColorArray(1, 1, 1, 0, 1, 1, 1, 0.9, 1, 1, 1, 0.5, 1, 1, 1, 0)
+
+[sub_resource type="GradientTexture1D" id="GradientTexture1D_splash_life"]
+gradient = SubResource("Gradient_splash_life")
+
+[sub_resource type="Curve" id="Curve_splash_grow"]
+_data = [Vector2(0, 0.3), 0.0, 2.0, 0, 0, Vector2(1, 1), 0.0, 0.0, 0, 0]
+point_count = 2
+
+[sub_resource type="CurveTexture" id="CurveTexture_splash_grow"]
+curve = SubResource("Curve_splash_grow")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_splash"]
+emission_shape = 3
+emission_box_extents = Vector3(1.0, 0.05, 0.5)
+angle_min = -180.0
+angle_max = 180.0
+direction = Vector3(0, 1, -0.3)
+spread = 35.0
+initial_velocity_min = 2.0
+initial_velocity_max = 4.5
+gravity = Vector3(0, -7.0, 0)
+damping_min = 0.5
+damping_max = 1.0
+scale_min = 0.6
+scale_max = 1.3
+scale_curve = SubResource("CurveTexture_splash_grow")
+color_ramp = SubResource("GradientTexture1D_splash_life")
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_splash"]
+transparency = 1
+vertex_color_use_as_albedo = true
+albedo_color = Color(0.95, 0.96, 0.97, 0.45)
+albedo_texture = SubResource("GradientTexture2D_soft")
+roughness = 0.8
+emission_enabled = true
+emission = Color(0.18, 0.19, 0.2, 1)
+disable_receive_shadows = true
+billboard_mode = 3
+billboard_keep_scale = true
+particles_anim_h_frames = 1
+particles_anim_v_frames = 1
+particles_anim_loop = false
+proximity_fade_enabled = true
+proximity_fade_distance = 0.5
+
+[sub_resource type="QuadMesh" id="QuadMesh_splash"]
+material = SubResource("StandardMaterial3D_splash")
+size = Vector2(1.1, 1.1)
+
+[node name="WaterfallMist" type="Node3D"]
+
+[node name="Mist" type="GPUParticles3D" parent="."]
+amount = 28
+lifetime = 3.5
+preprocess = 3.0
+randomness = 0.4
+visibility_aabb = AABB(-5, -1, -7, 10, 7, 12)
+cast_shadow = 0
+process_material = SubResource("ParticleProcessMaterial_mist")
+draw_pass_1 = SubResource("QuadMesh_mist")
+
+[node name="Droplets" type="GPUParticles3D" parent="."]
+amount = 40
+lifetime = 0.9
+preprocess = 1.0
+randomness = 0.5
+visibility_aabb = AABB(-3, -1, -4, 6, 4, 8)
+cast_shadow = 0
+process_material = SubResource("ParticleProcessMaterial_drops")
+draw_pass_1 = SubResource("QuadMesh_drops")
+
+[node name="Splash" type="GPUParticles3D" parent="."]
+amount = 24
+lifetime = 1.3
+preprocess = 1.5
+randomness = 0.5
+visibility_aabb = AABB(-4, -1, -5, 8, 6, 10)
+cast_shadow = 0
+process_material = SubResource("ParticleProcessMaterial_splash")
+draw_pass_1 = SubResource("QuadMesh_splash")

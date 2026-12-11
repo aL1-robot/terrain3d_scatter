@@ -1,0 +1,603 @@
+// Waterfalls at a river's Waterfall points (TerrainPath: a curve point whose step mode is Waterfall). Engine-free,
+// unit-tested in tests/core_test.cpp.
+//
+// The simulated water is a height field: one surface per place, lying on the bed, so down a cliff it can only be a film on
+// the rock. At each Waterfall point the water leaves the lip and flies free instead, as a mesh of its own
+// (build_curtain_mesh, for river_fall.gdshader), until it meets the simulated water below. The water mesh stays whole
+// under it: not all of a real fall's water overshoots, some runs down the face. It is built from the point's settings and the finished simulation (the water's level, depth and
+// speed over the lip, its surface below) on the terrain as the user shaped it: nothing is carved, simulated or saved, and
+// changing how a fall looks needs no new simulation.
+//   - the water leaves the lip at the speed that lands it Throw metres out (x = v0 t, y = -g t^2 / 2), or, automatic, at
+//     the water's speed there and at least the critical speed sqrt(g h): flow over a free overfall passes through critical
+//     depth just upstream of the brink (Rouse 1936; Chanson, "The Hydraulics of Open Channel Flow", 2004, ch. 3);
+//   - it ends where its path meets the water's surface below: a pool, or the film running on down a slope;
+//   - the sheet thickens and widens by a few per cent of the distance fallen (turbulent jets: Ervine & Falvey 1987,
+//     "Behaviour of turbulent water jets in the atmosphere and in plunge pools"); three layers (core, shell, loose strands)
+//     give it depth;
+//   - it is torn into strands after its break-up length L_b = 6 q^0.32 (m, q in m2/s: Horeni 1956, as used by Castillo et
+//     al. 2015, "Characterisation of rectangular free-falling jets"), divided by the fall's Break-up;
+//   - where it lands: a patch of churned white water on the pool, spray (curtain_spray) and, with rock scenes, rocks on
+//     its lip, beside its face and at its foot (fall_rocks).
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+#include "river_spray.h"
+
+namespace sc {
+
+// The water mesh as a grid (simulated water's vertices sit on one). has: a vertex is there; depth 0: the ring under the
+// bank (not water). fu, fv: unit flow (world X / Z); speed in m/s.
+struct WaterGrid {
+	int nx = 0, nz = 0;
+	float cell = 1.f, ox = 0.f, oz = 0.f;
+	std::vector<uint8_t> has;
+	std::vector<float> surf, depth, fu, fv, speed;
+	int idx(int x, int z) const { return z * nx + x; }
+	bool in(int x, int z) const { return x >= 0 && z >= 0 && x < nx && z < nz; }
+	bool wet(int i) const { return has[i] && depth[i] > 1e-3f; }
+	// the wet cell nearest to a world position (-1: none)
+	int at(float p_x, float p_z) const {
+		const int x = (int)std::lround((p_x - ox) / cell), z = (int)std::lround((p_z - oz) / cell);
+		if (!in(x, z)) return -1;
+		const int i = idx(x, z);
+		return wet(i) ? i : -1;
+	}
+	// the bed under a world position: bilinear over the four cells around it, the wet ones only (a bank's dry cells hold
+	// the water's level, not the ground's); NAN with none wet
+	float bed(float p_x, float p_z) const {
+		const float fx = (p_x - ox) / cell, fz = (p_z - oz) / cell;
+		const int x = (int)std::floor(fx), z = (int)std::floor(fz);
+		const float tx = fx - x, tz = fz - z;
+		float sum = 0.f, wsum = 0.f;
+		for (int k = 0; k < 4; k++) {
+			const int cx = x + (k & 1), cz = z + (k >> 1);
+			if (!in(cx, cz)) continue;
+			const int i = idx(cx, cz);
+			if (!wet(i)) continue;
+			const float w = ((k & 1) ? tx : 1.f - tx) * ((k >> 1) ? tz : 1.f - tz) + 1e-4f;
+			sum += w * (surf[i] - depth[i]);
+			wsum += w;
+		}
+		return wsum > 0.f ? sum / wsum : NAN;
+	}
+	// the water's surface at a world position: bilinear over the wet cells around it; NAN with none wet
+	float surface(float p_x, float p_z) const {
+		const float fx = (p_x - ox) / cell, fz = (p_z - oz) / cell;
+		const int x = (int)std::floor(fx), z = (int)std::floor(fz);
+		const float tx = fx - x, tz = fz - z;
+		float sum = 0.f, wsum = 0.f;
+		for (int k = 0; k < 4; k++) {
+			const int cx = x + (k & 1), cz = z + (k >> 1);
+			if (!in(cx, cz)) continue;
+			const int i = idx(cx, cz);
+			if (!wet(i)) continue;
+			const float w = ((k & 1) ? tx : 1.f - tx) * ((k >> 1) ? tz : 1.f - tz) + 1e-4f;
+			sum += w * surf[i];
+			wsum += w;
+		}
+		return wsum > 0.f ? sum / wsum : NAN;
+	}
+	float depth_at(float p_x, float p_z) const {
+		const int i = at(p_x, p_z);
+		return i >= 0 ? depth[i] : 0.f;
+	}
+};
+
+// From the water mesh's arrays: x, y, z per vertex; CUSTOM0 (flow x, flow z, -speed, steepness) and CUSTOM1 (foam, depth,
+// ...) 4 floats per vertex. Only simulated water (its speed stored negative) makes a grid. False when there is none.
+inline bool water_grid_from_mesh(const std::vector<float> &p_vert, const std::vector<float> &p_c0, const std::vector<float> &p_c1, WaterGrid &G) {
+	const int n = (int)(p_vert.size() / 3);
+	if (n < 4 || (int)p_c0.size() < n * 4 || (int)p_c1.size() < n * 4) return false;
+	bool sim = false;
+	for (int i = 0; i < n && !sim; i++) sim = p_c0[i * 4 + 2] < 0.f;
+	if (!sim) return false;
+	std::vector<float> xs(n);
+	float x0 = 1e30f, z0 = 1e30f, x1 = -1e30f, z1 = -1e30f;
+	for (int i = 0; i < n; i++) {
+		xs[i] = p_vert[i * 3];
+		x0 = std::min(x0, p_vert[i * 3]);
+		x1 = std::max(x1, p_vert[i * 3]);
+		z0 = std::min(z0, p_vert[i * 3 + 2]);
+		z1 = std::max(z1, p_vert[i * 3 + 2]);
+	}
+	std::sort(xs.begin(), xs.end());
+	float cell = 1e30f;
+	for (int i = 1; i < n; i++)
+		if (xs[i] - xs[i - 1] > 1e-3f) cell = std::min(cell, xs[i] - xs[i - 1]);
+	if (!(cell < 1e29f) || cell < 0.02f) return false;
+	G.cell = cell;
+	G.ox = x0;
+	G.oz = z0;
+	G.nx = (int)std::lround((x1 - x0) / cell) + 1;
+	G.nz = (int)std::lround((z1 - z0) / cell) + 1;
+	if ((double)G.nx * G.nz > 4.0e7) return false;
+	const size_t N = (size_t)G.nx * G.nz;
+	G.has.assign(N, 0);
+	G.surf.assign(N, 0.f);
+	G.depth.assign(N, 0.f);
+	G.fu.assign(N, 0.f);
+	G.fv.assign(N, 0.f);
+	G.speed.assign(N, 0.f);
+	for (int i = 0; i < n; i++) {
+		const int x = (int)std::lround((p_vert[i * 3] - x0) / cell), z = (int)std::lround((p_vert[i * 3 + 2] - z0) / cell);
+		if (!G.in(x, z)) continue;
+		const int c = G.idx(x, z);
+		G.has[c] = 1;
+		G.surf[c] = p_vert[i * 3 + 1];
+		G.depth[c] = std::max(0.f, p_c1[i * 4 + 1]);
+		G.fu[c] = p_c0[i * 4];
+		G.fv[c] = p_c0[i * 4 + 1];
+		G.speed[c] = std::fabs(p_c0[i * 4 + 2]);
+	}
+	return true;
+}
+
+// A Fall point's waterfall, as set on it.
+struct FallSpec {
+	int id = 0; // the curve point
+	float x = 0.f, z = 0.f; // the lip's middle (world)
+	float ux = 0.f, uz = 1.f; // downstream there (unit, horizontal)
+	float width = -1.f; // m across; < 0: the water's own width over the lip
+	float throw_dist = -1.f; // m out from the lip where it lands; < 0: from the water's speed over the lip
+	float break_up = 1.f; // x how soon it tears into strands
+	float mist = 1.f; // x the spray where it lands (0: none)
+	float rocks = 1.f; // x the rocks (0: none)
+	float river_width = 5.f; // m: the river's width there (the most the automatic width looks across)
+};
+
+struct CurtainParams {
+	float spread = 0.035f; // the sheet thickens and widens by this per metre fallen
+	float row_length = 0.25f; // m of path between the mesh's rows (at most max_rows)
+	int max_rows = 64;
+	float col_spacing = 0.25f; // m between the sheet's columns across
+	float brink = 0.35f; // m above the lip where the sheet starts (it covers the river's cut edge)
+	float min_drop = 0.3f; // m: less (not simulated with the fall yet) makes no waterfall
+};
+
+// A point of the path the water takes from the lip: where, and s since it left the lip (negative on the brink above it).
+struct CurtainPt {
+	float x = 0.f, y = 0.f, z = 0.f, t = 0.f;
+};
+
+struct CurtainColumn {
+	float x = 0.f, y = 0.f, z = 0.f; // where the water leaves the lip
+	float ux = 0.f, uz = 1.f; // the way it leaves (unit, horizontal)
+	float v0 = 0.f; // m/s, horizontal
+	float depth = 0.f; // m, at the lip
+	float drop = 0.f; // m, down to where it meets the water (curtain_path: the most it may fall)
+	std::vector<CurtainPt> path; // from the brink to the water below (curtain_path)
+};
+struct Curtain {
+	int id = 0; // the Waterfall point
+	std::vector<CurtainColumn> cols; // across the lip, col_spacing apart
+	float cx = 0.f, cz = 0.f, ux = 0.f, uz = 1.f; // the lip's middle, downstream
+	float lip_y = 0.f, pool_y = 0.f; // the water's level above, and the lowest where the sheet meets it below
+	float drop = 0.f; // m, the tallest column
+	float width = 0.f; // m across
+	float q = 0.f; // m2/s, unit discharge at the lip (mean)
+	float throw_used = 0.f; // m: where it lands, out from the lip (mean, from the paths)
+	float break_up = 1.f, mist = 1.f, rocks = 1.f;
+};
+
+inline float curtain_breakup_length(float p_q) { return 6.f * std::pow(std::max(1e-4f, p_q), 0.32f); } // Horeni 1956
+inline float curtain_time(float p_drop) { return std::sqrt(2.f * std::max(0.f, p_drop) / 9.81f); } // s to fall p_drop
+// The landing point's distance out from the lip (m) for water leaving it at p_v0 and falling free.
+inline float curtain_throw(float p_v0, float p_drop) { return p_v0 * curtain_time(p_drop); }
+
+// The path from the lip: free fall (x = v0 t, y = -g t^2 / 2) until it meets the water's surface below (G), at most
+// c.drop down. Without G: c.drop down. Steps of 0.01 s, at most 10 s.
+inline std::vector<CurtainPt> curtain_path(const CurtainColumn &c, const WaterGrid *G, const CurtainParams &p = CurtainParams()) {
+	(void)p;
+	std::vector<CurtainPt> out;
+	float x = c.x, y = c.y, z = c.z, vx = c.ux * c.v0, vy = 0.f, vz = c.uz * c.v0, t = 0.f;
+	const float floor_y = c.y - c.drop, dt = 0.01f, g = 9.81f;
+	out.push_back({ x, y, z, 0.f });
+	for (int s = 0; s < 1000; s++) {
+		const float px = x, py = y, pz = z;
+		vy -= g * dt;
+		x += vx * dt;
+		y += vy * dt;
+		z += vz * dt;
+		t += dt;
+		// the water below, not the lip's own, which it leaves level (the lip sits up to a cell before the edge)
+		float sy = G && t > 0.05f ? G->surface(x, z) : NAN;
+		if (t < 0.25f && sy > c.y - 0.1f) sy = NAN;
+		const float stop = std::isfinite(sy) ? std::max(sy, floor_y) : floor_y;
+		if (y <= stop) {
+			const float psy = G ? G->surface(px, pz) : NAN, pstop = std::isfinite(psy) ? std::max(psy, floor_y) : floor_y;
+			const float a = py - pstop, b = stop - y; // above it then, below it now
+			const float f = a > 0.f ? a / std::max(1e-6f, a + b) : 0.f;
+			out.push_back({ px + (x - px) * f, py + (y - py) * f, pz + (z - pz) * f, t - dt + dt * f });
+			return out;
+		}
+		out.push_back({ x, y, z, t });
+	}
+	return out;
+}
+
+inline float curtain_path_length(const std::vector<CurtainPt> &p) {
+	float L = 0.f;
+	for (size_t k = 1; k < p.size(); k++) L += std::sqrt((p[k].x - p[k - 1].x) * (p[k].x - p[k - 1].x) + (p[k].y - p[k - 1].y) * (p[k].y - p[k - 1].y) + (p[k].z - p[k - 1].z) * (p[k].z - p[k - 1].z));
+	return L;
+}
+// The path at time p_t (clamped to its ends).
+inline CurtainPt curtain_at(const std::vector<CurtainPt> &p, float p_t) {
+	if (p.empty()) return CurtainPt();
+	if (p_t <= p.front().t) return p.front();
+	if (p_t >= p.back().t) return p.back();
+	size_t k = 1;
+	{ // the points are 0.01 s apart after the first
+		const float guess = (p_t - p[1].t) / 0.01f + 1.f;
+		k = std::min(p.size() - 1, (size_t)std::max(1.f, std::ceil(guess)));
+	}
+	while (k + 1 < p.size() && p[k].t < p_t) k++;
+	while (k > 1 && p[k - 1].t > p_t) k--;
+	const CurtainPt &a = p[k - 1], &b = p[k];
+	const float f = b.t > a.t ? (p_t - a.t) / (b.t - a.t) : 0.f;
+	return { a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f, p_t };
+}
+
+// The waterfall at a Waterfall point, from the simulated water: false where there is no water over the lip, or it meets
+// the water below less than min_drop down (the point not at a drop).
+inline bool make_fall_curtain(const FallSpec &f, const WaterGrid &G, Curtain &C, const CurtainParams &p = CurtainParams()) {
+	C = Curtain();
+	const float ul = std::sqrt(f.ux * f.ux + f.uz * f.uz);
+	if (ul < 1e-4f || G.nx < 2) return false;
+	const float ux = f.ux / ul, uz = f.uz / ul, ax = -uz, az = ux;
+	const float cs = G.cell;
+	// the lip: where the water drops, within 3 m of the point along the river (a point set a little above a cliff's edge
+	// still falls at the edge)
+	float lx = f.x, lz = f.z;
+	{
+		auto surf = [&](float d) {
+			const int j = G.at(f.x + ux * d, f.z + uz * d);
+			return j >= 0 ? G.surf[j] : NAN;
+		};
+		float best = NAN, best_d = 0.f;
+		for (float d = -3.f; d <= 3.f; d += 0.5f * cs) {
+			const float a = surf(d), b = surf(d + cs);
+			if (!std::isfinite(a) || !std::isfinite(b)) continue;
+			if (a - b >= 0.3f && (!std::isfinite(best) || std::fabs(d) < std::fabs(best_d))) best = a - b, best_d = d;
+		}
+		if (std::isfinite(best)) lx += ux * best_d, lz += uz * best_d;
+	}
+	// the water just above the lip, across the river
+	const float bx = lx - ux * 0.5f, bz = lz - uz * 0.5f;
+	auto wet_at = [&](float s) { return G.at(bx + ax * s, bz + az * s); };
+	const float look = 0.75f * std::max(1.f, f.river_width) + 2.f;
+	float c0 = NAN;
+	for (float r = 0.f; r <= look && !std::isfinite(c0); r += 0.5f * cs) {
+		if (wet_at(r) >= 0) c0 = r;
+		else if (wet_at(-r) >= 0) c0 = -r;
+	}
+	if (!std::isfinite(c0)) return false;
+	float left = c0, right = c0;
+	while (left - 0.5f * cs > -look && wet_at(left - 0.5f * cs) >= 0) left -= 0.5f * cs;
+	while (right + 0.5f * cs < look && wet_at(right + 0.5f * cs) >= 0) right += 0.5f * cs;
+	const float mid = 0.5f * (left + right);
+	const float width = f.width > 0.f ? f.width : std::max(cs, right - left);
+	const int ncol = std::max(2, (int)std::lround(width / p.col_spacing) + 1);
+	// the most it can fall: to the river's lowest water (where nothing is below it, it doesn't fall for ever)
+	float lowest = 1e30f;
+	for (size_t i = 0; i < G.surf.size(); i++)
+		if (G.wet((int)i)) lowest = std::min(lowest, G.surf[i]);
+	C.id = f.id;
+	C.ux = ux, C.uz = uz;
+	C.cx = lx + ax * mid, C.cz = lz + az * mid;
+	C.break_up = std::max(0.f, f.break_up), C.mist = std::max(0.f, f.mist), C.rocks = std::max(0.f, f.rocks);
+	const int jc = G.at(C.cx - ux * 0.5f, C.cz - uz * 0.5f);
+	for (int k = 0; k < ncol; k++) {
+		const float s = mid - 0.5f * width + width * (float)k / (ncol - 1);
+		int j = wet_at(s);
+		for (float r = 0.5f * cs; j < 0 && r <= 1.f; r += 0.5f * cs) j = wet_at(s + (s > mid ? -r : r)); // a set width wider than the water
+		if (j < 0) j = jc;
+		if (j < 0) continue;
+		CurtainColumn c;
+		c.x = lx + ax * s;
+		c.z = lz + az * s;
+		c.y = G.surf[j];
+		c.ux = ux, c.uz = uz;
+		c.depth = G.depth[j];
+		c.v0 = std::max(G.speed[j], std::sqrt(9.81f * c.depth)); // at least critical at the brink
+		C.cols.push_back(c);
+	}
+	if (C.cols.size() < 2 || !(lowest < 1e29f)) return false;
+	double ly = 0.0;
+	for (const CurtainColumn &c : C.cols) ly += c.y;
+	C.lip_y = (float)(ly / C.cols.size());
+	C.pool_y = 1e30f;
+	double q = 0.0, land = 0.0, fall = 0.0;
+	for (CurtainColumn &c : C.cols) {
+		const float most = std::max(0.f, c.y - lowest);
+		c.drop = most;
+		c.path = curtain_path(c, &G, p);
+		if (f.throw_dist >= 0.f) // lands Throw out: the speed for that (where it lands depends on the speed: a few rounds)
+			for (int it = 0; it < 4; it++) {
+				c.drop = std::max(0.05f, c.y - c.path.back().y);
+				c.v0 = std::max(0.02f, f.throw_dist) / std::max(0.05f, curtain_time(c.drop));
+				c.drop = most;
+				c.path = curtain_path(c, &G, p);
+			}
+		c.drop = std::max(0.f, c.y - c.path.back().y); // where it meets the water
+		C.drop = std::max(C.drop, c.drop);
+		C.pool_y = std::min(C.pool_y, c.path.back().y);
+		fall += c.drop;
+		q += c.v0 * c.depth;
+		// the brink: the sheet starts a little above the lip, over the river's own surface, so it covers the cut
+		c.path.insert(c.path.begin(), CurtainPt{ c.x - ux * p.brink, c.y, c.z - uz * p.brink, -p.brink / std::max(0.3f, c.v0) });
+		land += (c.path.back().x - c.x) * ux + (c.path.back().z - c.z) * uz;
+	}
+	if (fall / C.cols.size() < p.min_drop) return false; // meets the water straight away: not at a drop
+	C.q = (float)(q / C.cols.size());
+	C.width = width;
+	C.throw_used = (float)(land / C.cols.size());
+	return true;
+}
+
+// The curtains as one mesh: per curtain three layers (0 the sheet's core, 1 its shell a little out from it, 2 loose strands
+// further out) with rows along each column's path at equal steps of time, and (layer 3) a patch of churned water on the
+// pool where it lands. Per vertex for river_fall.gdshader:
+//   uv (metres across the lip, layer), uv2 (speed at the lip m/s, depth at the lip m),
+//   custom0 sheets: (t: s since leaving the lip, d: m fallen, D: m to the pool, L_b / break-up: m);
+//           patch:  (m downstream of where it lands, m beyond the sheet's ends, the fall's height, the patch's radius m),
+//   color alpha: 0 at the sheet's ragged ends (the patch's rim), 1 inside; tangent: across the lip.
+struct CurtainMesh {
+	std::vector<float> vert, normal, tangent, uv, uv2, custom0, color; // 3, 3, 4, 2, 2, 4, 4 floats per vertex
+	std::vector<int> index;
+	int vertex_count() const { return (int)(vert.size() / 3); }
+};
+
+inline CurtainMesh build_curtain_mesh(const std::vector<Curtain> &p_curtains, const WaterGrid *G, const CurtainParams &p = CurtainParams()) {
+	CurtainMesh M;
+	struct V3 {
+		float x = 0.f, y = 0.f, z = 0.f;
+	};
+	auto sub = [](V3 a, V3 b) { return V3{ a.x - b.x, a.y - b.y, a.z - b.z }; };
+	auto norm = [](V3 a) {
+		const float l = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+		return l > 1e-6f ? V3{ a.x / l, a.y / l, a.z / l } : V3{ 0.f, 1.f, 0.f };
+	};
+	auto push = [&](V3 v, V3 n, V3 tg, float u, float layer, float v0, float h, float c0, float c1, float c2, float c3, float alpha) {
+		M.vert.insert(M.vert.end(), { v.x, v.y, v.z });
+		M.normal.insert(M.normal.end(), { n.x, n.y, n.z });
+		M.tangent.insert(M.tangent.end(), { tg.x, tg.y, tg.z, 1.f });
+		M.uv.insert(M.uv.end(), { u, layer });
+		M.uv2.insert(M.uv2.end(), { v0, h });
+		M.custom0.insert(M.custom0.end(), { c0, c1, c2, c3 });
+		M.color.insert(M.color.end(), { 1.f, 1.f, 1.f, alpha });
+	};
+	for (const Curtain &C : p_curtains) {
+		const int nc = (int)C.cols.size();
+		if (nc < 2) continue;
+		const float lb = curtain_breakup_length(C.q) / std::max(0.05f, C.break_up);
+		const float ax = -C.uz, az = C.ux;
+		const float cs = C.width / (nc - 1);
+		// the columns plus a ragged end on each side, half a column out (transparent)
+		std::vector<CurtainColumn> cols;
+		{
+			CurtainColumn e0 = C.cols.front(), e1 = C.cols.back();
+			const float sx = (e1.x - e0.x) * ax + (e1.z - e0.z) * az >= 0.f ? 1.f : -1.f;
+			auto shift = [&](CurtainColumn &c, float d) {
+				c.x += ax * d, c.z += az * d;
+				for (CurtainPt &q : c.path) q.x += ax * d, q.z += az * d;
+			};
+			shift(e0, -sx * 0.5f * cs);
+			shift(e1, sx * 0.5f * cs);
+			cols.push_back(e0);
+			cols.insert(cols.end(), C.cols.begin(), C.cols.end());
+			cols.push_back(e1);
+		}
+		const int ncol = (int)cols.size();
+		float longest = 0.f;
+		for (CurtainColumn &c : cols) {
+			if (c.path.size() < 2) c.path = curtain_path(c, nullptr, p);
+			longest = std::max(longest, curtain_path_length(c.path));
+		}
+		const int rows = std::min(p.max_rows, std::max(4, (int)std::ceil(longest / p.row_length)));
+		std::vector<V3> P((size_t)ncol * (rows + 1));
+		std::vector<float> T((size_t)ncol * (rows + 1));
+		for (int k = 0; k < ncol; k++) {
+			const float t0 = cols[k].path.front().t, t1 = cols[k].path.back().t;
+			for (int r = 0; r <= rows; r++) {
+				const float t = t0 + (t1 - t0) * (float)r / rows;
+				const CurtainPt q = curtain_at(cols[k].path, t);
+				P[k * (rows + 1) + r] = { q.x, q.y, q.z };
+				T[k * (rows + 1) + r] = t;
+			}
+		}
+		std::vector<float> s_along(ncol, 0.f);
+		for (int k = 1; k < ncol; k++) s_along[k] = s_along[k - 1] + std::hypot(cols[k].x - cols[k - 1].x, cols[k].z - cols[k - 1].z);
+		const float smid = 0.5f * s_along[ncol - 1];
+		for (int layer = 0; layer < 3; layer++) {
+			const int base = M.vertex_count();
+			for (int k = 0; k < ncol; k++) {
+				const CurtainColumn &c = cols[k];
+				const float frac = smid > 1e-4f ? (s_along[k] - smid) / smid : 0.f; // -1 .. 1: it fans out from its middle
+				for (int r = 0; r <= rows; r++) {
+					const V3 &q = P[k * (rows + 1) + r];
+					const V3 down = norm(sub(P[k * (rows + 1) + std::min(rows, r + 1)], P[k * (rows + 1) + std::max(0, r - 1)]));
+					const V3 across = norm(sub(P[std::min(ncol - 1, k + 1) * (rows + 1) + r], P[std::max(0, k - 1) * (rows + 1) + r]));
+					// the sheet's normal: across x down, facing out (away from the rock: the way it leaves, and up)
+					V3 n = norm({ down.y * across.z - down.z * across.y, down.z * across.x - down.x * across.z, down.x * across.y - down.y * across.x });
+					if (n.x * c.ux + n.y + n.z * c.uz < 0.f) n = { -n.x, -n.y, -n.z };
+					const float d = std::max(0.f, c.y - q.y);
+					static const float OUT_H[3] = { 0.f, 0.5f, 1.1f }, OUT_S[3] = { 0.f, 1.f, 2.4f }, WIDE[3] = { 1.f, 1.4f, 1.9f };
+					const float out = OUT_H[layer] * c.depth + OUT_S[layer] * p.spread * d + (layer == 2 ? 0.04f : 0.f);
+					const float wide = p.spread * d * frac * WIDE[layer];
+					V3 v{ q.x + n.x * out + across.x * wide, q.y + n.y * out, q.z + n.z * out + across.z * wide };
+					if (G) { // spread sideways over a sloping face: still on the rock, not in it
+						const float b = G->bed(v.x, v.z);
+						if (std::isfinite(b)) v.y = std::max(v.y, std::min(q.y + 0.5f, b + 0.02f));
+					}
+					push(v, n, across, s_along[k], (float)layer, c.v0, c.depth, T[k * (rows + 1) + r], d, c.drop, lb, (k == 0 || k == ncol - 1) ? 0.f : 1.f);
+				}
+			}
+			for (int k = 0; k + 1 < ncol; k++)
+				for (int r = 0; r < rows; r++) {
+					const int a = base + k * (rows + 1) + r, b = a + 1, c = a + rows + 1, d = c + 1;
+					M.index.insert(M.index.end(), { a, c, b, b, c, d });
+				}
+		}
+		// layer 3: the churned water where it lands, on the pool's surface
+		{
+			const float rad = (1.f + 0.12f * C.drop) * std::max(0.3f, std::sqrt(std::max(0.f, C.mist)));
+			const float land = C.throw_used;
+			const int na = 8, nb = std::max(4, (int)std::ceil((C.width + 2.f * rad) / 0.5f));
+			const int base = M.vertex_count();
+			for (int b = 0; b <= nb; b++) {
+				const float s = -0.5f * C.width - rad + (C.width + 2.f * rad) * (float)b / nb;
+				const float beyond = std::max(0.f, std::fabs(s) - 0.5f * C.width);
+				for (int a = 0; a <= na; a++) {
+					const float al = land - 0.6f * rad + 1.8f * rad * (float)a / na;
+					const float along = std::max(0.05f, al); // never behind the face
+					V3 v{ C.cx + C.ux * along + ax * s, C.pool_y + 0.03f, C.cz + C.uz * along + az * s };
+					float edge = (a == 0 || a == na || b == 0 || b == nb) ? 0.f : 1.f;
+					// on the water where there is some (it can run on and down past a short pool); gone where there is
+					// none or it has dropped away below the pool, so the patch never hangs in the air as a flat slab
+					const float sy = G ? G->surface(v.x, v.z) : NAN;
+					if (std::isfinite(sy) && sy > C.pool_y - 0.4f) v.y = std::min(sy, C.pool_y + 0.5f) + 0.03f;
+					else if (G) edge = 0.f;
+					push(v, { 0.f, 1.f, 0.f }, { ax, 0.f, az }, s, 3.f, 0.f, 0.f, along - land, beyond, C.drop, rad, edge);
+				}
+			}
+			for (int b = 0; b < nb; b++)
+				for (int a = 0; a < na; a++) {
+					const int i0 = base + b * (na + 1) + a, i1 = i0 + 1, i2 = i0 + na + 1, i3 = i2 + 1;
+					M.index.insert(M.index.end(), { i0, i1, i2, i1, i3, i2 });
+				}
+		}
+	}
+	return M;
+}
+
+// Spray where the curtains land: an emitter about every p_spacing metres along each one's foot (more with more Mist,
+// none at 0). Strength grows with the water's energy, the flow over the lip times the height, and the Mist.
+inline std::vector<SprayEmitter> curtain_spray(const std::vector<Curtain> &p_curtains, float p_spacing) {
+	std::vector<SprayEmitter> out;
+	const float sp = std::max(0.5f, p_spacing);
+	for (const Curtain &C : p_curtains) {
+		const int nc = (int)C.cols.size();
+		if (nc == 0 || C.mist <= 0.f) continue;
+		const int groups = std::max(1, std::min(nc, (int)std::lround(C.width * std::sqrt(C.mist) / sp)));
+		for (int g = 0; g < groups; g++) {
+			const int a = g * nc / groups, b = std::max(a + 1, (g + 1) * nc / groups);
+			SprayEmitter e;
+			float v = 0.f, q = 0.f, drop = 0.f;
+			for (int k = a; k < b; k++) {
+				const CurtainColumn &c = C.cols[k];
+				CurtainPt end;
+				if (c.path.size() >= 2) end = c.path.back();
+				else {
+					const float T = curtain_time(c.drop);
+					end = { c.x + c.ux * c.v0 * T, c.y - c.drop, c.z + c.uz * c.v0 * T, T };
+				}
+				e.x += end.x;
+				e.y += end.y;
+				e.z += end.z;
+				v += std::sqrt(c.v0 * c.v0 + 2.f * 9.81f * c.drop);
+				q += c.v0 * c.depth;
+				drop += c.drop;
+			}
+			const float m = (float)(b - a);
+			const float len = C.width * m / nc;
+			e.x /= m;
+			e.y /= m;
+			e.z /= m;
+			e.fx = C.ux;
+			e.fz = C.uz;
+			e.speed = v / m;
+			e.radius = std::max(0.4f, 0.5f * len);
+			e.weight = (q / m) * (drop / m) * len * C.mist; // m4/s: about the power that lands here, over rho g
+			e.strength = 1.f - std::exp(-e.weight / 1.5f);
+			out.push_back(e);
+		}
+	}
+	return out;
+}
+
+// p_found (find_spray) with the curtains' own spray: the places on a fall's face or near where it lands (within p_spacing)
+// give way to the curtain's, which sit where the water really lands.
+inline std::vector<SprayEmitter> merge_curtain_spray(const std::vector<SprayEmitter> &p_found, const std::vector<SprayEmitter> &p_falls,
+		const std::vector<Curtain> &p_curtains, float p_spacing, int p_max = 64) {
+	std::vector<SprayEmitter> out = p_falls;
+	const float r = std::max(0.5f, p_spacing), r2 = r * r;
+	for (const SprayEmitter &e : p_found) {
+		bool near = false;
+		for (const SprayEmitter &f : p_falls) near = near || ((e.x - f.x) * (e.x - f.x) + (e.z - f.z) * (e.z - f.z) < r2);
+		for (size_t k = 0; k < p_curtains.size() && !near; k++) {
+			const Curtain &C = p_curtains[k];
+			const float dx = e.x - C.cx, dz = e.z - C.cz;
+			const float along = dx * C.ux + dz * C.uz, across = -dx * C.uz + dz * C.ux;
+			near = along > -r && along < C.throw_used + r && std::fabs(across) < 0.5f * C.width + r && e.y < C.lip_y + 0.5f;
+		}
+		if (!near) out.push_back(e);
+	}
+	std::stable_sort(out.begin(), out.end(), [](const SprayEmitter &a, const SprayEmitter &b) { return a.weight > b.weight; });
+	if ((int)out.size() > p_max) out.resize(p_max);
+	return out;
+}
+
+// Rocks around a fall (TerrainPath.water_fall_rocks): a row under its lip (the crest the water pours over), a few on the
+// banks' shoulders either side of the lip (set into the ground, not hung down the face: the carved face below the lip
+// is not where a rock can rest), and a few at its foot beside where it lands. p_size: m, a rock's size; the Fall point's Rocks
+// keeps fewer (< 1) or adds more (> 1). Deterministic per Fall point.
+struct FallRock {
+	float x = 0.f, y = 0.f, z = 0.f; // its centre
+	float yaw = 0.f, tilt_x = 0.f, tilt_z = 0.f; // radians
+	float size = 1.f; // m, its largest extent
+	uint32_t pick = 0; // which of the rock scenes
+};
+inline uint32_t fall_hash(uint32_t a, uint32_t b) {
+	uint32_t h = a * 0x9E3779B1u ^ (b + 0x7F4A7C15u + (a << 6) + (a >> 2));
+	h ^= h >> 16;
+	h *= 0x85EBCA6Bu;
+	h ^= h >> 13;
+	h *= 0xC2B2AE35u;
+	h ^= h >> 16;
+	return h;
+}
+inline std::vector<FallRock> fall_rocks(const Curtain &C, float p_size) {
+	std::vector<FallRock> out;
+	if (C.rocks <= 0.f || p_size <= 0.f || C.cols.empty()) return out;
+	const float S = p_size, ax = -C.uz, az = C.ux;
+	uint32_t k = 0;
+	auto rnd = [&](uint32_t salt) { return (float)(fall_hash((uint32_t)C.id * 7919u + 17u, k * 131u + salt) & 0xFFFFFF) / 16777215.f; };
+	auto add = [&](float along, float across, float y, float scale) {
+		for (int copy = 0; copy < 1 + (int)std::ceil(std::max(0.f, C.rocks - 1.f)); copy++) {
+			k++;
+			const float keep = copy == 0 ? std::min(1.f, C.rocks) : std::min(1.f, C.rocks - 1.f - (copy - 1));
+			if (rnd(1) > keep) continue;
+			FallRock r;
+			const float ja = (rnd(2) - 0.5f) * 0.3f * S + (copy ? (rnd(7) - 0.5f) * S : 0.f), jc = (rnd(3) - 0.5f) * 0.3f * S;
+			r.x = C.cx + C.ux * (along + ja) + ax * (across + jc);
+			r.z = C.cz + C.uz * (along + ja) + az * (across + jc);
+			r.size = S * scale * (0.7f + 0.6f * rnd(4));
+			r.y = y + (rnd(5) - 0.5f) * 0.2f * S;
+			r.yaw = rnd(6) * 6.2831853f;
+			r.tilt_x = (rnd(8) - 0.5f) * 0.5f;
+			r.tilt_z = (rnd(9) - 0.5f) * 0.5f;
+			r.pick = fall_hash((uint32_t)C.id, k);
+			out.push_back(r);
+		}
+	};
+	const float hw = 0.5f * C.width;
+	float depth = 0.f;
+	for (const CurtainColumn &c : C.cols) depth += c.depth;
+	depth /= C.cols.size();
+	// the crest: under the lip, their tops at the bed, so the water pours over them
+	const int nl = std::max(1, (int)std::floor(C.width / (0.9f * S)));
+	for (int i = 0; i < nl; i++) add(-0.15f * S, -hw + C.width * (i + 0.5f) / nl, C.lip_y - depth - 0.45f * S, 1.f);
+	// the shoulders either side of the lip: on the bank, back from the edge, half sunk into it
+	for (int side = -1; side <= 1; side += 2)
+		for (int i = 0; i < 3; i++) add(-0.35f * S - 0.9f * S * i, side * (hw + (0.35f + 0.25f * (i & 1)) * S), C.lip_y - 0.25f * S, i == 0 ? 1.2f : 0.9f);
+	// the foot, beside where it lands, half in the pool
+	for (int side = -1; side <= 1; side += 2)
+		for (int i = 0; i < 2; i++) add(C.throw_used + (i - 0.3f) * 0.9f * S, side * (hw + 0.45f * S), C.pool_y - 0.3f * S, 1.2f);
+	return out;
+}
+
+} // namespace sc

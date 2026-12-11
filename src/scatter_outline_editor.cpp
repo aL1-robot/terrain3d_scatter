@@ -773,12 +773,9 @@ void ScatterOutlineEditor::set_selected_step(int p_mode) {
 	if (before.size() < 7) return;
 	PackedInt32Array stp = before[6];
 	if (selected >= stp.size() || stp[selected] == p_mode) return;
-	stp.set(selected, std::min(2, std::max(0, p_mode)));
-	Array after = before.duplicate();
-	after[6] = stp;
-	p->set_curve_data(after);
-	static const char *names[] = { "Auto", "Fall", "No fall" };
-	commit(String("Path point step: ") + names[std::min(2, std::max(0, p_mode))], before, p->get_curve_data());
+	p->set_point_step(selected, std::min(3, std::max(0, p_mode))); // (Auto <-> Waterfall: no re-carve, no re-scatter)
+	static const char *names[] = { "Auto", "Fall", "No fall", "Waterfall" };
+	commit(String("Path point step: ") + names[std::min(3, std::max(0, p_mode))], before, p->get_curve_data());
 	redraw();
 }
 
@@ -794,8 +791,9 @@ void ScatterOutlineEditor::set_selected_step_value(int p_which, float p_value) {
 	if (std::fabs(p->get_point_step_value_used(selected, p_which) - p_value) < 1e-4f) return;
 	const Array before = p->get_curve_data();
 	p->set_point_step_value(selected, p_which, std::max(0.f, p_value));
-	static const char *names[] = { "Path point fall height", "Path point pool depth", "Path point pool length" };
-	commit(names[std::min(2, std::max(0, p_which))], before, p->get_curve_data(), UndoRedo::MERGE_ENDS);
+	static const char *names[] = { "Path point fall height", "Path point pool depth", "Path point pool length", "Path point fall throw", "Path point fall width",
+		"Path point fall break-up", "Path point fall mist", "Path point fall rocks" };
+	commit(names[std::min(7, std::max(0, p_which))], before, p->get_curve_data(), UndoRedo::MERGE_ENDS);
 	redraw();
 }
 
@@ -1861,12 +1859,13 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 				p_overlay->draw_polyline(tri, cy, 2.f, true);
 				if (i < fh.size()) text(s + Vector2(9.f, 5.f), String::num(fh[i], 1) + " m", HORIZONTAL_ALIGNMENT_LEFT, -1.f, cy);
 			}
-			static const char *tags[] = { "", "fall", "no fall" };
+			static const char *tags[] = { "", "fall", "no fall", "waterfall" };
 			for (int i = 0; i < c->get_point_count(); i++) {
 				const int m = fp->get_point_step(i);
 				Vector2 s;
 				if (m == TerrainPath::STEP_MODE_AUTO || !to_screen(p_camera, xf.xform(c->get_point_position(i)), s)) continue;
-				text(s + Vector2(10.f, 18.f), tags[m], HORIZONTAL_ALIGNMENT_LEFT, -1.f, m == TerrainPath::STEP_MODE_FALL ? cy : Color(1.f, 0.75f, 0.45f));
+				const Color tc = m == TerrainPath::STEP_MODE_FALL ? cy : m == TerrainPath::STEP_MODE_WATERFALL ? Color(0.8f, 0.92f, 1.f) : Color(1.f, 0.75f, 0.45f);
+				text(s + Vector2(10.f, 18.f), tags[m], HORIZONTAL_ALIGNMENT_LEFT, -1.f, tc);
 			}
 		}
 	}

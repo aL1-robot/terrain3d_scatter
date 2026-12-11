@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include <godot_cpp/classes/mesh.hpp>
 #include <godot_cpp/classes/node3d.hpp>
@@ -30,15 +31,27 @@ void RiverSpray::clear() {
 	built = false;
 }
 
-void RiverSpray::update(Node *p_parent, const Ref<ArrayMesh> &p_mesh, const Ref<PackedScene> &p_scene, float p_spacing, bool p_shown) {
+void RiverSpray::update(Node *p_parent, const Ref<ArrayMesh> &p_mesh, const Ref<PackedScene> &p_scene, float p_spacing, bool p_shown,
+		const std::vector<sc::Curtain> &p_curtains) {
 	if (p_scene.is_null() || p_mesh.is_null() || p_mesh->get_surface_count() == 0 || !p_parent || !p_parent->is_inside_tree()) {
 		clear();
 		return;
 	}
 	const uint64_t id = p_mesh->get_rid().get_id();
-	if (id != mesh_id || p_spacing != found_spacing) { // the places: once per mesh and spacing
+	uint64_t ck = p_curtains.size();
+	for (const sc::Curtain &c : p_curtains) {
+		uint32_t b;
+		memcpy(&b, &c.drop, 4);
+		ck = ck * 1000003u ^ b ^ ((uint64_t)c.cols.size() << 32);
+		memcpy(&b, &c.mist, 4);
+		ck = ck * 1000003u ^ b;
+		memcpy(&b, &c.throw_used, 4);
+		ck = ck * 1000003u ^ b;
+	}
+	if (id != mesh_id || p_spacing != found_spacing || ck != found_curtains) { // the places: once per mesh and spacing
 		mesh_id = id;
 		found_spacing = p_spacing;
+		found_curtains = ck;
 		built = false;
 		emitters.clear();
 		const Array a = p_mesh->surface_get_arrays(0);
@@ -64,6 +77,7 @@ void RiverSpray::update(Node *p_parent, const Ref<ArrayMesh> &p_mesh, const Ref<
 			sp.spacing = std::max(0.5f, p_spacing);
 			emitters = sc::find_spray(v, nrm, c0, c1, idx, sp);
 		}
+		if (!p_curtains.empty()) emitters = sc::merge_curtain_spray(emitters, sc::curtain_spray(p_curtains, std::max(0.5f, p_spacing)), p_curtains, std::max(0.5f, p_spacing));
 	}
 	if (!built || p_scene != built_scene) {
 		clear();

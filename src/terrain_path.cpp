@@ -29,6 +29,7 @@
 #include "river_gpu.h"
 #include "river_live.h"
 #include "river_sound.h"
+#include "river_curtain.h"
 #include "river_spray.h"
 #include "terrain_displacement.h"
 #include "scatter_editor_plugin.h"
@@ -211,7 +212,7 @@ Array TerrainPath::get_curve_data() const {
 	stp.resize(n);
 	for (int i = 0; i < n; i++) stp.set(i, get_point_step(i));
 	a.push_back(stp);
-	for (int w = STEP_VALUE_HEIGHT; w <= STEP_VALUE_POOL_LENGTH; w++) {
+	for (int w = STEP_VALUE_HEIGHT; w <= STEP_VALUE_POOL_LENGTH; w++) { // 7, 8, 9
 		PackedFloat32Array v;
 		v.resize(n);
 		for (int i = 0; i < n; i++) v.set(i, get_point_step_value(i, w));
@@ -225,6 +226,12 @@ Array TerrainPath::get_curve_data() const {
 	snd.resize(n);
 	for (int i = 0; i < n; i++) snd.set(i, i < point_sound_modes.size() ? (float)point_sound_modes[i] : -1.f);
 	a.push_back(snd);
+	for (int w = STEP_VALUE_THROW; w < STEP_VALUE_COUNT; w++) { // 12-16: a Fall's waterfall
+		PackedFloat32Array v;
+		v.resize(n);
+		for (int i = 0; i < n; i++) v.set(i, get_point_step_value(i, w));
+		a.push_back(v);
+	}
 	return a;
 }
 
@@ -295,7 +302,7 @@ std::vector<float> TerrainPath::bed_offsets_along(int p_count) const {
 }
 
 int TerrainPath::get_point_step(int p_index) const {
-	return p_index >= 0 && p_index < point_steps.size() ? std::min(2, std::max(0, (int)point_steps[p_index])) : STEP_MODE_AUTO;
+	return p_index >= 0 && p_index < point_steps.size() ? std::min(3, std::max(0, (int)point_steps[p_index])) : STEP_MODE_AUTO;
 }
 
 void TerrainPath::set_point_step(int p_index, int p_mode) {
@@ -305,7 +312,15 @@ void TerrainPath::set_point_step(int p_index, int p_mode) {
 		point_steps.resize(p_index + 1);
 		for (int i = old; i <= p_index; i++) point_steps.set(i, 0);
 	}
-	point_steps.set(p_index, std::min(2, std::max(0, p_mode)));
+	// Auto and Waterfall carve the same bed: between them only the waterfall changes, nothing to re-carve or re-scatter
+	auto carve = [](int m) { return m == STEP_MODE_WATERFALL ? (int)STEP_MODE_AUTO : m; };
+	const int mode = std::min(3, std::max(0, p_mode)), was = get_point_step(p_index);
+	point_steps.set(p_index, mode);
+	if (carve(mode) == carve(was)) {
+		if (is_inside_tree()) show_mesh();
+		update_gizmos();
+		return;
+	}
 	notify_changed();
 	update_gizmos();
 }
@@ -317,7 +332,16 @@ void TerrainPath::set_point_steps(const PackedInt32Array &v) {
 }
 
 PackedFloat32Array &TerrainPath::step_values(int p_which) {
-	return p_which == STEP_VALUE_POOL_DEPTH ? point_pool_depths : (p_which == STEP_VALUE_POOL_LENGTH ? point_pool_lengths : point_fall_heights);
+	switch (p_which) {
+		case STEP_VALUE_POOL_DEPTH: return point_pool_depths;
+		case STEP_VALUE_POOL_LENGTH: return point_pool_lengths;
+		case STEP_VALUE_THROW: return point_fall_throws;
+		case STEP_VALUE_WIDTH: return point_fall_widths;
+		case STEP_VALUE_BREAK_UP: return point_fall_breakups;
+		case STEP_VALUE_MIST: return point_fall_mists;
+		case STEP_VALUE_ROCKS: return point_fall_rocks;
+		default: return point_fall_heights;
+	}
 }
 
 float TerrainPath::get_point_step_value(int p_index, int p_which) const {
@@ -334,6 +358,10 @@ void TerrainPath::set_point_step_value(int p_index, int p_which, float p_value) 
 		for (int i = old; i <= p_index; i++) v.set(i, -1.f);
 	}
 	v.set(p_index, p_value < 0.f ? -1.f : p_value);
+	if (p_which >= STEP_VALUE_THROW) { // the waterfall's look: no new carve or simulation
+		show_mesh();
+		return;
+	}
 	notify_changed();
 	update_gizmos();
 }
@@ -343,6 +371,13 @@ float TerrainPath::get_point_step_value_used(int p_index, int p_which) const {
 	if (v >= 0.f) return v;
 	if (p_which == STEP_VALUE_HEIGHT) return std::max(0.05f, step_max_height);
 	if (p_which == STEP_VALUE_POOL_DEPTH) return std::max(0.f, step_pool_depth) * get_point_step_value_used(p_index, STEP_VALUE_HEIGHT);
+	if (p_which == STEP_VALUE_THROW || p_which == STEP_VALUE_WIDTH) { // what the waterfall there has (built from the water)
+		if (curtain)
+			for (const sc::Curtain &c : curtain->get_curtains())
+				if (c.id == p_index) return p_which == STEP_VALUE_THROW ? c.throw_used : c.width;
+		return p_which == STEP_VALUE_THROW ? 0.f : std::max(1.f, width + get_point_width_offset(p_index));
+	}
+	if (p_which >= STEP_VALUE_BREAK_UP) return 1.f;
 	return std::max(2.f, 0.75f * std::max(1.f, width + get_point_width_offset(p_index))); // the pool: about the river's width
 }
 
@@ -465,6 +500,8 @@ void TerrainPath::set_curve_data(const Array &p_data) {
 		point_sound_modes = p_data[11];
 		sound_version++;
 	}
+	for (int w = STEP_VALUE_THROW; w < STEP_VALUE_COUNT; w++) // 12-16: a Fall's waterfall
+		if (p_data.size() > 12 + w - STEP_VALUE_THROW) step_values(w) = p_data[12 + w - STEP_VALUE_THROW];
 	Array d = p_data;
 	if (p_data.size() >= 3) {
 		// P2: Auto points follow their neighbours, so dragging one point bends the curve smoothly around it
@@ -493,6 +530,7 @@ void TerrainPath::set_curve_data(const Array &p_data) {
 	}
 	TerrainArea::set_curve_data(d);
 	update_gizmos();
+	show_mesh(); // the Fall points' waterfalls (an undone Throw, a moved Fall point)
 }
 
 void TerrainPath::on_shape_reset() {
@@ -898,6 +936,7 @@ void TerrainPath::_notification(int p_what) {
 		river_live::remove(this);
 		sound.reset(); // (its players leave with the path)
 		spray.reset(); // (its copies of the spray scene go)
+		curtain.reset(); // (its render instance goes)
 		free_mesh_instance(); // out of the world (it is made again on entering)
 		if (sim_job) { // removed while simulating: stop it (the river that runs it waits and frees the others)
 			std::shared_ptr<SimJob> job = sim_job;
@@ -964,7 +1003,8 @@ void TerrainPath::show_mesh() {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	// while rivers simulate with the live view, the one that runs them shows the water of all of them
 	const bool live = sim_job && is_live_previewing();
-	const Ref<ArrayMesh> shown = live ? (sim_task >= 0 ? live_mesh : Ref<ArrayMesh>()) : surface_mesh;
+	Ref<ArrayMesh> shown = live ? (sim_task >= 0 ? live_mesh : Ref<ArrayMesh>()) : surface_mesh;
+	update_waterfalls(); // the falling sheets over the river's water (which stays whole)
 	const bool on = mesh_type != 0 && get_enabled() && shown.is_valid();
 	rs->instance_set_base(mesh_instance, on ? shown->get_rid() : RID());
 	rs->instance_geometry_set_cast_shadows_setting(mesh_instance, mesh_cast_shadows ? RenderingServer::SHADOW_CASTING_SETTING_ON : RenderingServer::SHADOW_CASTING_SETTING_OFF);
@@ -974,13 +1014,33 @@ void TerrainPath::show_mesh() {
 	update_spray();
 }
 
-// The user's spray effect where the water sprays (river_spray.h); hidden while a simulation's live view runs.
+// The spray effect where the water sprays (river_spray.h), read from the water mesh, and where the Fall points'
+// waterfalls land; hidden while a simulation's live view runs.
 void TerrainPath::update_spray() {
-	if (water_spray_scene.is_null() && !spray) return;
 	const bool live = sim_job && is_live_previewing();
 	const bool on = mesh_type == 2 && get_enabled() && is_visible_in_tree() && !live;
+	const Ref<ArrayMesh> water = mesh_type == 2 ? surface_mesh : Ref<ArrayMesh>();
+	const Ref<PackedScene> scene = spray_scene_used();
+	if (scene.is_null() && !spray) return;
 	if (!spray) spray = std::make_unique<RiverSpray>();
-	spray->update(this, mesh_type == 2 ? surface_mesh : Ref<ArrayMesh>(), water_spray_scene, water_spray_spacing, on);
+	static const std::vector<sc::Curtain> none;
+	spray->update(this, water, scene, water_spray_spacing, on, curtain ? curtain->get_curtains() : none);
+}
+
+Ref<PackedScene> TerrainPath::spray_scene_used() const {
+	if (!water_spray) return Ref<PackedScene>();
+	if (water_spray_scene.is_valid()) return water_spray_scene;
+	if (!default_spray_tried) { // the addon's own: mist and droplets where falls land
+		default_spray_tried = true;
+		static const char *PATH = "res://addons/terrain3d_scatter/effects/waterfall_mist.tscn";
+		if (ResourceLoader::get_singleton()->exists(PATH)) default_spray = ResourceLoader::get_singleton()->load(PATH);
+	}
+	return default_spray;
+}
+
+void TerrainPath::set_water_spray(bool v) {
+	water_spray = v;
+	if (is_inside_tree()) update_spray();
 }
 
 void TerrainPath::set_water_spray_scene(const Ref<PackedScene> &v) {
@@ -995,7 +1055,7 @@ void TerrainPath::set_water_spray_spacing(float v) {
 
 Dictionary TerrainPath::get_spray_stats() const {
 	Dictionary d;
-	const bool on = spray && water_spray_scene.is_valid();
+	const bool on = spray && spray_scene_used().is_valid();
 	d["instances"] = on ? spray->get_instance_count() : 0;
 	PackedVector3Array pts;
 	PackedFloat32Array str;
@@ -1006,6 +1066,87 @@ Dictionary TerrainPath::get_spray_stats() const {
 		}
 	d["points"] = pts;
 	d["strengths"] = str;
+	return d;
+}
+
+void TerrainPath::set_water_fall_material(const Ref<Material> &v) {
+	water_fall_material = v;
+	show_mesh();
+}
+
+void TerrainPath::set_water_fall_rocks(const Array &v) {
+	water_fall_rocks = v;
+	show_mesh();
+}
+
+void TerrainPath::set_water_fall_rock_size(float v) {
+	water_fall_rock_size = std::max(0.1f, v);
+	show_mesh();
+}
+
+// The Fall points' waterfalls as set: the lip at the point, downstream along the curve there.
+std::vector<sc::FallSpec> TerrainPath::fall_specs() const {
+	std::vector<sc::FallSpec> out;
+	const Ref<Curve3D> c = get_curve();
+	if (path_mode != 1 || mesh_type != 2 || c.is_null() || c->get_point_count() < 2 || !is_inside_tree()) return out;
+	const Transform3D xf = get_global_transform();
+	const float len = (float)c->get_baked_length();
+	const int pc = (int)c->get_point_count();
+	for (int i = 0; i + 1 < pc; i++) { // the last point is the mouth: nothing below it to fall to
+		if (get_point_step(i) != STEP_MODE_WATERFALL) continue;
+		const Vector3 p = xf.xform(c->get_point_position(i));
+		const float off = i == 0 ? 0.f : (float)c->get_closest_offset(c->get_point_position(i));
+		Vector3 d = xf.xform(c->sample_baked(std::min(len, off + 1.f))) - xf.xform(c->sample_baked(std::max(0.f, off - 1.f)));
+		d.y = 0.f;
+		if (d.length() < 1e-4f) continue;
+		d = d.normalized();
+		if (water_flow_direction == 1) d = -d; // drawn from the mouth up
+		sc::FallSpec f;
+		f.id = i;
+		f.x = p.x;
+		f.z = p.z;
+		f.ux = d.x;
+		f.uz = d.z;
+		f.width = get_point_step_value(i, STEP_VALUE_WIDTH);
+		f.throw_dist = get_point_step_value(i, STEP_VALUE_THROW);
+		f.break_up = get_point_step_value_used(i, STEP_VALUE_BREAK_UP);
+		f.mist = get_point_step_value_used(i, STEP_VALUE_MIST);
+		f.rocks = get_point_step_value_used(i, STEP_VALUE_ROCKS);
+		f.river_width = std::max(1.f, width + get_point_width_offset(i));
+		out.push_back(f);
+	}
+	return out;
+}
+
+void TerrainPath::update_waterfalls() {
+	const bool live = sim_job && is_live_previewing();
+	const bool on = mesh_type == 2 && get_enabled() && is_visible_in_tree() && !live;
+	const std::vector<sc::FallSpec> specs = fall_specs();
+	if (specs.empty() && !curtain) return;
+	if (!curtain) curtain = std::make_unique<RiverCurtain>();
+	curtain->update(this, mesh_type == 2 ? surface_mesh : Ref<ArrayMesh>(), specs, water_fall_rocks, water_fall_rock_size, water_fall_material, on);
+}
+
+Dictionary TerrainPath::get_waterfall_stats() const {
+	Dictionary d;
+	PackedInt32Array points;
+	PackedFloat32Array drops, widths, throws;
+	PackedVector3Array lips;
+	if (curtain)
+		for (const sc::Curtain &c : curtain->get_curtains()) {
+			points.push_back(c.id);
+			drops.push_back(c.drop);
+			widths.push_back(c.width);
+			throws.push_back(c.throw_used);
+			lips.push_back(Vector3(c.cx, c.lip_y, c.cz));
+		}
+	d["points"] = points;
+	d["lips"] = lips;
+	d["drops"] = drops;
+	d["widths"] = widths;
+	d["throws"] = throws;
+	d["triangles"] = curtain ? curtain->get_triangle_count() : 0;
+	d["rocks"] = curtain ? curtain->get_rock_count() : 0;
 	return d;
 }
 
@@ -3910,12 +4051,27 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_point_pool_lengths", "value"), &TerrainPath::set_point_pool_lengths);
 	ClassDB::bind_method(D_METHOD("get_point_pool_lengths"), &TerrainPath::get_point_pool_lengths);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_pool_lengths", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_pool_lengths", "get_point_pool_lengths");
+#define SP_BIND_FALL_LOOK(N) \
+	ClassDB::bind_method(D_METHOD("set_" #N, "value"), &TerrainPath::set_##N); \
+	ClassDB::bind_method(D_METHOD("get_" #N), &TerrainPath::get_##N); \
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, #N, PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_" #N, "get_" #N);
+	SP_BIND_FALL_LOOK(point_fall_throws)
+	SP_BIND_FALL_LOOK(point_fall_widths)
+	SP_BIND_FALL_LOOK(point_fall_breakups)
+	SP_BIND_FALL_LOOK(point_fall_mists)
+	SP_BIND_FALL_LOOK(point_fall_rocks)
+#undef SP_BIND_FALL_LOOK
 	ClassDB::bind_method(D_METHOD("get_point_step_value", "index", "which"), &TerrainPath::get_point_step_value);
 	ClassDB::bind_method(D_METHOD("set_point_step_value", "index", "which", "value"), &TerrainPath::set_point_step_value);
 	ClassDB::bind_method(D_METHOD("get_point_step_value_used", "index", "which"), &TerrainPath::get_point_step_value_used);
 	BIND_CONSTANT(STEP_VALUE_HEIGHT);
 	BIND_CONSTANT(STEP_VALUE_POOL_DEPTH);
 	BIND_CONSTANT(STEP_VALUE_POOL_LENGTH);
+	BIND_CONSTANT(STEP_VALUE_THROW);
+	BIND_CONSTANT(STEP_VALUE_WIDTH);
+	BIND_CONSTANT(STEP_VALUE_BREAK_UP);
+	BIND_CONSTANT(STEP_VALUE_MIST);
+	BIND_CONSTANT(STEP_VALUE_ROCKS);
 	ClassDB::bind_method(D_METHOD("get_step_fall_marks"), &TerrainPath::get_step_fall_marks);
 	ClassDB::bind_method(D_METHOD("get_step_fall_heights"), &TerrainPath::get_step_fall_heights);
 	ClassDB::bind_method(D_METHOD("set_point_handle_modes", "value"), &TerrainPath::set_point_handle_modes);
@@ -3963,6 +4119,16 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_water_spray_scene"), &TerrainPath::get_water_spray_scene);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_spray_scene", PROPERTY_HINT_RESOURCE_TYPE, "PackedScene"), "set_water_spray_scene", "get_water_spray_scene");
 	SP_BIND_RANGE(water_spray_spacing, Variant::FLOAT, "0.5,20,0.1,or_greater,suffix:m")
+	SP_BIND(water_spray, Variant::BOOL)
+	ADD_SUBGROUP("Waterfall", "water_fall_");
+	ClassDB::bind_method(D_METHOD("set_water_fall_material", "value"), &TerrainPath::set_water_fall_material);
+	ClassDB::bind_method(D_METHOD("get_water_fall_material"), &TerrainPath::get_water_fall_material);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_fall_material", PROPERTY_HINT_RESOURCE_TYPE, "ShaderMaterial,StandardMaterial3D"), "set_water_fall_material", "get_water_fall_material");
+	ClassDB::bind_method(D_METHOD("set_water_fall_rocks", "value"), &TerrainPath::set_water_fall_rocks);
+	ClassDB::bind_method(D_METHOD("get_water_fall_rocks"), &TerrainPath::get_water_fall_rocks);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "water_fall_rocks", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":PackedScene"), "set_water_fall_rocks", "get_water_fall_rocks");
+	SP_BIND_RANGE(water_fall_rock_size, Variant::FLOAT, "0.1,10,0.05,or_greater,suffix:m")
+	ClassDB::bind_method(D_METHOD("get_waterfall_stats"), &TerrainPath::get_waterfall_stats);
 	SP_BIND_RANGE(water_refraction, Variant::FLOAT, "1,2,0.001")
 	SP_BIND_RANGE(water_reflectivity, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_caustics, Variant::FLOAT, "0,3,0.01,or_greater")

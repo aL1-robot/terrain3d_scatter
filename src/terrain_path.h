@@ -19,6 +19,7 @@
 #include <godot_cpp/classes/resource.hpp>
 #include <godot_cpp/classes/surface_tool.hpp>
 
+#include "core/river_curtain.h"
 #include "terrain_area.h"
 
 using namespace godot;
@@ -30,6 +31,7 @@ struct StepMark;
 class GroundDisplacement;
 class RiverSound;
 class RiverSpray;
+class RiverCurtain;
 class RiverSoundMarker;
 
 // D3: a road or river. An open centre line, edited in the viewport like a TerrainArea (same editor, same draping);
@@ -132,6 +134,9 @@ private:
 	PackedInt32Array point_steps; // one per curve point (StepMode); missing = Auto
 	// a Fall point's own fall: height, plunge pool depth and length (m), one per curve point; < 0 or missing = automatic
 	PackedFloat32Array point_fall_heights, point_pool_depths, point_pool_lengths;
+	// a Fall point's waterfall (river_curtain.h): throw, width (m), break-up, mist, rocks (x), one per curve point; < 0 or
+	// missing = automatic
+	PackedFloat32Array point_fall_throws, point_fall_widths, point_fall_breakups, point_fall_mists, point_fall_rocks;
 	PackedFloat32Array point_flow_speeds; // one per curve point: the current's speed there (1 = normal); < 0 or missing = 1
 	// Curling: two octaves of world-space curl noise distort the whole shape. Each bank
 	// is pushed sideways by the flow where it lies, so the channel meanders and its banks swirl. amount: m (0 = off).
@@ -163,7 +168,11 @@ private:
 	float water_rapids = 1.f;
 	float water_fall_speed = 1.f; // F7: multiplier on how fast water is drawn where it drops (steps, chutes, falls)
 	float water_foam_lifetime = 5.f; // s: how long foam the current carries lasts after the water broke (F1)
-	Ref<PackedScene> water_spray_scene; // the user's own spray effect, placed where the water sprays (none: no spray); river_spray.h
+	Ref<PackedScene> water_spray_scene; // the user's own spray effect, placed where the water sprays (none: the addon's mist); river_spray.h
+	bool water_spray = true; // spray at all (with no scene of your own: the addon's waterfall mist)
+	Ref<Material> water_fall_material; // the Fall points' waterfalls (none: the addon's river_fall material)
+	Array water_fall_rocks; // PackedScene: rocks placed around each Fall point's waterfall (none: no rocks)
+	float water_fall_rock_size = 1.5f; // m
 	float water_spray_spacing = 4.f; // m between the copies
 	float water_refraction = 1.333f; // index of refraction (was a multiplier before W1)
 	float water_reflectivity = 1.f;
@@ -197,7 +206,13 @@ private:
 	uint32_t sound_version = 0; // counts changes of the point sound modes
 	std::unique_ptr<RiverSound> sound;
 	std::unique_ptr<RiverSpray> spray;
-	void update_spray();
+	std::unique_ptr<RiverCurtain> curtain;
+	std::vector<sc::FallSpec> fall_specs() const; // the Fall points' waterfalls, as set
+	void update_waterfalls(); // the waterfalls at the Fall points (before the water mesh is shown: it is cut at them)
+	void update_spray(); // the spray, where the water sprays and where the waterfalls land
+	Ref<PackedScene> spray_scene_used() const; // yours, or the addon's mist; null: no spray
+	mutable Ref<PackedScene> default_spray; // the addon's mist, once loaded (a member: a static one outlives the engine)
+	mutable bool default_spray_tried = false;
 	RiverSound *ensure_sound();
 	void sound_changed();
 	std::unique_ptr<GroundDisplacement> make_displacement() const;
@@ -467,6 +482,15 @@ public:
 	void set_water_spray_spacing(float v);
 	float get_water_spray_spacing() const { return water_spray_spacing; }
 	Dictionary get_spray_stats() const; // instances, points, strengths (empty without a spray scene)
+	void set_water_spray(bool v);
+	bool get_water_spray() const { return water_spray; }
+	void set_water_fall_material(const Ref<Material> &v);
+	Ref<Material> get_water_fall_material() const { return water_fall_material; }
+	void set_water_fall_rocks(const Array &v);
+	Array get_water_fall_rocks() const { return water_fall_rocks; }
+	void set_water_fall_rock_size(float v);
+	float get_water_fall_rock_size() const { return water_fall_rock_size; }
+	Dictionary get_waterfall_stats() const; // points, lips, drops, widths, throws, triangles, rocks
 	SP_WATER_PROP(float, water_refraction)
 	SP_WATER_PROP(float, water_reflectivity)
 	SP_WATER_PROP(float, water_caustics)
@@ -682,6 +706,7 @@ public:
 		STEP_MODE_AUTO = 0, // falls where the drop needs them
 		STEP_MODE_FALL = 1, // a fall at this point, of its own height (point_fall_heights), with its own plunge pool
 		STEP_MODE_NONE = 2, // no fall near this point (half way to its neighbours): a rapid that follows the slope
+		STEP_MODE_WATERFALL = 3, // the bed as Auto (nothing carved); the water flies off the lip here (core/river_curtain.h)
 	};
 	int get_point_step(int p_index) const;
 	void set_point_step(int p_index, int p_mode);
@@ -692,6 +717,13 @@ public:
 		STEP_VALUE_HEIGHT = 0, // m: the fall's height (automatic: step_max_height)
 		STEP_VALUE_POOL_DEPTH = 1, // m: its plunge pool's extra depth (automatic: step_pool_depth x the height)
 		STEP_VALUE_POOL_LENGTH = 2, // m: how far the pool reaches downstream (automatic: 0.75 x the width there, at least 2)
+		// its waterfall's look (no new carve or simulation; river_curtain.h)
+		STEP_VALUE_THROW = 3, // m out from the lip where the water lands (automatic: from the water's speed over the lip)
+		STEP_VALUE_WIDTH = 4, // m across (automatic: the water's own width over the lip)
+		STEP_VALUE_BREAK_UP = 5, // x how soon it tears into strands (automatic: 1)
+		STEP_VALUE_MIST = 6, // x the spray where it lands (automatic: 1)
+		STEP_VALUE_ROCKS = 7, // x the rocks around it (automatic: 1; needs water_fall_rocks)
+		STEP_VALUE_COUNT = 8,
 	};
 	PackedFloat32Array &step_values(int p_which);
 	std::vector<int> point_samples(int p_count) const;
@@ -704,6 +736,15 @@ public:
 	PackedFloat32Array get_point_pool_depths() const { return point_pool_depths; }
 	void set_point_pool_lengths(const PackedFloat32Array &v);
 	PackedFloat32Array get_point_pool_lengths() const { return point_pool_lengths; }
+#define SP_FALL_LOOK(N) \
+	void set_##N(const PackedFloat32Array &v) { N = v; show_mesh(); } \
+	PackedFloat32Array get_##N() const { return N; }
+	SP_FALL_LOOK(point_fall_throws)
+	SP_FALL_LOOK(point_fall_widths)
+	SP_FALL_LOOK(point_fall_breakups)
+	SP_FALL_LOOK(point_fall_mists)
+	SP_FALL_LOOK(point_fall_rocks)
+#undef SP_FALL_LOOK
 	// Per centre-line sample (p_count, as get_centerline): sc::StepFlag from the points' step modes (No fall).
 	std::vector<uint8_t> step_flags_along(int p_count) const;
 	// The Fall points as the core's marked falls (sample index, height, pool), on the same samples.
