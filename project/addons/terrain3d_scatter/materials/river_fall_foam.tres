@@ -1,7 +1,23 @@
-[gd_resource type="ShaderMaterial" format=3]
+[gd_resource type="ShaderMaterial" format=3 uid="uid://dif8dn2ki56v6"]
 
-[ext_resource type="Shader" path="res://addons/terrain3d_scatter/materials/river_fall_foam.gdshader" id="1_shader"]
+[ext_resource type="Shader" uid="uid://6sonb6dw4scq" path="res://addons/terrain3d_scatter/materials/river_fall_foam.gdshader" id="1_shader"]
 
 [resource]
 render_priority = 2
 shader = ExtResource("1_shader")
+shader_parameter/foam_color = Color(0.93, 0.95, 0.96, 1)
+shader_parameter/thin_color = Color(0.62, 0.78, 0.8, 1)
+shader_parameter/strength = 1.0000000475
+shader_parameter/impact_size = 1.0000000409802299
+shader_parameter/trail = 1.1650000553375
+shader_parameter/cell_size = 0.85700003744762
+shader_parameter/lace = 0.550000026125
+shader_parameter/drift_speed = 4.01600019076
+shader_parameter/boil_speed = 2.000000095
+shader_parameter/cycle = 0.8
+shader_parameter/glow = 0.2000000095
+shader_parameter/bump = 1.0000000475
+shader_parameter/ripple_strength = 1.0000000475
+shader_parameter/ripple_rate = 21.5000003129252
+shader_parameter/ripple_speed = 1.62300007057273
+shader_parameter/surge_strength = 1.9730000937174998

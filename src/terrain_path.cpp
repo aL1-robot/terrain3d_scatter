@@ -973,6 +973,7 @@ void TerrainPath::_notification(int p_what) {
 		return;
 	}
 	if (p_what == NOTIFICATION_READY) {
+		fill_default_materials();
 		restore_mesh_material(); // a mesh loaded from its file comes without one
 		if (surface_mesh.is_valid() && !surface_mesh->get_path().is_empty() && surface_mesh->get_path() == get_mesh_file_path()) mesh_written = surface_mesh; // as in its file
 		ensure_mesh_node();
@@ -1395,8 +1396,30 @@ void TerrainPath::set_mesh_type(int v) {
 	// starting points, like path_mode (a saved mesh_cast_shadows loads after this and wins)
 	if (v == 2) mesh_cast_shadows = false; // water usually casts no shadow
 	if (v == 1) mesh_cast_shadows = true;
+	if (is_node_ready()) fill_default_materials(); // (while loading: at ready, after the saved slots are set)
 	notify_property_list_changed();
 	on_mesh_setting_changed();
+}
+
+// In the editor, a river's empty material slots (the water surface, its waterfalls and the foam where they land) get
+// their own copies of the addon's materials, so they can be edited right there, for this river only: no dragging the
+// addon's file in (editing that changed every river, and an update of the addon overwrote it). A copy looks exactly
+// like the empty slot did (same shader, same values); it is saved with the scene. Roads keep their plain default.
+void TerrainPath::fill_default_materials() {
+	if (mesh_type != 2 || !Engine::get_singleton()->is_editor_hint()) return;
+	auto copy_of = [](const char *p_path) -> Ref<Material> {
+		ResourceLoader *rl = ResourceLoader::get_singleton();
+		if (!rl->exists(p_path)) return Ref<Material>();
+		const Ref<Material> m = rl->load(p_path);
+		return m.is_valid() ? Ref<Material>(m->duplicate()) : Ref<Material>(); // (the shader stays shared: its updates apply)
+	};
+	if (mesh_material.is_null()) {
+		mesh_material = copy_of("res://addons/terrain3d_scatter/materials/river_water.tres");
+		// (onto the mesh as it is: no rebuild for a material that looks the same)
+		if (mesh_material.is_valid() && surface_mesh.is_valid() && surface_mesh->get_surface_count() > 0) surface_mesh->surface_set_material(0, mesh_material);
+	}
+	if (water_fall_material.is_null()) water_fall_material = copy_of("res://addons/terrain3d_scatter/materials/river_fall.tres");
+	if (water_fall_foam_material.is_null()) water_fall_foam_material = copy_of("res://addons/terrain3d_scatter/materials/river_fall_foam.tres");
 }
 
 void TerrainPath::set_mesh_material(const Ref<Material> &v) {

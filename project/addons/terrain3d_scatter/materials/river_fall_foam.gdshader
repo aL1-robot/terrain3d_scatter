@@ -6,19 +6,19 @@ shader_type spatial;
 // over about a metre where the patch ends).
 // What a plunge pool looks like (photographs of real falls):
 //   - all around where the water lands (behind the sheet too): a dense, bright white mass of foam, churning, its surface
-//     lumpy with clusters of bubbles, the hollows between them in shade;
+//     lumpy, the hollows between the clumps in shade;
 //   - it surges outward fast and thins out as it goes: dense white, then broken clumps, then a lace of foam on clear water.
 // How:
-//   - one foam "height" from several scales: domain-warped billows (Quilez, "Domain warping") and round bubbles (the
-//     nearest-point distance of cellular noise, Worley 1996: domes, round by construction). Its density is that height
+//   - one foam "height" from domain-warped billows (Quilez, "Domain warping"; round bubble domes were tried and
+//     removed: close up they read as separate blisters drifting slowly). Its density is that height
 //     plus how close to the impact it is: solid in the middle, only the highest clumps further out. Never a sharp cut
 //     through grid-based noise (squares, diamonds, polygons);
-//   - carried outward from where it lands, fast there and slower further out: scrolled along "how long the foam takes
-//     to get this far", so a steady radial surge never stretches the pattern; reset by a slow cross-fade of two copies
-//     (as flow maps are: Vlachos, "Water Flow in Portal 2", SIGGRAPH 2010);
+//   - the water plunges in at a few points along where it lands (off a straight line, wandering, pulsing), each a boil
+//     carrying the foam radially out of it, fast there and slower further out; where two outflows meet it bunches up;
+//     swells roll out of each point in round bursts (see boil_flow and fragment);
 //   - lit as a bumpy surface: the normal is tilted by the height's slope (surface gradient, Mikkelsen 2010, "Bump
-//     mapping unparametrized surfaces on the GPU"), hollows darkened, wet bubble tops glinting.
-// Cost: per pixel of the patch only: about 30 gradient-noise and 6 cellular-noise (9-cell) lookups.
+//     mapping unparametrized surfaces on the GPU"), hollows darkened, wet clump tops glinting.
+// Cost: per pixel of the patch only: about 30 gradient-noise and 2 cellular-noise (9-cell) lookups.
 // depth_draw_always: the patch is a heightfield seen at a slant; without depth, foam hidden behind a mound of it
 // was drawn over the foam in front (drawn last of the fall, so it hides nothing else);
 // cull_back: only its top, so a fold never shows twice
@@ -36,23 +36,25 @@ uniform float impact_size : hint_range(0.2, 3.0) = 1.0;
 uniform float trail : hint_range(0.0, 2.0) = 1.0;
 /** Metres per large foam clump / lace cell. */
 uniform float cell_size : hint_range(0.1, 4.0) = 0.9;
-/** Metres per bubble cluster (the smallest bubbles are a third of it). */
-uniform float bubble_size : hint_range(0.03, 1.0) = 0.15;
 /** How thin the lace's filaments are (1: thin threads; 0: thick). */
 uniform float lace : hint_range(0.0, 1.0) = 0.55;
 /** Metres per second the foam surges out from where the water lands (it slows further out). */
 uniform float drift_speed : hint_range(0.0, 6.0) = 2.5;
 /** How fast it churns, most where the water lands. */
 uniform float boil_speed : hint_range(0.0, 4.0) = 1.0;
-/** Seconds between the foam pattern's resets (a slow cross-fade; only so it never runs for hours in one piece). */
-uniform float cycle : hint_range(0.3, 60.0) = 20.0;
+/** Seconds per flow cycle (two copies of the pattern half a cycle apart, cross-faded; longer: more stretched as it spreads). */
+uniform float cycle : hint_range(0.3, 6.0) = 0.8;
 /** Light scattered inside the foam: it stays bright in shade. */
 uniform float glow : hint_range(0.0, 1.0) = 0.2;
-/** How lumpy it is lit (the bubbles' and clumps' relief). */
+/** How lumpy it is lit (the clumps' relief). */
 uniform float bump : hint_range(0.0, 2.0) = 1.0;
 /** How strong the rings are that the falling water sends out through the foam (0: none). The rings on the open water
  * around it are the river's live waves (TerrainPath live_strength), not this material's. */
 uniform float ripple_strength : hint_range(0.0, 3.0) = 1.0;
+/** Drops hitting the foam per second, per metre of the fall's width (each sends out a ring). The more drops, the
+ * sooner each ring fades (the per-pixel cost stays the same): many small rings instead of a few wide ones (2.2: the
+ * few wide rings of before). */
+uniform float ripple_rate : hint_range(0.5, 40.0, 0.1) = 10.0;
 /** Metres per second the rings spread out. */
 uniform float ripple_speed : hint_range(0.2, 3.0) = 0.9;
 /** How strong the surges are: wider swells rolling out from the whole landing line every few seconds, bunching the foam. */
@@ -60,7 +62,10 @@ uniform float surge_strength : hint_range(0.0, 3.0) = 1.0;
 
 varying vec4 fall; // out from where it lands, beyond the ends, the fall's height, the patch's radius
 varying vec3 lip; // metres across, layer, strength there
-varying float half_w; // half the fall's width (m; 0 from meshes made before it was stored)
+// flat: the same at every vertex of a fall, so not interpolated: interpolated, it came out 2.4999 or 2.5001 from pixel
+// to pixel, and on a width like 5 m the number of plunge points (rounded from it) flipped between neighbouring
+// pixels: dark dots in triangle-shaped patches (the lighting's slope between two different patterns)
+varying flat float half_w; // half the fall's width (m; 0 from meshes made before it was stored)
 
 void vertex() {
 	fall = CUSTOM0;
@@ -99,23 +104,6 @@ float fbm(vec3 p) {
 	}
 	return s / 0.875;
 }
-// round bubbles: a dome of random size around each cell's wandering point (0 between them, 1 on top). Round by
-// construction, never polygons. aa: how many cells a pixel covers; past about half a cell the bubbles blur to their
-// average instead of sparkling
-float bubbles(vec2 p, float t, float aa) {
-	vec2 i = floor(p), f = fract(p);
-	float h = 0.0;
-	for (int y = -1; y <= 1; y++)
-		for (int x = -1; x <= 1; x++) {
-			vec2 g = vec2(float(x), float(y));
-			vec3 o = hash33(vec3(i + g, 3.0)) * 0.5 + 0.5;
-			vec2 c = 0.5 + 0.38 * sin(t * (0.6 + o.z) + 6.2831 * o.xy);
-			float rr = mix(0.32, 0.62, o.z);
-			float d = length(g + c - f) / rr;
-			h = max(h, sqrt(max(0.0, 1.0 - d * d)) * mix(0.6, 1.0, o.x));
-		}
-	return mix(h, 0.38, smoothstep(0.15, 0.5, aa));
-}
 // F2 - F1 of cellular noise whose centres wander with time t: 0 on the borders between cells
 float cell_edge(vec2 p, float t) {
 	vec2 i = floor(p), f = fract(p);
@@ -136,16 +124,14 @@ float cell_edge(vec2 p, float t) {
 		}
 	return sqrt(f2) - sqrt(f1);
 }
-// the foam carried to q (m) at time t: x where it is (the clumps, 0..1), y its relief (clumps plus bubbles, 0..1),
+// the foam carried to q (m) at time t: x where it is (the clumps, 0..1), y its relief (the clumps, 0..1),
 // z the lace (thin filaments, 0..1)
 vec3 foam_at(vec2 q, float t, float px) {
 	// clumps: domain-warped billows, so they are lumpy blobs, never a regular pattern
 	vec2 w = vec2(gnoise(vec3(q / (cell_size * 1.6), t * 0.15)), gnoise(vec3(q / (cell_size * 1.6) + vec2(5.2, 1.3), t * 0.15)));
 	float bil = fbm(vec3(q / cell_size + w * 0.9, t * 0.35)) * 0.5 + 0.5;
-	// bubble clusters and the small bubbles on them: only its relief (deciding where foam is, they scattered dots)
-	float b1 = bubbles(q / bubble_size, t * 1.2, px / bubble_size);
-	float b2 = bubbles(q / (bubble_size * 0.33) + vec2(7.1, 3.3), t * 1.8, px / (bubble_size * 0.33));
-	float h = clamp(bil * 0.6 + b1 * 0.28 + b2 * 0.12, 0.0, 1.0);
+	// (no bubble domes in the relief: close up they read as separate round blisters drifting slowly)
+	float h = clamp(bil * 1.1 - 0.05, 0.0, 1.0);
 	// lace: a network of films around bubble cells (cellular borders), the borders bent by smooth noise of about the
 	// cells' own size so none stays straight (unbent they drew a geometric net; noise's zero lines alone drew worms);
 	// broken where the clumps are low
@@ -157,25 +143,38 @@ vec3 foam_at(vec2 q, float t, float px) {
 	return vec3(bil, h, ln * smoothstep(0.45, 0.72, bil)); // (only in patches: a net everywhere read as cracked tiles)
 }
 
-// the foam pattern at q, scrolled outward (see fragment): the two copies of the slow reset cycle, cross-faded
-vec3 foam_flow(vec2 q, float tt, float px) {
+// The foam carried radially out of one plunge point: dv the way from the point to here (m), d its length, off where in
+// the pattern this point's foam comes from. The pattern is laid on circles around the point and scrolled outward: the
+// pixel samples the pattern's plane in its own direction at radius y(d) + (half a cycle's travel - what of it is done),
+// about its own distance (an offset radius squeezed the whole pattern into a small circle at the point: noise), so
+// there is no angle and no seam anywhere around the point. Near the point (where the radius would cross it) the
+// fragment uses the calm core instead. y(d) = (L / K) ln(K e^(d/L) + 1 - K): the time the foam
+// takes to get out this far, slowing from drift_speed near the point to K of it (it bunches where it slows). Two
+// copies half a cycle apart, cross-faded (as flow maps are: Vlachos, "Water Flow in Portal 2", SIGGRAPH 2010).
+vec3 boil_flow(vec2 dv, float d, vec2 off, float tt, float px) {
+	const float K = 0.75, L = 1.5;
+	float yr = (L / K) * log(K * exp(min(d, 12.0) / L) + 1.0 - K);
+	vec2 dir = d > 1e-4 ? dv / d : vec2(0.0, 1.0);
 	float c = max(0.3, cycle);
 	float k0 = TIME / c, k1 = k0 + 0.5;
 	float ph0 = fract(k0), ph1 = fract(k1);
 	vec2 j0 = vec2(3.7, 6.1) * floor(k0), j1 = vec2(3.7, 6.1) * floor(k1) + vec2(1.9, 4.3); // a new place each reset
-	vec3 f0 = foam_at(q - vec2(0.0, drift_speed * ph0 * c) + j0, tt, px);
-	vec3 f1 = foam_at(q - vec2(0.0, drift_speed * ph1 * c) + j1, tt, px);
+	vec3 f0 = foam_at(dir * (yr + drift_speed * c * (0.5 - ph0)) + off + j0, tt, px);
+	vec3 f1 = foam_at(dir * (yr + drift_speed * c * (0.5 - ph1)) + off + j1, tt, px);
 	return mix(f0, f1, abs(ph0 - 0.5) * 2.0);
 }
 
 // Rings through the foam from where the water hits, as from drops hitting a pond (on the open water around it the
-// river's live waves draw them: river_live.h, LiveFall): impact points every 0.45 m along the landing line
-// (half width hw), each firing again and again at its own pace; each hit sends out a ring that spreads at
-// ripple_speed, its waves longer and its height lower as it spreads (the energy spread over a longer ring: height
-// ~ 1 / sqrt(radius)), gone after four seconds. At (s across, a out from the landing line): x the water's height (m), y how steep it is there.
+// river's live waves draw them: river_live.h, LiveFall): ripple_rate drops per second per metre along the landing
+// line (half width hw): impact slots every 1 / ripple_rate m, each firing about once a second at its own pace, each
+// drop at a new random spot near its slot; each hit sends out a ring that spreads at ripple_speed, its waves longer
+// and its height lower as it spreads (the energy spread over a longer ring: height ~ 1 / sqrt(radius)), gone after
+// LIFE seconds. LIFE shrinks as the rate grows (rate * LIFE^2 kept at today's 2.2 * 16) so a pixel always sums
+// about the same number of rings: denser drops make smaller rings, at the same cost. At (s across, a out from the landing line): x the water's height (m), y how steep it is there.
 // px: metres per pixel (waves shorter than a few pixels fade instead of flickering).
 vec2 rings(float s, float a, float hw, float px) {
-	const float SP = 0.45, LIFE = 4.0;
+	float rate = max(ripple_rate, 0.5);
+	float SP = 1.0 / rate, LIFE = min(4.0, sqrt(35.2 / rate));
 	float reach = ripple_speed * LIFE;
 	int i0 = int(floor((max(-hw, s - reach)) / SP)), i1 = int(floor((min(hw, s + reach)) / SP));
 	i0 = max(i0, int(floor(-hw / SP)));
@@ -183,13 +182,15 @@ vec2 rings(float s, float a, float hw, float px) {
 	vec2 r = vec2(0.0);
 	for (int i = i0; i <= i1; i++) {
 		vec3 hsh = hash33(vec3(float(i), 5.0, 1.0)) * 0.5 + 0.5;
-		vec2 at = vec2(clamp((float(i) + hsh.x) * SP, -hw, hw), (hsh.y - 0.5) * 0.5);
-		float d = length(vec2(s, a) - at);
 		float per = mix(0.6, 1.4, hsh.z);
-		float f = fract(TIME / per + hsh.x * 7.0);
+		float cyc = TIME / per + hsh.x * 7.0, f = fract(cyc), n = floor(cyc);
 		for (int g = 0; g < 4; g++) {
 			float age = (f + float(g)) * per;
 			if (age > LIFE) break;
+			// this drop's own spot near the slot (a new one each time it fires)
+			vec3 hd = hash33(vec3(float(i), n - float(g), 1.0)) * 0.5 + 0.5;
+			vec2 at = vec2(clamp((float(i) + hd.x) * SP, -hw, hw), (hd.y - 0.5) * 0.5);
+			float d = length(vec2(s, a) - at);
 			float rad = ripple_speed * age, w = 0.1 + 0.1 * age, lam = 0.22 + 0.12 * age;
 			float e = exp(-(d - rad) * (d - rad) / (w * w));
 			if (e < 0.01) continue;
@@ -201,74 +202,89 @@ vec2 rings(float s, float a, float hw, float px) {
 	return r;
 }
 
-// Surges: the fall's flow is never steady; every few seconds a swell rolls out from the whole landing line. Two
-// trains at unrelated paces, their fronts wavy. rr: distance from the landing line (m). x: height (m), y: 0..1 where a
-// front is (the foam bunches there).
-vec2 surges(float rr, float u) {
-	vec2 r = vec2(0.0);
-	for (int k = 0; k < 2; k++) {
-		float per = k == 0 ? 2.3 : 3.7, life = 3.0;
-		float f = fract(TIME / per + 0.37 * float(k));
-		for (int g = 0; g < 2; g++) {
-			float age = (f + float(g)) * per;
-			if (age > life) break;
-			float front = 1.4 * age + 0.3 * gnoise(vec3(u / 1.5, float(k) * 3.1 + floor(TIME / per - float(g)) * 1.7, 0.5));
-			float e = exp(-(rr - front) * (rr - front) / 0.12) * (1.0 - age / life) * smoothstep(0.0, 0.3, age);
-			r += vec2(0.035 * e, e);
-		}
-	}
-	return r;
-}
-
 void fragment() {
 	float along = fall.x, beyond = fall.y, rad = max(fall.w, 0.3);
 	vec2 p = vec2(lip.x, along);
 	float bt = TIME * boil_speed;
 	float px = length(fwidth(p)); // metres per pixel here
 
-	// how close to where it lands: 0 at the landing line, 1 at the dense mass's edge; it reaches behind the sheet less
-	// far than downstream (the current carries it), out past the ends in between
-	float ir = max(1.0, 0.45 * rad) * impact_size;
-	float di = length(vec2(beyond / ir, along / (along < 0.0 ? 0.85 * ir : 1.4 * ir)));
-	// its outline wanders and pulses (the boils welling up), never a fixed oval
+	// half the fall's width: stored per vertex (worked out from "beyond" it wobbles across the triangles near the ends)
+	float hw = half_w > 0.0 ? half_w : abs(lip.x) - beyond;
+	// The water doesn't land as an even sheet: its thickest jets plunge in at a few points, each its own boil pushing
+	// foam out all around it; where two outflows meet the foam bunches up. A few large ones: about one point per 2 m
+	// of the fall's width (at most 4), each off the line (behind or in front of it) and to the side by its own amount,
+	// wandering slowly, its strength pulsing: never a row, never still. From each: the white mass around it, its
+	// outflow, its swells.
+	float ir = max(1.1, 0.45 * rad) * impact_size; // a point's white mass (m)
+	int np = clamp(int(round(2.0 * hw / 2.0)), 1, 4);
+	float sp = 2.0 * hw / float(np);
+	float d1 = 1e9, d2 = 1e9, di = 1e9, swell = 0.0;
+	vec2 v1 = vec2(0.0), v2 = vec2(0.0), o1 = vec2(0.0), o2 = vec2(0.0);
+	for (int k = 0; k < np; k++) {
+		vec3 hk = hash33(vec3(float(k), 9.0, 2.0)) * 0.5 + 0.5;
+		vec2 at = vec2(-hw + (float(k) + 0.5) * sp + (hk.x - 0.5) * 0.5 * sp + 0.2 * sp * sin(TIME * (0.11 + 0.07 * hk.y) + 6.2831 * hk.z),
+				(hk.y - 0.5) * 0.9 + 0.2 * sin(TIME * (0.09 + 0.05 * hk.x) + 6.2831 * hk.x));
+		float st = 0.75 + 0.25 * sin(TIME * (0.5 + 0.4 * hk.z) + 6.2831 * hk.y);
+		vec2 dv = p - at;
+		float d = length(dv);
+		// its white mass: further downstream than behind (the current carries it), bigger when it pulses
+		float irk = ir * mix(0.8, 1.15, st);
+		float dk = length(vec2(dv.x / irk, dv.y / (dv.y < 0.0 ? 0.85 * irk : 1.4 * irk)));
+		// (smooth union: one mass, bulging at each point; started from the first point, not from a huge number: in
+		// floats huge + (d - huge) is 0, which made the mass cover everything)
+		if (k == 0) di = dk;
+		else {
+			float hh = clamp(0.5 + 0.5 * (di - dk) / 0.35, 0.0, 1.0);
+			di = mix(di, dk, hh) - 0.35 * hh * (1.0 - hh);
+		}
+		// its swells: every 2-3.5 s a round burst rolls out of it, its front a little wavy
+		float per = mix(2.0, 3.5, hk.x), age = fract(TIME / per + hk.z) * per;
+		float front = 1.5 * age + 0.12 * sin(atan(dv.y, dv.x) * 3.0 + 6.2831 * hk.y);
+		swell += exp(-(d - front) * (d - front) / 0.1) * max(0.0, 1.0 - age / 2.6) * smoothstep(0.0, 0.25, age) * st;
+		// the two nearest
+		vec2 ok = (hk.xy - 0.5) * 60.0;
+		if (d < d1) {
+			d2 = d1;
+			v2 = v1;
+			o2 = o1;
+			d1 = d;
+			v1 = dv;
+			o1 = ok;
+		} else if (d < d2) {
+			d2 = d;
+			v2 = dv;
+			o2 = ok;
+		}
+	}
+	// its outline wanders and pulses (the boils welling up), never a fixed shape
 	float wob = fbm(vec3(p / 1.8, bt * 0.5));
 	di *= 1.0 + 0.35 * wob;
 
-	// surging outward from the landing line, fast there, slowing further out. A steady outward flow needs no flow-map
-	// cycling (whose shift, a different way at every spot, smeared the pattern into rings and rays): the pattern is laid
-	// out in (u: along the landing line and around its ends, y: how long the foam takes to get out this far) and
-	// scrolled in y. Speed v(r) = v0 (k + (1 - k) e^(-r/L)), so y = (L / k) ln(k e^(r/L) + 1 - k) (the integral of
-	// v0 / v): the foam bunches up where it slows, as it does. Behind the sheet it surges toward the face.
-	// half the fall's width: stored per vertex (worked out from "beyond" it wobbles across the triangles near the ends)
-	float hw = half_w > 0.0 ? half_w : abs(lip.x) - beyond;
-	float rr = beyond > 0.0 ? length(vec2(beyond, along)) : abs(along);
-	float ang = beyond > 0.0 ? atan(beyond, abs(along)) : 0.0;
-	// (arc length around the ends: a fixed radius pinched the pattern into a point at the end, or squeezed it into
-	// arcs further out)
-	float u = sign(lip.x) * (min(abs(lip.x), hw) + ang * rr); // (inside the width: just across)
-	const float K = 0.75, L = 1.5; // (slowing to 0.45 squeezed the pattern into thin arcs around the mass)
-	float yr = (L / K) * log(K * exp(min(rr, 12.0) / L) + 1.0 - K);
-	vec2 sw = vec2(gnoise(vec3(p / 2.5, bt * 0.2)), gnoise(vec3(p / 2.5 + vec2(5.2, 1.7), bt * 0.2))) * 0.35;
-	vec2 q = vec2(u, yr) + sw;
+	// the foam carried out of the nearest point; where the next one's outflow meets it, both, and the foam bunches
 	// one churn rate everywhere: a rate that differs from place to place puts neighbours ever further apart in the
 	// noise's time as TIME grows, which draws contour rings around the impact, denser every second (wood grain)
 	float tt = bt * 1.6;
-	// behind the sheet another part of the pattern than in front (the same one mirrored the foam across the landing
-	// line), the two blended in a strip under the impact
-	float side_w = smoothstep(-0.4, 0.4, along);
-	vec3 fm = side_w > 0.001 ? foam_flow(q, tt, px) : vec3(0.0);
-	if (side_w < 0.999) fm = mix(foam_flow(q + vec2(19.3, 41.7), tt, px), fm, side_w);
+	vec2 sw = vec2(gnoise(vec3(p / 2.5, bt * 0.2)), gnoise(vec3(p / 2.5 + vec2(5.2, 1.7), bt * 0.2))) * 0.35; // a slow swirl
+	float gap = d2 - d1;
+	float w1 = np > 1 ? 0.5 + 0.5 * smoothstep(0.0, 0.7, gap) : 1.0;
+	vec3 fm = boil_flow(v1, d1, o1 + sw, tt, px);
+	if (w1 < 0.995) fm = mix(boil_flow(v2, d2, o2 + sw, tt, px), fm, w1);
+	// the point's core (about its white mass's size): boiling in place at the pattern's own size, the outflow
+	// starting at its edge
+	float core = ir * 0.9, wc = 1.0 - smoothstep(0.5 * core, 1.2 * core, d1);
+	if (wc > 0.005) fm = mix(fm, foam_at(p + o1 + sw, tt, px), wc);
+	float meet = np > 1 ? 1.0 - smoothstep(0.0, 0.6, gap) : 0.0;
 	float h = fm.y;
 
-	// the rings and the surges
+	// the rings and the swells
 	vec2 rg = rings(lip.x, along, hw, px) * ripple_strength;
-	vec2 sg = surges(rr, u) * surge_strength;
+	vec2 sg = vec2(0.035, 1.0) * min(swell, 1.5) * surge_strength;
 
 	// density: solid inside the mass; further out only the higher clumps, then only lace; a soft but definite edge
 	// on each clump (a few centimetres, widened by the pixel size so it never aliases). A surge's front bunches it.
 	float body = 1.0 - smoothstep(0.0, 1.0, di); // 1 at the landing .. 0 at the mass's edge
 	float reach = 1.0 - smoothstep(0.6, 1.6 + 0.8 * trail, di); // where broken foam can still be
-	float dens = fm.x + body * 1.0 - 0.72 + 0.2 * reach + 0.3 * sg.y * reach;
+	float dens = fm.x + body * 1.0 - 0.72 + 0.2 * reach + 0.3 * sg.y * reach + 0.25 * meet * reach * (1.0 - body);
 	float soft = 0.05 + 2.0 * px;
 	// (thinner foam lets some water through: opaque only where it is thick)
 	float a = smoothstep(-soft, soft + 0.3, dens) * max(body, reach);
@@ -293,7 +309,7 @@ void fragment() {
 	ALBEDO = foam_alb;
 	ALPHA = a;
 	EMISSION = foam_color * glow * a * ao;
-	// wet bubble tops glint
+	// wet clump tops glint
 	ROUGHNESS = mix(0.75, 0.3, smoothstep(0.55, 0.9, h));
 	SPECULAR = 0.5;
 }

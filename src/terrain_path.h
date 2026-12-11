@@ -297,6 +297,7 @@ private:
 	Ref<ArrayMesh> mesh_written; // the mesh last written to its file (unchanged since: nothing to write)
 	void write_mesh_file();
 	void restore_mesh_material();
+	void fill_default_materials(); // a river's empty material slots get their own copies of the addon's materials
 	// drawn straight through the RenderingServer, not by a child MeshInstance3D: a child would make the editor draw its
 	// orange selection box around the whole mesh whenever the path is selected
 	RID mesh_instance;
