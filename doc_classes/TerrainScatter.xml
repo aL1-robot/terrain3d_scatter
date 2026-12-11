@@ -100,7 +100,7 @@
 		<method name="make_starter_profile" qualifiers="const">
 			<return type="ScatterProfile" />
 			<description>
-			A new Starter profile (Trees, Rocks, Grass layers; meshes guessed from the names in the terrain's Terrain3D assets). New Scatter areas added in the editor get one automatically.
+			A new Starter profile (Trees, Rocks, Grass layers; meshes guessed from the names in the terrain's Terrain3D assets).
 			</description>
 		</method>
 		<method name="get_plugin_version" qualifiers="static">
@@ -131,7 +131,7 @@
 			<return type="void" />
 			<param index="0" name="force" type="bool" />
 			<description>
-			Editor only. Fills in what a new node is missing as one undoable action: [member terrain_path] (first Terrain3D in the scene) and, if there is no area, a 10 m circle Scatter [TerrainArea] on the terrain with a new Starter profile. With [param force] it also overwrites [member terrain_path] and resets this node's settings to their defaults; existing areas and their profiles are never touched. Does nothing in a running game.
+			Editor only. Fills in what a new node is missing as one undoable action: [member terrain_path] (first Terrain3D in the scene) and, if there is no area, a 10 m circle Scatter [TerrainArea] on the terrain with a new, empty profile (add layers or pick a preset). With [param force] it also overwrites [member terrain_path] and resets this node's settings to their defaults; existing areas and their profiles are never touched. Does nothing in a running game.
 			</description>
 		</method>
 		<method name="get_last_duration_ms">
@@ -149,7 +149,7 @@
 		<method name="remove_empty_added_regions">
 			<return type="int" />
 			<description>
-				Removes the Terrain3D regions that paint areas added ([member TerrainArea.add_regions]) and that hold nothing: flat at height 0, unpainted, without instances. Returns how many. Cannot be undone.
+				Removes the Terrain3D regions that areas and paths added ([member TerrainArea.add_regions]) and that hold nothing: flat at height 0, unpainted, without instances. Returns how many. Cannot be undone.
 			</description>
 		</method>
 		<method name="get_base_height">
@@ -161,8 +161,14 @@
 		</method>
 	</methods>
 	<members>
+		<member name="data_directory" type="String" setter="set_data_directory" getter="get_data_directory" default="&quot;&quot;">
+			The folder for this node's own data files, each kind in its own subfolder: [code]scatter_records[/code] (the scatter record), [code]scatter_terrain_changes[/code] (the terrain changes, ground paint and colour), [code]scatter_paint_strokes[/code] (the strokes of its Paint areas) and [code]scatter_path_meshes[/code] (the road and water meshes of its paths). Nothing of this is kept in the scene, so the scene file stays small. Empty = the Terrain3D data directory, where they always were, or [code]res://terrain_scatter_data[/code] when the terrain data has no directory yet. Changing it moves the existing files to the new folder. Files saved by older versions, directly in the folder, move into their subfolders the next time the scene is saved. The files are written when the scene is saved, at the same moment as the terrain data, so they always describe the terrain as saved: closing a scene without saving drops both together. Keep the folder with the project. Tip: give each scene (or each TerrainScatter) its own folder, e.g. [code]res://scatter_data/main[/code]: everything it saved is then in one place, and deleting the node or the scene means deleting that one folder. Deleting a TerrainScatter does not delete its files (undo needs them). While it is empty the node shows a warning icon in the Scene dock (like Terrain3D does without a data directory); the fallback folder still works.
+		</member>
 		<member name="terrain_path" type="NodePath" setter="set_terrain_path" getter="get_terrain_path" default="NodePath(&quot;&quot;)">
 			The Terrain3D node to scatter on. A node you just added finds the first Terrain3D in the scene by itself; set it by hand if there are several.
+		</member>
+		<member name="saved_scene" type="String" setter="set_saved_scene" getter="get_saved_scene" default="&quot;&quot;">
+			Saved with the scene, not shown in the inspector: the scene file this node was last saved in. When the scene is opened or saved under another name (Save As, a duplicated scene file) while that file still holds this node's id, the scene is a copy: this node and the areas and paths saved with it take new ids and copies of their data files, so the two scenes no longer share them, and the scene is saved again with the new ids.
 		</member>
 		<member name="data_version" type="int" setter="set_data_version" getter="get_data_version" default="0">
 			Saved with the scene, not shown in the inspector: the version of the data this node was last opened with. An older plugin that finds a higher number than it knows goes read only ([method is_read_only]).
@@ -171,7 +177,7 @@
 			Read from older scenes and scripts only; not shown and never saved. As soon as the node is in the tree, a profile set here is given to every Scatter area without one (the same resource, shared) and this goes back to empty, so placement does not change.
 		</member>
 		<member name="auto_update" type="bool" setter="set_auto_update" getter="get_auto_update" default="true">
-			Re-scatter automatically when you change settings, move or reshape a volume, or sculpt or paint the terrain.
+			Re-scatter automatically when you change settings, move or reshape a volume, or sculpt or paint the terrain. Removing an area or path always takes back what it scattered, carved and painted, also with this off (only its cells are redone), and undoing the removal puts it back.
 		</member>
 		<member name="scatter_on_ready" type="bool" setter="set_scatter_on_ready" getter="get_scatter_on_ready" default="false">
 			Generate the scatter when the game starts instead of using the saved result. Slower to start; only for procedural worlds. Has no effect in the editor.
@@ -180,10 +186,16 @@
 			Read from older scenes and scripts only; not shown and never saved. When it was on, the old [member profile] was scattered over the whole terrain if no Scatter area existed; on load that becomes a Scatter area named WholeTerrain over every terrain region (no edge falloff) holding that profile, which scatters the same.
 		</member>
 		<member name="pause_updates" type="bool" setter="set_pause_updates" getter="get_pause_updates" default="false">
-			Hold all automatic re-scattering. Edits are remembered; when you turn this off, everything that changed is re-scattered once at full density. Work already queued finishes, and [code]scatter_all_now[/code] still works while paused. The node shows a warning icon while this is on so it is not forgotten.
+			Hold all automatic re-scattering. Edits are remembered; when you turn this off, everything that changed is re-scattered once at full density. Work already queued finishes, and [code]scatter_all_now[/code] still works while paused. The node shows a warning icon while this is on so it is not forgotten. Removing an area or path still takes back what it made right away.
 		</member>
 		<member name="preview_while_dragging" type="bool" setter="set_preview_while_dragging" getter="get_preview_while_dragging" default="true">
-			While you drag a slider or a volume handle (changes arriving less than about 0.35 s apart), scatter at [member preview_density] so the view stays responsive. When you stop for [member preview_settle_seconds], the affected cells are scattered again at full density. A single edit is never previewed. Preview placement differs from the final one because the candidate grid changes with density.
+			While you drag a slider (or an area, with [member area_preview_while_dragging] on; changes arriving less than about 0.35 s apart), scatter at [member preview_density] so the view stays responsive. When you stop for [member preview_settle_seconds], the affected cells are scattered again at full density. A single edit is never previewed. Preview placement differs from the final one because the candidate grid changes with density.
+		</member>
+		<member name="area_preview_while_dragging" type="bool" setter="set_area_preview_while_dragging" getter="get_area_preview_while_dragging" default="false">
+			Update an area or path live while you move, resize or reshape it (its handles, the move gizmo, its sliders). Off: what it scatters, cuts or paints is redone once, when you stop for [member debounce_seconds], so the drag stays smooth. On: it keeps updating while you drag, at [member preview_density] when [member preview_while_dragging] is on. A paint area's update rebuilds a copy of the whole terrain (all regions, with every path carved again), which takes a few hundred milliseconds on a large terrain.
+		</member>
+		<member name="paint_preview_while_dragging" type="bool" setter="set_paint_preview_while_dragging" getter="get_paint_preview_while_dragging" default="false">
+			Deprecated, use [member area_preview_while_dragging] (this was its first name, for paint areas only).
 		</member>
 		<member name="preview_density" type="float" setter="set_preview_density" getter="get_preview_density" default="0.25">
 			Fraction of every layer's [code]density[/code] used for previews. 0.25 means a quarter of the candidates. Spacing, slope, texture and avoid rules still apply.
@@ -220,7 +232,7 @@
 			Button. Keeps the terrain exactly as it is now, forgets this node's record of its changes and turns [member terrain_changes] off: the mounds become part of your terrain and are no longer moved or removed. One undo step.
 		</member>
 		<member name="clear_on_delete" type="bool" setter="set_clear_on_delete" getter="get_clear_on_delete" default="true">
-			When you delete this node in the editor, remove everything it scattered: every mesh ID its layers own (and every ID in its scatter record) is cleared from the terrain, hand-painted instances of those IDs included. Ctrl+Z brings the node back and scatters again. Moving the node, dragging it to another parent, switching or closing the scene do not clear anything. Turn off to keep the instances when the node is deleted. Editor only; a running game never clears. Save the terrain data afterwards to keep the change.
+			When you delete this node in the editor, remove everything it scattered: every mesh ID its layers own (and every ID in its scatter record) is cleared from the terrain, hand-painted instances of those IDs included. Ctrl+Z brings the node back and scatters again. Moving the node, dragging it to another parent, switching or closing the scene do not clear anything. Turn off to keep the instances when the node is deleted. Editor only; a running game never clears. Save the scene afterwards to keep the change (the terrain and this node's files are saved together). Scattered instances that no area explains any more, for example from an area deleted while the scene was then closed, are found and cleared when the scene is opened.
 		</member>
 		<member name="reset_to_defaults_now" type="Callable" setter="" getter="get_btn_reset_defaults">
 			Press to run [method apply_setup] with force: re-detects the Terrain3D node, replaces [member profile] with the starter profile and resets this node's settings. Existing volumes stay. Ctrl+Z undoes it.
@@ -232,7 +244,7 @@
 			Press to remove everything the scatter placed (all mesh IDs used by any layer). Instances of other mesh IDs, such as hand-painted ones, stay. Streamed layers ([member ScatterLayer.stream_near_camera]) are hidden until the next Scatter all.
 		</member>
 		<member name="added_regions" type="Array" setter="set_added_regions" getter="get_added_regions" default="[]">
-			Regions that paint areas of this node added.
+			Regions that areas and paths of this node added ([member TerrainArea.add_regions]).
 		</member>
 		<member name="stream_cleared" type="bool" setter="set_stream_cleared" getter="get_stream_cleared" default="false">
 			Saved state, not shown in the inspector. [code]true[/code] after [method clear_all]: layers with [member ScatterLayer.stream_near_camera] are not drawn, in the editor and in a game, until the next scatter run finishes (Scatter all, or a re-scatter after an edit). Undo of Clear all brings them back.

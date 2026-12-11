@@ -62,7 +62,7 @@
 			<param index="1" name="points" type="PackedVector3Array" />
 			<param index="2" name="settings" type="Dictionary" default="{}" />
 			<description>
-				Adds a paint stroke with one stamp per world position in [param points]. [param tool]: 0 Raise, 1 Lower, 2 Smooth, 3 Height, 4 Slope, 5 Paint texture, 6 Spray texture, 7 Autoshader, 8 Color, 9 Wetness, 10 Holes, 11 Navigation. [param settings] keys (all optional): [code]size[/code], [code]strength[/code] (1 = 100 %, may be higher), [code]gamma[/code], [code]brush[/code] (file name), [code]rotation[/code], [code]height[/code], [code]subtract[/code], [code]texture[/code], [code]color[/code], [code]wetness[/code] (-1 to 1), [code]slope_from[/code], [code]slope_to[/code]. Not an undo step by itself.
+				Adds a paint stroke with one stamp per world position in [param points]. [param tool]: 0 Raise, 1 Lower, 2 Smooth, 3 Height, 4 Slope, 5 Paint texture, 6 Spray texture, 7 Autoshader, 8 Color, 9 Wetness, 10 Holes, 11 Navigation. [param settings] keys (all optional): [code]size[/code], [code]strength[/code] (1 = 100 %, may be higher), [code]gamma[/code], [code]brush[/code] (file name), [code]rotation[/code], [code]height[/code], [code]subtract[/code], [code]texture[/code], [code]color[/code], [code]wetness[/code] (-1 to 1), [code]slope_from[/code], [code]slope_to[/code]. The stroke goes into [member active_paint_layer]. Not an undo step by itself.
 			</description>
 		</method>
 		<method name="clear_strokes">
@@ -140,6 +140,30 @@
 		<member name="also_block_scatter" type="bool" setter="set_also_block_scatter" getter="get_also_block_scatter" default="false">
 			Protect terrain only. Also acts as a Hole: nothing is scattered inside.
 		</member>
+		<member name="protect_strength" type="float" setter="set_protect_strength" getter="get_protect_strength" default="1.0">
+			Protect terrain only. How much of the terrain changes (mounds, dips, paths, ground paint) the area holds back: 1 = all of them, 0.5 = they come through at half strength, 0 = none. Lower it to let a road or a mound soften the sculpted ground a little instead of stopping at it.
+		</member>
+		<member name="perimeter_falloff" type="float" setter="set_perimeter_falloff" getter="get_perimeter_falloff" default="0.0">
+			Hole (and Protect terrain with [member also_block_scatter]). Metres along the outline over which the scatter fades out, so a clearing ends in a natural fringe instead of a sharp line. 0 = a hard edge. Where the band lies is [member perimeter_position]; its shape is [member perimeter_curve].
+		</member>
+		<member name="perimeter_position" type="int" setter="set_perimeter_position" getter="get_perimeter_position" default="0">
+			Hole and Protect terrain. Where the perimeter band ([member perimeter_falloff] for a hole, [member feather] for protect) lies: [b]Inside[/b] the outline (the outline is where the thinning starts), [b]Centered[/b] on it, or [b]Outside[/b] it (the area stays fully clear as drawn and the scatter thins out on its way in).
+		</member>
+		<member name="perimeter_curve" type="float" setter="set_perimeter_curve" getter="get_perimeter_curve" default="1.0">
+			Hole and Protect terrain. The shape of the fade across the perimeter band. 1 = an even fade; higher = the scatter (or the protection) stays almost unchanged into the band and drops near its far side; between 0 and 1 = it drops right at the start of the band; negative = an S-shaped fade.
+		</member>
+		<member name="perimeter_inside_density" type="float" setter="set_perimeter_inside_density" getter="get_perimeter_inside_density" default="0.0">
+			Hole (and Protect terrain with [member also_block_scatter]). How much of the scatter stays inside the hole: 0 = nothing (a clearing), 0.25 = a quarter of it (a thinned stand). The band fades from full density to this.
+		</member>
+		<member name="perimeter_scale" type="float" setter="set_perimeter_scale" getter="get_perimeter_scale" default="1.0">
+			Hole (and Protect terrain with [member also_block_scatter]). The size of the instances at the inner side of the perimeter band and inside the hole, as a multiple of their normal size: 0.5 = half as big. The size changes gradually across the band, so trees get smaller toward a clearing. 1 = no change.
+		</member>
+		<member name="perimeter_noise" type="float" setter="set_perimeter_noise" getter="get_perimeter_noise" default="0.0">
+			Hole and Protect terrain. Metres the perimeter wobbles in and out, so the edge of a clearing (or of the protection) follows a natural line instead of the drawn one. Works with a hard edge too.
+		</member>
+		<member name="perimeter_noise_scale" type="float" setter="set_perimeter_noise_scale" getter="get_perimeter_noise_scale" default="8.0">
+			Hole and Protect terrain. The size of the wobbles of [member perimeter_noise], in metres: small = a ragged edge, large = broad bays and points.
+		</member>
 		<member name="affect_all_layers" type="bool" setter="set_affect_all_layers" getter="get_affect_all_layers" default="true">
 			Hole, Protect terrain and Patch. On: the area affects every layer. Off: only the layers ticked in [member affected_layers].
 		</member>
@@ -153,7 +177,7 @@
 			Scatter and Patch. Distance in metres over which density fades to zero toward the edge. 0 = hard edge. In a Patch, the replaced layers fade out over the same distance, so the two blend.
 		</member>
 <member name="profile" type="ScatterProfile" setter="set_profile" getter="get_profile" default="null">
-			Scatter: the layers scattered inside this shape. Every Scatter area has its own (a new one added in the editor gets a new Starter profile; one undo step); empty = it scatters nothing and shows a warning. Several areas can share one profile: they then scatter the same layers, and editing it changes all of them (use Make Unique in the inspector to split one off). Patch: the layers scattered in place of the removed ones; empty = the patch only removes.
+			Scatter: the layers scattered inside this shape. Every Scatter area has its own (a new one added in the editor gets a new, empty profile: add layers or pick a preset; one undo step); empty = it scatters nothing and shows a warning. Several areas can share one profile: they then scatter the same layers, and editing it changes all of them (use Make Unique in the inspector to split one off). Patch: the layers scattered in place of the removed ones; empty = the patch only removes.
 		</member>
 		<member name="scatter_node" type="NodePath" setter="set_scatter_node" getter="get_scatter_node" default="NodePath(&quot;&quot;)">
 			The [TerrainScatter] this volume belongs to. Empty = the nearest TerrainScatter above it in the scene tree (the usual case). Set it to keep a volume elsewhere in the scene, or to give a volume that sits under one TerrainScatter to another one.
@@ -170,6 +194,15 @@
 		<member name="baked_bounds" type="AABB" setter="set_baked_bounds" getter="get_baked_bounds" default="AABB(0, 0, 0, 0, 0, 0)">
 			Internal. The footprint this volume last scattered, so moving or shrinking it can clear what it left behind.
 		</member>
+		<member name="active_paint_layer" type="int" setter="set_active_paint_layer" getter="get_active_paint_layer" default="0">
+			Paint mode, with [member paint_layers]: the layer new strokes go into (the index in the list). Also in the paint panel's Layer list.
+		</member>
+		<member name="paint_layers_checked" type="bool" setter="set_paint_layers_checked" getter="get_paint_layers_checked" default="false">
+			Set by the area, not shown: its strokes all have layers, so an empty [member paint_layers] means every layer was removed (nothing applies) rather than an area from before layers (all strokes apply).
+		</member>
+		<member name="paint_layers" type="Array" setter="set_paint_layers" getter="get_paint_layers" default="[]">
+			Paint mode: [ScatterPaintLayer]s, each a group of strokes that can be turned off, repeated ([member ScatterPaintLayer.stamps]) or scaled ([member ScatterPaintLayer.strength]). Add one with [b]Add Element[/b]; new strokes go into [member active_paint_layer]. Layers apply in list order. Painting into an area without layers adds "Layer 1" first (in the same undo step). An area painted before there were layers gets a "Layer 1" holding its strokes when the scene opens (same result as before). Removing a layer removes its strokes, the last one too: until the scene is saved, undo brings them back. A layer added meanwhile never takes over a removed layer's strokes. [b]Collapse strokes[/b] puts its result into a new first layer, "Collapsed", and keeps the strokes of layers that are off.
+		</member>
 		<member name="amount" type="float" setter="set_amount" getter="get_amount" default="1.0">
 			Scales what this area does to the heights: 1 as painted, 0.5 half, 0 off, -1 upside down (hills become pits). The slider goes from -10 to 10; type a larger value to go further (up to 1000): a stroke that raises the ground 5 m becomes a 150 m mountain at 30, steeper in the same proportion. Paint strokes are not scaled.
 		</member>
@@ -183,7 +216,7 @@
 			Protect terrain areas also hold back this area. Off by default: sculpting is deliberate.
 		</member>
 		<member name="add_regions" type="bool" setter="set_add_regions" getter="get_add_regions" default="false">
-			Adds the Terrain3D regions that strokes and fills need. Use Remove empty added regions on the [TerrainScatter] to take unused ones away.
+			Adds the Terrain3D regions the outline touches, in every mode (on a [TerrainPath]: those its full width reaches, shoulders included; on a Paint area, when strokes are not clipped to the outline, also those the strokes reach past it), also while you move, scale or reshape it: new regions start flat at height 0. Works in the editor; the regions are saved with the terrain. Off by default. Use Remove empty added regions on the [TerrainScatter] to take unused ones away. At most 256 missing regions are added at once (a 4 km square with 256 m regions); beyond that a warning says how many would be needed.
 		</member>
 		<member name="fill_tool" type="int" setter="set_fill_tool" getter="get_fill_tool" default="0">
 			One operation over the whole outline, before the strokes.
@@ -207,7 +240,13 @@
 			How far the strokes were moved with the outline's centre handle (local X and Z).
 		</member>
 		<member name="strokes" type="Array" setter="set_strokes" getter="get_strokes" default="[]">
-			The strokes, one [PackedByteArray] each. Edit them by painting or with [method add_stroke].
+			The strokes, one [PackedByteArray] each. Edit them by painting or with [method add_stroke]. When the TerrainScatter has a data folder ([member TerrainScatter.data_directory], or the Terrain3D data directory), they are saved in [code]scatter_strokes_&lt;area_uid&gt;.dat[/code] there when the scene is saved, not in the scene: collapsed strokes can be hundreds of megabytes as scene text.
+		</member>
+		<member name="area_uid" type="String" setter="set_area_uid" getter="get_area_uid" default="&quot;&quot;">
+			Names this area's data files (its strokes; for a path, its mesh). Set when they are first saved; a copy of the area, or of the scene it is saved in, gets its own.
+		</member>
+		<member name="strokes_in_file" type="bool" setter="set_strokes_in_file" getter="get_strokes_in_file" default="false">
+			Whether the saved scene keeps this area's strokes in its strokes file (see [member strokes]).
 		</member>
 		<member name="wind_direction" type="float" setter="set_wind_direction" getter="get_wind_direction" default="0.0">
 			Scatter and Patch. The compass direction the wind comes from, in degrees: 0 from the north (-Z), 90 from the east (+X), 180 from the south, -90 from the west (the same as Sky3D's [code]wind_direction[/code]). Moves this area's layers with [member ScatterLayer.wind_enabled]; a change shows at once, without re-scattering. Read only while [member wind_follow_sky3d] is on.

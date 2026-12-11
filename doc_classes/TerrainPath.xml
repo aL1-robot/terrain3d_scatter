@@ -47,6 +47,12 @@
 				The water of this river at a world position (water meshes only): [code]in_water[/code] (bool), [code]level[/code] (the surface height), [code]depth[/code] (m, surface to ground) and [code]current[/code] (Vector3, m/s, slower toward the banks). The level is the simulated one once the river was simulated. Use it for footsteps, buoyancy or swimming.
 			</description>
 		</method>
+		<method name="get_spray_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Where this river's spray effect is placed: [code]instances[/code] (copies of [member water_spray_scene]), [code]points[/code] (PackedVector3Array: where the water sprays, strongest first) and [code]strengths[/code] (PackedFloat32Array, 0..1). Empty without a spray scene.
+			</description>
+		</method>
 		<method name="get_centerline" qualifiers="const">
 			<return type="PackedVector3Array" />
 			<param index="0" name="spacing" type="float" default="1.0" />
@@ -92,7 +98,7 @@
 	</methods>
 	<members>
 		<member name="path_mode" type="int" setter="set_path_mode" getter="get_path_mode" default="0">
-			[b]Road[/b] (0): flat ([member depth] 0), heights follow the terrain smoothed. [b]River[/b] (1): sets [member depth] to 1.5 m if it was 0 and turns [member downhill] on. [b]Custom[/b] (2): changes nothing. Picking a mode is only a starting point; every value stays editable.
+			[b]Road[/b] (0): flat ([member depth] 0), heights follow the terrain smoothed. [b]River[/b] (1): sets [member depth] to 1.5 m if it was 0, turns [member downhill] on and, when the water colour is Material, sets [member water_preset] to Clear stream. [b]Custom[/b] (2): changes nothing. Picking a mode is only a starting point; every value stays editable.
 		</member>
 		<member name="width" type="float" setter="set_width" getter="get_width" default="4.0">
 			Metres: width of the flat part (the road surface, the river channel).
@@ -246,12 +252,13 @@
 		</member>
 		<member name="water_level" type="float" setter="set_water_level" getter="get_water_level" default="1.0">
 			Water: height of the surface above the river bed (the carved centre). Keep it below [member depth] so the banks hold it.
+			Without a simulation the water also ponds behind every rise of the bed (a pool is flat up to its outlet, never over the lower bank), never runs uphill, and goes over a step or fall as a jet or a thin sheet down the face into the pool below.
 		</member>
 		<member name="mesh_extra_width" type="float" setter="set_mesh_extra_width" getter="get_mesh_extra_width" default="0.3">
 			Road: extra width beyond the flat part on each side. Water: how far the surface reaches under the banks, so no gap shows.
 		</member>
 		<member name="mesh_spacing" type="float" setter="set_mesh_spacing" getter="get_mesh_spacing" default="1.0">
-			Metres along the path between mesh rows. Smaller = follows curves and bumps more closely, more vertices.
+			Metres along the path between mesh rows. Smaller = follows curves and bumps more closely, more vertices. Steps and falls of water that isn't simulated get rows of their own (about 0.2 m apart) whatever this is.
 		</member>
 		<member name="mesh_cross_segments" type="int" setter="set_mesh_cross_segments" getter="get_mesh_cross_segments" default="6">
 			Segments across the path. A road needs a few to follow a crowned or uneven bed; water is flat across.
@@ -269,13 +276,14 @@
 			Rivers only. How much the bed leans in bends, as a real river's does: the outer bank is scoured up to 50 % deeper with a steeper bank, the inner bank rises into a shallow point bar (gravel that may stand out of the water). How much a bend leans also depends on how tight it is for the river's width: fully at a radius of 2.5 widths, a quarter at 10 widths, not at all on straight reaches. The centre line keeps its depth, so the water level does not change. [code]0[/code] = the same cross-section all along. Simulate again after changing it.
 		</member>
 		<member name="bank_angle" type="float" setter="set_bank_angle" getter="get_bank_angle" default="40.0">
-			Degrees. The ground beside the path is never steeper than this: where the height difference to your terrain is large, the shoulder widens (a cut is laid back, an embankment spreads out), still with a soft profile. About 35 to 45 degrees is what loose ground holds. 0 = off (the shoulder width alone, which can give near-vertical walls).
+			Degrees. The ground beside the path is never steeper than this: where the height difference to your terrain is large, the shoulder widens (a cut is laid back, an embankment spreads out), still with a soft profile. About 35 to 45 degrees is what loose ground holds. The channel's own walls (from the bed up to its edge) are held to it too: on a narrow, deep channel the wall is laid back outward, so the bed keeps its width and depth and the channel gets a little wider at the top, instead of a vertical face whose texture a heightmap terrain stretches. Walls already gentler than this are unchanged. 0 = off (the shoulder width alone, which can give near-vertical walls).
 		</member>
 		<member name="steep_narrowing" type="float" setter="set_steep_narrowing" getter="get_steep_narrowing" default="0.0">
 			Narrower on steep stretches: width x 1 / (1 + steep_narrowing x 2 x grade). At 1, a 25 % grade gives two thirds of the width. Choosing River sets 0.5.
 		</member>
 		<member name="water_preset" type="int" setter="set_water_preset" getter="get_water_preset" default="0">
 			Colour of this river (Water surface with the addon's river shader). [b]Material[/b]: the material's own colour. [b]Clear stream[/b] (no tint: the bed in its own colours, a little darker with depth), [b]Turquoise (glacial)[/b], [b]Green river[/b], [b]Dark forest creek[/b] (tea-brown), [b]Muddy[/b]: presets of absorption, scatter colour and turbidity. [b]Custom[/b]: [member water_absorption_red], [member water_absorption_green], [member water_absorption_blue], [member water_scatter_color] and [member water_turbidity] (choosing a preset first fills them in).
+			A path made a [b]River[/b] in the editor starts with [b]Clear stream[/b] (when it was on Material); rivers already saved keep their colour, and a river's branches take its colour.
 		</member>
 		<member name="water_absorption" type="Vector3" setter="set_water_absorption" getter="get_water_absorption" default="Vector3(0.42, 0.11, 0.075)">
 			Replaced by [member water_absorption_red], [member water_absorption_green] and [member water_absorption_blue] (x, y, z). Not shown or saved; scenes saved with it still load into the three.
@@ -313,17 +321,31 @@
 		<member name="water_foam" type="float" setter="set_water_foam" getter="get_water_foam" default="1.0">
 			Multiplier on the foam in shallow water.
 		</member>
+		<member name="water_fall_speed" type="float" setter="set_water_fall_speed" getter="get_water_fall_speed" default="1.0">
+			Multiplier on how fast the water is drawn where it drops: small steps, chutes and the faces of falls (where the surface is steeper than about 20 degrees, fully from about 40). 1 = the simulated speed (on a step: the speed it gains falling); 2 = twice as fast. Also speeds up the falling strands on steep faces. Changes show at once, without a new simulation. Looks only: the simulation and the water's push on objects are unchanged.
+		</member>
+		<member name="water_foam_lifetime" type="float" setter="set_water_foam_lifetime" getter="get_water_foam_lifetime" default="5.0">
+			Seconds the foam carried by the current lasts after the water broke (below rapids, falls and jumps). It is densest where it is made and thins out until it is gone at this age, so it trails about lifetime x current speed downstream: 5 s on a 2 m/s current is about 10 m, mostly in the first few metres. Foam on fresh water bursts within seconds. About 14 s looks as rivers did before this setting; 0 removes carried foam. Simulated rivers only (fixed-level water has no carried foam). Changes show at once, without a new simulation, also on rivers simulated with older versions.
+		</member>
 		<member name="water_rapids" type="float" setter="set_water_rapids" getter="get_water_rapids" default="1.0">
 			Multiplier on the whitewater on steep or fast stretches.
 		</member>
-		<member name="water_refraction" type="float" setter="set_water_refraction" getter="get_water_refraction" default="1.0">
-			Multiplier on how much the waves bend the view of the bed.
+		<member name="water_refraction" type="float" setter="set_water_refraction" getter="get_water_refraction" default="1.333">
+			Index of refraction of this river's water, for the addon's river shader: 1.333 is fresh water (20 °C), 1.0 bends nothing and reflects nothing. It sets how the waves bend the view of the bed (physical: the bed shifts by about depth × wave slope × 0.25, a few centimetres in a knee-deep stream) and how much the surface reflects (Fresnel). Up to 0.9.0 this was a multiplier (1 = the material's value); a value saved then is now read as the index (below 1 = no refraction).
 		</member>
 		<member name="water_reflectivity" type="float" setter="set_water_reflectivity" getter="get_water_reflectivity" default="1.0">
 			Multiplier on the reflections (Fresnel).
 		</member>
 		<member name="water_caustics" type="float" setter="set_water_caustics" getter="get_water_caustics" default="1.0">
 			Multiplier on the light patterns on the bed.
+		</member>
+		<member name="water_spray_scene" type="PackedScene" setter="set_water_spray_scene" getter="get_water_spray_scene">
+			Your own spray effect (for example a scene with a [GPUParticles3D] of mist or splashes), placed by the plugin wherever this river's water sprays: at the foot of falls and steps, down chutes and over the strongest whitewater (jumps, standing waves). Empty (the default) = no spray; the plugin has no spray effect of its own. The root of the scene must be a [Node3D]; author the effect at the origin, rising along +Y, with the current running toward -Z (each copy is turned so -Z points downstream).
+			Where: read from the water mesh, the way Blender's whitewater (Ihmsen et al. 2012) weighs energy against torn-up water: fast water (from about 1.5 m/s, fully at 5 m/s, or the speed it gains falling down a steep face) that drops steeply or breaks. Calm and slow water gets none. Works for simulated and fixed-level water, also rivers simulated with older versions, without a new simulation.
+			Each copy: particle nodes in it (anything with [code]amount_ratio[/code]) emit 25 % to 100 % of their amount by how strongly the water sprays there; the root has the metadata [code]spray_strength[/code] (0..1), [code]spray_speed[/code] (m/s) and [code]spray_radius[/code] (m) for your own scripts ([code]@tool[/code] scripts also run in the editor). The copies are internal children of the path: not saved and not listed in the Scene dock. After editing the effect's scene file, set it again (or reopen the scene) to see the change. Cost: what your effect costs, times the number of copies ([method get_spray_stats]); at most 64 per river.
+		</member>
+		<member name="water_spray_spacing" type="float" setter="set_water_spray_spacing" getter="get_water_spray_spacing" default="4.0">
+			Metres between copies of [member water_spray_scene]: nearby spraying water is gathered into one copy. Larger = fewer, bigger effects (a 20 m wide fall with 4 m gets about 5 copies along its foot). Has no effect without a spray scene.
 		</member>
 		<member name="water_shore_softness" type="float" setter="set_water_shore_softness" getter="get_water_shore_softness" default="1.0">
 			Multiplier on how softly the water fades in where it meets the ground.
@@ -452,12 +474,12 @@
 			The simulated water level along the centre line, every metre (used by the bank check).
 		</member>
 		<member name="surface_mesh" type="ArrayMesh" setter="set_surface_mesh" getter="get_surface_mesh">
-			The road or water mesh, saved with the scene so a game shows it without rebuilding.
+			The road or water mesh, saved with the scene so a game shows it without rebuilding. With a data folder ([member TerrainScatter.data_directory], or the Terrain3D data directory) it is written to [code]scatter_mesh_&lt;id&gt;.res[/code] there when the scene is saved, and the scene only refers to that file (a simulated river's mesh would otherwise be about half a megabyte of scene text). Godot loads it with the scene, in the editor and in a game, and an export includes it. Keep the file with the scene.
 		</member>
 		<member name="sim_in_master" type="bool" setter="set_sim_in_master" getter="get_sim_in_master" default="false">
 			A branch whose simulated water is drawn by its main river's mesh (saved with the scene).
 		</member>
-		<member name="bed_shape" type="int" setter="set_bed_shape" getter="get_bed_shape" default="0">
+		<member name="bed_shape" type="int" setter="set_bed_shape" getter="get_bed_shape" default="1">
 			Cross-section of the channel when [member bank_curve] is empty. [b]Bowl[/b]: deepest in the middle, rising all the way to the edges; shallow water runs down the middle only. [b]Flat[/b]: a natural river bed, full depth across 70 % of the width, then the banks; even shallow, fast water spreads across the whole width.
 		</member>
 		<member name="sound_bus" type="StringName" setter="set_sound_bus" getter="get_sound_bus" default="&amp;&quot;Master&quot;">

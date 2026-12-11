@@ -194,6 +194,7 @@ void TerrainScatter::_ready() {
 	if (data_version > T3DS_DATA_VERSION) refuse_writes();
 	else data_version = T3DS_DATA_VERSION;
 	ensure_uid(); // D7
+	if (Engine::get_singleton()->is_editor_hint()) check_scene_copy(false); // 0.9.0: a copy of another scene file?
 	set_process(true);
 	connect_terrain();
 	connect_volumes();
@@ -478,13 +479,15 @@ void TerrainScatter::apply_setup(bool p_force) {
 		summary.push_back("settings reset");
 	}
 
-	// 3. A 10 m circle Scatter area with a Starter profile (Phase 4 A1: profiles live on the areas), only if there is none
+	// 3. A 10 m circle Scatter area with its own empty profile (Phase 4 A1: profiles live on the areas; A1b: no preset
+	// layers, the user adds layers or picks a preset), only if there is none
 	if (find_volumes().empty()) {
 		TerrainArea *vol = memnew(TerrainArea);
 		vol->set_name("TerrainArea");
 		vol->set_shape_radius(10.f);
-		vol->set_profile(make_starter_profile(terrain));
-		warn_starter_meshes(vol->get_profile());
+		Ref<ScatterProfile> empty_profile;
+		empty_profile.instantiate();
+		vol->set_profile(empty_profile);
 		// where the editor camera looks at the terrain; else this node's origin when that is over the terrain; else the
 		// middle of the first terrain region
 		if (terrain) {
@@ -516,7 +519,7 @@ void TerrainScatter::apply_setup(bool p_force) {
 			add_child(vol, true);
 			vol->set_owner(root);
 		}
-		summary.push_back("10 m circle area with a starter profile");
+		summary.push_back("10 m circle area with an empty profile");
 		new_volume = vol;
 	}
 
@@ -861,11 +864,78 @@ void TerrainScatter::ensure_uid() {
 	scatter_uid = String::num_uint64(sc::splitmix64(a), 16).lpad(16, "0");
 }
 
+// The scene file this node is stored in (the scene that owns it; "" while that scene was never saved).
+String TerrainScatter::own_scene_path() const {
+	const Node *o = get_owner();
+	if (!o && is_inside_tree() && get_tree()) o = get_tree()->get_edited_scene_root();
+	return o ? o->get_scene_file_path() : String();
+}
+
+void TerrainScatter::check_scene_copy(bool p_after_save) {
+	if (!Engine::get_singleton()->is_editor_hint() || !is_inside_tree() || is_read_only()) return;
+	const String cur = own_scene_path();
+	if (cur.is_empty()) return;
+	if (saved_scene.is_empty() || saved_scene == cur) {
+		saved_scene = cur; // (an older scene: known from now on)
+		return;
+	}
+	// another name: a copy only if the other file is still there and still has this node's id (else it was moved or renamed)
+	bool copy = FileAccess::file_exists(saved_scene) && !scatter_uid.is_empty();
+	if (copy && saved_scene.get_extension() == "tscn") copy = FileAccess::get_file_as_string(saved_scene).contains(String("scatter_uid = \"") + scatter_uid + "\"");
+	if (!copy) {
+		saved_scene = cur;
+		return;
+	}
+	become_copy(saved_scene);
+	saved_scene = cur;
+	EditorInterface *ei = EditorInterface::get_singleton();
+	if (p_after_save && ei && ei->get_edited_scene_root() == get_owner()) ei->call_deferred("save_scene"); // keep the new ids
+	else if (ei) ei->call_deferred("mark_scene_as_unsaved");
+}
+
+// New ids for this node and the areas and paths saved in the same scene, each with a copy of its data files, so the
+// original scene and this copy no longer share them. Path meshes are copied by their next save (write_mesh_file).
+void TerrainScatter::become_copy(const String &p_original) {
+	flush_data_files(); // what is in memory goes to the files being copied (this runs as the scene is saved)
+	auto new_id = [&](uint64_t p_salt) {
+		const uint64_t a = Time::get_singleton()->get_ticks_usec() ^ ((uint64_t)UtilityFunctions::randi() << 20) ^ (uint64_t)get_instance_id() ^ (p_salt << 7);
+		return String::num_uint64(sc::splitmix64(a), 16).lpad(16, "0");
+	};
+	int copied = 0;
+	auto copy_file = [&](const String &p_from, const String &p_to) {
+		if (p_from.is_empty() || p_to.is_empty() || p_from == p_to || !FileAccess::file_exists(p_from)) return;
+		DirAccess::make_dir_recursive_absolute(p_to.get_base_dir());
+		if (DirAccess::copy_absolute(p_from, p_to) == OK) copied++;
+		else UtilityFunctions::push_warning(String("TerrainScatter: could not copy '") + p_from + "' to '" + p_to + "'.");
+	};
+	const String rec = get_record_path(), dl = get_delta_path(), pt = get_paint_path(), cl = get_color_path();
+	scatter_uid = new_id(1);
+	copy_file(rec, get_record_path());
+	copy_file(dl, get_delta_path());
+	copy_file(pt, get_paint_path());
+	copy_file(cl, get_color_path());
+	int areas = 0;
+	for (TerrainArea *v : find_shapes()) { // areas and paths
+		if (v->get_area_uid().is_empty() || v->get_owner() != get_owner()) continue; // (in another scene file: not copied)
+		const String from = get_strokes_path(v->get_area_uid());
+		v->set_area_uid(new_id(2 + (uint64_t)areas++));
+		copy_file(from, get_strokes_path(v->get_area_uid()));
+	}
+	UtilityFunctions::print(String("TerrainScatter '") + String(get_name()) + "': this scene is a copy of " + p_original + ", so it got its own data ids (" +
+			String::num_int64(areas) + " area(s) and path(s)) and copies of " + String::num_int64(copied) +
+			" data file(s); the two scenes no longer share them. If both use the same Terrain3D data directory they still share the terrain itself.");
+}
+
 // Yellow warning icon in the scene tree (hover for the text). Needs no editor plugin.
 PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 	PackedStringArray w;
 	if (!is_inside_tree()) return w;
 	if (!get_terrain()) w.push_back("terrain_path must point to a Terrain3D node.");
+	// Same warning as Terrain3D's: the fallback folder works, but this node's files are easy to lose track of there.
+	if (data_directory.is_empty()) {
+		w.push_back(String("No data directory specified. This node's data files go to ") + get_data_dir() +
+				" for now. Select a directory in data_directory (e.g. res://scatter_data/main) then save the scene.");
+	}
 	std::vector<TerrainArea *> vols = find_volumes();
 	int positive = 0;
 	int sculpts = 0; // E1
@@ -1000,12 +1070,14 @@ void TerrainScatter::track_owned_ids() {
 void TerrainScatter::on_settings_changed() {
 	if (!is_inside_tree()) return; // property loading before the node enters the tree
 	stream_kick = 0.f; // S1: show the change in the stream without waiting for the whole re-scatter
+	// First, whatever the change: a rule or layer just added (to a streamed layer too) must be listened to, or editing
+	// it later changes nothing until the scene is reopened.
+	resync_watchers();
 	if (settings_change_is_stream_only()) { // S2: only streamed layers (and streamed ones that follow them) changed
 		if (debug_log) UtilityFunctions::print("TerrainScatter: only streamed layers changed; the stored layers are left as they are.");
 		return;
 	}
 	if (auto_update) track_owned_ids(); // with auto_update off nothing re-scatters, so nothing could be cleared yet
-	resync_watchers();
 	if (!auto_update) return;
 	mark_dirty_all("settings changed");
 }
@@ -1035,6 +1107,28 @@ void TerrainScatter::leave_preview() {
 	for (const auto &c : preview_cells) queue_cell(c.first, c.second);
 	if (debug_log) UtilityFunctions::print("TerrainScatter: settled, re-scattering ", (int64_t)preview_cells.size(), " preview cell(s) at full density.");
 	preview_cells.clear();
+}
+
+int TerrainScatter::add_needed_regions() {
+	if (refuse_writes()) return 0;
+	// While an area is dragged, every step would add the regions under it (and the terrain would grow along the whole
+	// path of the drag): wait until it stops.
+	const uint64_t now = Time::get_singleton()->get_ticks_usec();
+	const bool dragging = change_streak >= DRAG_MIN_STREAK && (now - last_change_usec) < DRAG_WINDOW_USEC;
+	int added = 0;
+	bool wanted = false;
+	for (TerrainArea *v : find_shapes()) { // every mode and paths: scatter, holes, patches and roads need ground too
+		if (!v->get_enabled() || !v->get_add_regions()) continue;
+		wanted = true;
+		if (!dragging) added += sculpt_add_regions_for(v);
+	}
+	regions_after_drag = wanted && dragging;
+	if (added > 0) {
+		Object *data = get_data(get_terrain());
+		if (data) data->call("update_maps", 3 /* TYPE_MAX */, true, false);
+		if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': added ", added, " region(s) under areas with add_regions.");
+	}
+	return added;
 }
 
 void TerrainScatter::set_pause_updates(bool v) {
@@ -1116,6 +1210,7 @@ void TerrainScatter::track_volumes() {
 		if (v->is_scatter()) collect_owned_ids(v->get_profile().is_valid() ? v->get_profile() : profile, rec.mesh_ids);
 		else if (v->is_patch()) collect_owned_ids(v->get_profile(), rec.mesh_ids);
 		rec.mode = v->get_mode();
+		if (removed_shape_ids.erase(id)) mark_removed_cells(cells_of(rec.bounds.grow(ground_reach)), "a removed area came back"); // N1 (undo)
 		if (volume_records.find(id) == volume_records.end() && volumes_initialized) {
 			appeared = true;
 			if (v->is_protect() && editor && auto_update) dirty_other_nodes(cells_of(rec.bounds), "a protect-terrain area was added"); // D5
@@ -1124,20 +1219,23 @@ void TerrainScatter::track_volumes() {
 	}
 
 	reconcile_ground();
+	reconcile_instances(); // N1
 	bool removed = false;
 	for (auto it = volume_records.begin(); it != volume_records.end();) {
 		if (alive.count(it->first)) {
 			++it;
 			continue;
 		}
-		if (editor && auto_update && terrain && it->second.bounds.size != Vector3()) {
+		if (editor && terrain && it->second.bounds.size != Vector3()) { // N1: whatever auto_update says
 			const float cs = T3D_CELL * (float)(double)terrain->call("get_vertex_spacing");
 			const AABB &a = it->second.bounds;
 			int x0 = (int)Math::floor(a.position.x / cs) - 1, x1 = (int)Math::floor((a.position.x + a.size.x) / cs) + 1;
 			int z0 = (int)Math::floor(a.position.z / cs) - 1, z1 = (int)Math::floor((a.position.z + a.size.z) / cs) + 1;
 			if ((int64_t)(x1 - x0 + 1) * (z1 - z0 + 1) <= 4000000) {
+				std::set<std::pair<int, int>> gone;
 				for (int cz = z0; cz <= z1; cz++)
-					for (int cx = x0; cx <= x1; cx++) dirty.insert({ cx, cz });
+					for (int cx = x0; cx <= x1; cx++) gone.insert({ cx, cz });
+				mark_removed_cells(gone, "a volume was removed");
 				for (int mid : it->second.mesh_ids) extra_clear_ids.insert(mid);
 				if (it->second.mode == 2) dirty_other_nodes(cells_of(a), "a protect-terrain area was removed"); // D5
 				removed = true;
@@ -1194,8 +1292,12 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 		if (v->is_protect() || was_protect) dirty_other_nodes(cells_of(all), "a protect-terrain area changed");
 		if (rit != volume_records.end()) rit->second.mode = v->get_mode();
 	}
-	// with previews on, a dragged volume keeps updating (throttle, like settings) instead of waiting for the drag to end
-	if (preview_while_dragging) dirty_timer = was_empty ? SETTINGS_THROTTLE_SEC : std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
+	// An area or path is not redone while it is moved or resized unless asked (area_preview_while_dragging): it is redone
+	// once the changes stop for debounce_seconds, so the drag stays smooth. A paint area's run starts from a copy of the
+	// whole terrain (heights, paint, every path carved again), about 330 ms on a 126-region terrain. With it on, a dragged
+	// area keeps updating (throttled, at preview density with preview_while_dragging).
+	if (!area_preview_while_dragging) dirty_timer = debounce_seconds;
+	else if (preview_while_dragging) dirty_timer = was_empty ? SETTINGS_THROTTLE_SEC : std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
 	else dirty_timer = debounce_seconds;
 	if ((rules & 4) && !(rules & 2)) dirty_other_nodes(cells_of(all), "a path's layer rules changed"); // rules for later nodes' layers
 	v->set_baked_bounds(nb);
@@ -1203,10 +1305,35 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 }
 
 // ------------------------------------------------------------------ snapshot
+// The name's part of each layer's seed (ScatterLayer.name_seed): the hash of its name, taken once, so a rename doesn't
+// move its instances. Taken now it is what the seed used before, so nothing moves. One exception keeps two layers from
+// placing on top of each other: a copy of a layer (same name_seed and seed) that has been renamed gets its own, from its
+// new name. Over all layers in list order, before Isolate hides any.
+void TerrainScatter::freeze_name_seeds(const Array &p_layers) {
+	std::vector<const ScatterLayer *> seen;
+	for (int i = 0; i < p_layers.size(); i++) {
+		Ref<ScatterLayer> l = p_layers[i];
+		if (l.is_null()) continue;
+		int64_t s = l->get_name_seed();
+		if (s < 0) s = (int64_t)l->get_layer_name().hash();
+		bool copy = false;
+		for (const ScatterLayer *o : seen) copy = copy || (o->get_name_seed() == s && o->get_seed() == l->get_seed() && o->get_layer_name() != l->get_layer_name());
+		if (copy) {
+			s = (int64_t)l->get_layer_name().hash();
+			bool taken = false;
+			for (const ScatterLayer *o : seen) taken = taken || (o->get_name_seed() == s && o->get_seed() == l->get_seed());
+			if (taken) s = (int64_t)(l->get_layer_name() + "#" + String::num_int64(i)).hash(); // renamed to an existing name
+		}
+		if (s != l->get_name_seed()) l->set_name_seed(s);
+		seen.push_back(l.ptr());
+	}
+}
+
 bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<ScatterProfile> &prof, VolumeScene &vs, TerrainArea *p_area) {
 	struct Entry { Ref<ScatterLayer> layer; };
 	std::vector<Entry> entries;
 	Array layers = prof->get_layers();
+	freeze_name_seeds(layers);
 	for (int i = 0; i < layers.size(); i++) {
 		Ref<ScatterLayer> l = layers[i];
 		if (l.is_null() || !prof->layer_is_active(l.ptr())) continue; // B5b: in the editor, Isolate hides the other layers
@@ -1281,7 +1408,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.name = std::string(L.layer_name.utf8().get_data());
 		p.mesh_ids = own_mesh_ids[i];
 		p.mesh_weights = own_mesh_weights[i];
-		p.seed = sc::splitmix64((uint64_t)gseed * 0x9E3779B97F4A7C15ull ^ ((uint64_t)L.seed << 7) ^ ((uint64_t)L.layer_name.hash() << 21));
+		p.seed = sc::splitmix64((uint64_t)gseed * 0x9E3779B97F4A7C15ull ^ ((uint64_t)L.seed << 7) ^ ((uint64_t)L.get_name_seed() << 21));
 		p.density = L.density * snap.density_scale; // B3: preview runs use a fraction of the density
 		p.min_spacing = L.min_spacing;
 		p.footprint = kept_mesh_radius[i] > 0.f ? kept_mesh_radius[i] : L.footprint_radius;
@@ -1519,7 +1646,8 @@ static std::set<std::string> names_set(const PackedStringArray &p_names, const S
 
 // S2: the same outline, falloff and options give the same mask, so one built for an earlier snapshot is reused while any
 // snapshot still holds it (rasterising a large area with its distance field took about 70 ms). Main thread only.
-std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_falloff, bool p_distance = false) {
+// p_shape (P1): a hole's or protect area's perimeter (p_falloff and p_distance are then unused)
+std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_falloff, bool p_distance = false, const sc::EdgeShape *p_shape = nullptr) {
 	static std::unordered_map<uint64_t, std::weak_ptr<const sc::Mask>> built;
 	PackedVector2Array poly = v->get_polygon_xz();
 	std::vector<std::pair<float, float>> pts;
@@ -1529,16 +1657,40 @@ std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_f
 	h.vec(pts);
 	h.f(p_falloff);
 	h.i(p_distance ? 1 : 0);
+	if (p_shape) {
+		for (float f : { p_shape->width, p_shape->curve, p_shape->noise, p_shape->noise_scale, p_shape->strength, p_shape->cut, p_shape->scale_in }) h.f(f);
+		h.i(p_shape->position);
+		h.word(p_shape->seed);
+	}
 	auto it = built.find(h.h);
 	if (it != built.end()) {
 		if (std::shared_ptr<const sc::Mask> m = it->second.lock()) return m;
 	}
-	std::shared_ptr<const sc::Mask> m = sc::build_mask(pts, p_falloff, 0.5f, p_distance);
+	std::shared_ptr<const sc::Mask> m = p_shape ? sc::build_edge_mask(pts, *p_shape, 0.5f) : sc::build_mask(pts, p_falloff, 0.5f, p_distance);
 	if (built.size() > 256) { // forget masks nothing holds any more
 		for (auto e = built.begin(); e != built.end();) e = e->second.expired() ? built.erase(e) : std::next(e);
 	}
 	built[h.h] = m;
 	return m;
+}
+
+// P1: the perimeter of a hole (what it does to scatter) or of a protect area (its feather). The defaults give the
+// masks of before: a hard hole, protect fading over `feather` inside the outline.
+static sc::EdgeShape edge_shape_of(const TerrainArea *v, bool p_hole) {
+	sc::EdgeShape e;
+	e.position = v->get_perimeter_position();
+	e.curve = v->get_perimeter_curve();
+	e.noise = v->get_perimeter_noise();
+	e.noise_scale = v->get_perimeter_noise_scale();
+	if (p_hole) {
+		e.width = v->get_perimeter_falloff();
+		e.cut = 1.f - v->get_perimeter_inside_density();
+		e.scale_in = v->get_perimeter_scale();
+	} else {
+		e.width = v->get_feather();
+		e.strength = v->get_protect_strength();
+	}
+	return e;
 }
 
 // D3: a path's centre line as the core needs it. With p_terrain the target heights are worked out on it (the terrain
@@ -1756,6 +1908,7 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 	} else if (p_path->use_bed_shape() == 1) {
 		r_def.bank = sc::flat_bed_profile(); // water spreads across the whole width, not just down the middle
 	}
+	r_def.update_wall(); // (PathField::build does it again; reach() is asked before that)
 	const PackedInt32Array ct = p_path->get_center_textures(), st = p_path->get_shoulder_textures();
 	r_def.n_center = std::min(4, (int)ct.size());
 	for (int k = 0; k < r_def.n_center; k++) r_def.center_tex[k] = std::min(31, std::max(0, (int)ct[k]));
@@ -1934,6 +2087,17 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		UtilityFunctions::push_error("TerrainScatter: terrain_path must point to a Terrain3D node with data.");
 		return nullptr;
 	}
+	if (terrain_changes_active()) { // P2: paint strokes kept in a file that isn't there: change nothing rather than undo them
+		for (TerrainArea *v : find_volumes()) {
+			if (v->load_strokes_file()) continue;
+			if (!strokes_missing_warned) {
+				strokes_missing_warned = true;
+				UtilityFunctions::push_warning(String("TerrainScatter: the paint strokes of '") + String(v->get_name()) + "' are kept in '" + get_strokes_path(v->get_area_uid()) +
+						"', which could not be read. Nothing is scattered or changed until it is back (or data_directory points at the folder that has it).");
+			}
+			return nullptr;
+		}
+	}
 	auto snap = std::make_shared<Snapshot>();
 	snap->density_scale = use_preview && !stream_build ? preview_density : 1.f;
 	snap->region_size = (int)(int64_t)terrain->call("get_region_size");
@@ -1956,7 +2120,8 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	}
 	std::vector<std::shared_ptr<const sc::Mask>> holes;
 	for (TerrainArea *v : neg) {
-		auto m = mask_from_volume(v, 0.f);
+		const sc::EdgeShape es = edge_shape_of(v, true);
+		auto m = mask_from_volume(v, 0.f, false, &es);
 		if (!m) continue;
 		if (v->get_affect_all_layers()) holes.push_back(m);
 		else snap->layer_holes.push_back({ m, names_set(v->get_affected_layers(), String()) });
@@ -2583,6 +2748,17 @@ void TerrainScatter::clear_all() {
 
 // ------------------------------------------------------------------ B5a: deleting the node removes its scatter
 void TerrainScatter::_notification(int p_what) {
+	if (p_what == NOTIFICATION_EDITOR_PRE_SAVE) { // 0.9.0: older files into their subfolders, as the scene is saved
+		flush_data_files(); // N1: the data files are written with the terrain, never before
+		move_legacy_files();
+		const String cur = own_scene_path(); // (Save As: still the old name here; checked after the save)
+		if (!cur.is_empty()) saved_scene = cur;
+		return;
+	}
+	if (p_what == NOTIFICATION_EDITOR_POST_SAVE) { // Save As: the scene has its new name once the save is done
+		callable_mp(this, &TerrainScatter::check_scene_copy).call_deferred(true);
+		return;
+	}
 	if (p_what == NOTIFICATION_EXIT_TREE) { // S1: drawn cells belong to this world
 		stream_clear();
 		stream_snap.reset();
@@ -2711,7 +2887,6 @@ void TerrainScatter::remove_scattered(Object *p_terrain) {
 // The node came back (Ctrl+Z on the delete): the instances were removed with it, so scatter again.
 void TerrainScatter::_restore_after_removal() {
 	if (!is_inside_tree()) return;
-	record_loaded = false; // reload the record: the delete cleanup saved it without this node's cells
 	connect_terrain();
 	connect_volumes();
 	resync_watchers();
@@ -2888,9 +3063,7 @@ void TerrainScatter::start_next_batch() {
 		return;
 	}
 	if (Engine::get_singleton()->is_editor_hint()) load_record(); // B6: needed before the first cell of any run (live runs included)
-	if (terrain_changes_active()) // E1
-		for (TerrainArea *v : find_sculpts())
-			if (v->get_add_regions()) sculpt_add_regions_for(v);
+	if (terrain_changes_active()) add_needed_regions(); // E1 (the snapshot below then sees them)
 	const uint64_t snap_t0 = Time::get_singleton()->get_ticks_usec();
 	// S2: a run's cells are queued together, so while nothing new was queued and nothing is waiting to be marked dirty,
 	// the settings and the terrain are the ones the last batch used: reuse its snapshot (building one took 70 ms a batch)
@@ -3104,7 +3277,7 @@ void TerrainScatter::finish_run() {
 	last_instance_count = run_instances;
 	stream_dirty = true; // S1: the terrain or the settings changed
 	stream_cleared = false; // and a Clear all is over: streamed layers come back with the stored ones
-	if (dirty.empty() && pending.empty()) extra_clear_ids.clear();
+	if (dirty.empty() && pending.empty() && removal_dirty.empty()) extra_clear_ids.clear(); // N1: not while removals wait
 	last_batch_snap.reset(); // S2: the next run starts from a fresh snapshot
 	dyn_batch_cells = batch_cells; // and with normal batches
 	reset_progress();
@@ -3144,6 +3317,7 @@ void TerrainScatter::_process(double p_delta) {
 		track_volumes(); // refresh footprints, notice removed / returned volumes
 		refresh_all_warnings();
 	}
+	process_removals(); // N1
 	// debounce terrain/volume edits into pending cells (held while paused)
 	const uint64_t now_usec = Time::get_singleton()->get_ticks_usec();
 	if (!dirty.empty() && auto_update && !paused && !sculpt_live_id) { // E1: not while a stroke is being painted
@@ -3164,6 +3338,13 @@ void TerrainScatter::_process(double p_delta) {
 			if (!dragging && use_preview) leave_preview(); // not dragging any more: these cells (and old previews) get full density
 			if (debug_log && dragging) UtilityFunctions::print("TerrainScatter: dragging, generating at ", preview_density, " density.");
 		}
+	}
+	// an area with add_regions was dragged past the terrain: now that it has stopped, add the regions it touches and redo it there
+	if (regions_after_drag && (now_usec - last_change_usec) > DRAG_WINDOW_USEC && !sculpt_live_id && terrain_changes_active()) {
+		const int added = add_needed_regions();
+		if (added > 0)
+			for (TerrainArea *v : find_shapes())
+				if (v->get_enabled() && v->get_add_regions()) mark_cells_dirty(cells_of(v->get_bounds()), "regions added under an area");
 	}
 	// B3: changes stopped, bring the previewed cells to full density
 	if (auto_update && !paused && !sculpt_live_id && dirty.empty() && !preview_cells.empty() &&
@@ -3256,15 +3437,123 @@ void TerrainScatter::cancel_run() {
 
 // ------------------------------------------------------------------ B6: record, undo
 // The record lives next to the terrain data (one text file per TerrainScatter node, named after the node).
-String TerrainScatter::get_record_path() const {
+// 0.9.0: there is always a folder (DEFAULT_DATA_DIR when neither data_directory nor the terrain data has one), so no
+// data ends up in the scene.
+static const char *DEFAULT_DATA_DIR = "res://terrain_scatter_data";
+String TerrainScatter::get_data_dir() const {
+	if (!data_directory.is_empty()) return data_directory.trim_suffix("/");
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
 	String dir;
 	if (data && data->has_method("get_directory")) dir = data->call("get_directory");
 	if (dir.is_empty() && terrain && terrain->has_method("get_data_directory")) dir = terrain->call("get_data_directory");
+	return dir.is_empty() ? String(DEFAULT_DATA_DIR) : dir.trim_suffix("/");
+}
+
+// 0.9.0: each kind of file has its own subfolder of the data folder. Files from before sit directly in the folder:
+// they are used where they are until the scene is saved, then moved into their subfolder (move_legacy_files), so the
+// scene on disk and its files always match (the saved scene's data_version then tells an older plugin to keep off).
+const char *const TerrainScatter::SUB_RECORDS = "scatter_records";
+const char *const TerrainScatter::SUB_TERRAIN = "scatter_terrain_changes";
+const char *const TerrainScatter::SUB_STROKES = "scatter_paint_strokes";
+const char *const TerrainScatter::SUB_MESHES = "scatter_path_meshes";
+String TerrainScatter::data_file(const char *p_sub, const String &p_name) const {
+	const String dir = get_data_dir();
+	if (dir.is_empty() || p_name.is_empty()) return String();
+	const String now = dir.path_join(p_sub).path_join(p_name), legacy = dir.path_join(p_name);
+	if (!FileAccess::file_exists(now) && FileAccess::file_exists(legacy)) return legacy;
+	return now;
+}
+
+// The files still directly in the data folder move into their subfolders (when the scene is saved). Everything waiting
+// in memory is written first, where it was read from, and is then known by its new place, so nothing is read again.
+void TerrainScatter::move_legacy_files() {
+	if (is_read_only() || !Engine::get_singleton()->is_editor_hint()) return;
+	flush_data_files();
+	const String dir = get_data_dir();
+	int moved = 0;
+	auto move = [&](const String &p_from, const char *p_sub) {
+		if (p_from.is_empty() || p_from.get_base_dir() != dir || !FileAccess::file_exists(p_from)) return p_from;
+		const String to = dir.path_join(p_sub).path_join(p_from.get_file());
+		DirAccess::make_dir_recursive_absolute(to.get_base_dir());
+		if (FileAccess::file_exists(to)) DirAccess::remove_absolute(to);
+		Error e = DirAccess::rename_absolute(p_from, to);
+		if (e != OK && DirAccess::copy_absolute(p_from, to) == OK) e = DirAccess::remove_absolute(p_from);
+		if (e != OK) {
+			UtilityFunctions::push_warning(String("TerrainScatter: could not move '") + p_from + "' to '" + to + "'.");
+			return p_from;
+		}
+		moved++;
+		return to;
+	};
+	const String rec = move(get_record_path(), SUB_RECORDS);
+	if (record_loaded && !record_loaded_path.is_empty() && record_loaded_path.get_file() == rec.get_file()) record_loaded_path = rec;
+	const String dl = move(get_delta_path(), SUB_TERRAIN);
+	if (delta_loaded && !delta_loaded_path.is_empty() && delta_loaded_path.get_file() == dl.get_file()) delta_loaded_path = dl;
+	const String pt = move(get_paint_path(), SUB_TERRAIN);
+	if (paint_loaded && !paint_loaded_path.is_empty() && paint_loaded_path.get_file() == pt.get_file()) paint_loaded_path = pt;
+	const String cl = move(get_color_path(), SUB_TERRAIN);
+	if (color_loaded && !color_loaded_path.is_empty() && color_loaded_path.get_file() == cl.get_file()) color_loaded_path = cl;
+	for (TerrainArea *v : find_volumes())
+		if (!Object::cast_to<TerrainPath>(v)) move(get_strokes_path(v->get_area_uid()), SUB_STROKES);
+	// (path meshes: the scene refers to their file, so each path writes its mesh to the subfolder itself when saved)
+	if (moved) UtilityFunctions::print(String("TerrainScatter '") + String(get_name()) + "': moved " + String::num_int64(moved) + " data file(s) into subfolders of " + dir + ".");
+}
+
+String TerrainScatter::get_path_mesh_path(const String &p_area_uid) const {
+	const String dir = get_data_dir();
+	if (dir.is_empty() || p_area_uid.is_empty()) return String();
+	return dir.path_join(SUB_MESHES).path_join(String("scatter_mesh_") + p_area_uid + ".res"); // (TerrainPath::write_mesh_file moves an older one)
+}
+
+String TerrainScatter::get_strokes_path(const String &p_area_uid) const {
+	if (p_area_uid.is_empty()) return String();
+	return data_file(SUB_STROKES, String("scatter_strokes_") + p_area_uid + ".dat");
+}
+
+// P2: a new folder takes this node's files along (saved first, so nothing waiting in memory is lost); a file already
+// in the new folder is replaced. Areas' strokes files are named after the area, so they move as they are.
+void TerrainScatter::set_data_directory(const String &p) {
+	const String nd = p.strip_edges();
+	if (nd == data_directory) return;
+	const bool move = is_inside_tree() && Engine::get_singleton()->is_editor_hint() && !is_read_only();
+	std::vector<String> before;
+	auto files = [&](std::vector<String> &r) {
+		r.clear();
+		r.push_back(get_record_path());
+		r.push_back(get_delta_path());
+		r.push_back(get_paint_path());
+		r.push_back(get_color_path());
+		for (TerrainArea *v : find_volumes()) r.push_back(get_strokes_path(v->get_area_uid()));
+	};
+	if (move) {
+		flush_data_files();
+		files(before);
+	}
+	data_directory = nd;
+	refresh_warnings(); // the "no data directory" warning
+	if (!move) return;
+	std::vector<String> after;
+	files(after);
+	const String dir = get_data_dir();
+	int moved = 0;
+	for (size_t i = 0; i < before.size() && i < after.size(); i++) {
+		if (before[i].is_empty() || after[i].is_empty() || before[i] == after[i] || !FileAccess::file_exists(before[i])) continue;
+		DirAccess::make_dir_recursive_absolute(after[i].get_base_dir());
+		if (FileAccess::file_exists(after[i])) DirAccess::remove_absolute(after[i]);
+		Error e = DirAccess::rename_absolute(before[i], after[i]);
+		if (e != OK && DirAccess::copy_absolute(before[i], after[i]) == OK) e = DirAccess::remove_absolute(before[i]);
+		if (e == OK) moved++;
+		else UtilityFunctions::push_warning(String("TerrainScatter: could not move '") + before[i] + "' to '" + after[i] + "'.");
+	}
+	if (moved) UtilityFunctions::print(String("TerrainScatter '") + String(get_name()) + "': moved " + String::num_int64(moved) + " data file(s) to " + dir + ".");
+}
+
+String TerrainScatter::get_record_path() const {
+	const String dir = get_data_dir();
 	if (dir.is_empty()) return String(); // terrain data not saved yet
-	if (scatter_uid.is_empty()) return dir.path_join(String("scatter_record_") + String(get_name()) + ".txt"); // game without an id
-	return dir.path_join(String("scatter_record_") + scatter_uid + ".txt"); // D7: stable id, survives renames
+	if (scatter_uid.is_empty()) return data_file(SUB_RECORDS, String("scatter_record_") + String(get_name()) + ".txt"); // game without an id
+	return data_file(SUB_RECORDS, String("scatter_record_") + scatter_uid + ".txt"); // D7: stable id, survives renames
 }
 
 void TerrainScatter::load_record() {
@@ -3277,7 +3566,7 @@ void TerrainScatter::load_record() {
 	String read_path = path;
 	if (!path.is_empty() && !FileAccess::file_exists(path)) {
 		// D7: records used to be named after the node; read the old file once (the next save uses the id)
-		const String legacy = path.get_base_dir().path_join(String("scatter_record_") + String(get_name()) + ".txt");
+		const String legacy = get_data_dir().path_join(String("scatter_record_") + String(get_name()) + ".txt");
 		if (FileAccess::file_exists(legacy)) {
 			read_path = legacy;
 			record_dirty = true;
@@ -3293,9 +3582,22 @@ void TerrainScatter::load_record() {
 	}
 }
 
+// N1: writes everything waiting in memory. Called as the scene is saved (Terrain3D writes its data at the same moment) and
+// when the files are copied or moved; never after a run, so the files never describe a terrain that wasn't saved.
+void TerrainScatter::flush_data_files() {
+	const bool was = file_flush;
+	file_flush = true;
+	save_record();
+	save_delta();
+	save_paint();
+	save_color();
+	file_flush = was;
+}
+
 void TerrainScatter::save_record() {
 	if (refuse_writes()) return;
 	if (!record_dirty || !Engine::get_singleton()->is_editor_hint()) return;
+	if (!file_flush) return; // N1: kept in memory until the scene (and with it the terrain) is saved: flush_data_files
 	const String path = get_record_path();
 	if (path.is_empty()) {
 		if (!record_unsaved_warned) {
@@ -3304,6 +3606,7 @@ void TerrainScatter::save_record() {
 		}
 		return;
 	}
+	DirAccess::make_dir_recursive_absolute(path.get_base_dir());
 	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
 	if (f.is_null()) {
 		UtilityFunctions::push_warning(String("TerrainScatter: could not write the scatter record '") + path + "'.");
@@ -3431,11 +3734,10 @@ void TerrainScatter::end_recording(const String &p_suffix) {
 void TerrainScatter::end_run_cleanup(const String &p_suffix) {
 	end_recording(p_suffix);
 	allow_overwrite = false;
-	if (!is_preview_active()) { // not after every low-density preview while a slider is dragged
-		save_record();
-		save_delta();
-		save_paint();
-		save_color();
+	// N1: the run changed the terrain and this node's data in memory; both are written when the scene is saved. Make
+	// sure the editor asks to save it (a run without an undo step would not), else closing Godot would drop the run.
+	if ((record_dirty || delta_dirty || paint_dirty || color_dirty) && Engine::get_singleton()->is_editor_hint() && is_inside_tree()) {
+		if (EditorInterface *ei = EditorInterface::get_singleton()) ei->call_deferred("mark_scene_as_unsaved");
 	}
 }
 
@@ -3537,11 +3839,39 @@ void TerrainScatter::on_shape_exit(TerrainArea *p_shape) {
 	}
 	if (p_shape->is_protect()) dirty_other_nodes(cells, "a protect-terrain area was removed");
 	mark_dependents(all); // E1
-	mark_cells_dirty(cells, p_shape->is_path() ? "a path was removed" : "a volume was removed");
+	mark_removed_cells(cells, p_shape->is_path() ? "a path was removed" : "a volume was removed");
+	// N1: with nothing re-scattering by itself, an undo that brings the shape back puts its result back too
+	if (!auto_update || paused) removed_shape_ids.insert(p_shape->get_instance_id());
+}
+
+// N1: removing an area or path always takes back what it made, also with auto_update off or paused (only its cells are
+// redone). With auto_update on they join the normal dirty cells (same throttle); else they are queued right away.
+void TerrainScatter::mark_removed_cells(const std::set<std::pair<int, int>> &p_cells, const char *p_reason) {
+	if (p_cells.empty()) return;
+	removal_dirty.insert(p_cells.begin(), p_cells.end());
+	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': ", p_reason, ", ", (int64_t)p_cells.size(), " cell(s) to redo.");
+}
+
+void TerrainScatter::process_removals() {
+	if (removal_dirty.empty() || sculpt_live_id || refuse_writes()) return;
+	if (auto_update && !paused) {
+		const bool was_empty = dirty.empty();
+		dirty.insert(removal_dirty.begin(), removal_dirty.end());
+		dirty_timer = was_empty ? SETTINGS_THROTTLE_SEC : std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
+		removal_dirty.clear();
+		return;
+	}
+	std::set<std::pair<int, int>> cells;
+	cells.swap(removal_dirty);
+	cascade_dirty(cells); // D7: later nodes whose rules point at this node redo these cells too
+	restarted_cells += drop_stale_batch_cells(cells);
+	begin_run_if_idle(pending.empty() && !batch, run_start_usec, run_instances);
+	for (const auto &c : nearest_first(cells)) queue_cell(c.first, c.second);
+	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': ", (int64_t)cells.size(), " cell(s) of removed areas redone (auto_update off or paused).");
 }
 
 void TerrainScatter::reconcile_ground() {
-	if (!Engine::get_singleton()->is_editor_hint() || !auto_update) return;
+	if (!Engine::get_singleton()->is_editor_hint()) return; // N1: also with auto_update off: nothing may stay behind
 	if (terrain_delta().empty() && terrain_paint().empty() && terrain_color().empty()) {
 		reconcile_queued.clear();
 		return;
@@ -3577,7 +3907,70 @@ void TerrainScatter::reconcile_ground() {
 		if (!all.count(*it) || covered(*it)) it = reconcile_queued.erase(it);
 		else ++it;
 	}
-	if (!stray.empty()) mark_cells_dirty(stray, "terrain changes nothing explains any more");
+	if (!stray.empty()) mark_removed_cells(stray, "terrain changes nothing explains any more");
+}
+
+// N1: the same for scattered instances. A recorded cell of mesh M is explained when an enabled Scatter or Patch area with a
+// profile that uses M (of this node or another node on the terrain, D7) reaches it. Anything else was left behind (an area
+// deleted while its cleanup could not run, a scene closed first) and is redone, which clears it. Hand-painted instances
+// are never in the record, so they are never touched.
+void TerrainScatter::reconcile_instances() {
+	if (!Engine::get_singleton()->is_editor_hint() || is_read_only()) return;
+	Object *terrain = get_terrain();
+	if (!terrain) return;
+	load_record();
+	if (record.cells.empty()) {
+		reconcile_inst_queued.clear();
+		return;
+	}
+	const float cs = T3D_CELL * (float)(double)terrain->call("get_vertex_spacing");
+	const int cpr = (int)(int64_t)terrain->call("get_region_size") / T3D_CELL;
+	if (cs <= 0.f || cpr <= 0) return;
+	std::map<int, std::vector<AABB>> reach; // mesh id -> where it may be placed (area bounds, one cell wider)
+	std::vector<TerrainScatter *> nodes = nodes_on_terrain(terrain, this);
+	nodes.push_back(this);
+	for (TerrainScatter *n : nodes) {
+		for (TerrainArea *v : n->find_volumes()) { // as build_snapshot picks them
+			if (v->is_sculpt() || !v->get_enabled() || !(v->is_scatter() || v->is_patch())) continue;
+			const Ref<ScatterProfile> prof = v->get_profile();
+			const AABB b = v->get_bounds();
+			if (prof.is_null() || b.size == Vector3()) continue;
+			std::vector<int> ids;
+			collect_owned_ids(prof, ids);
+			for (int id : ids) reach[id].push_back(b.grow(cs));
+		}
+	}
+	std::set<std::pair<int, int>> stray;
+	for (const auto &kv : record.cells) {
+		const sc::CellKey &k = kv.first;
+		const int cx = k.rx * cpr + k.kx, cz = k.rz * cpr + k.kz;
+		const float x0 = cx * cs, z0 = cz * cs, x1 = x0 + cs, z1 = z0 + cs;
+		bool covered = false;
+		auto it = reach.find(k.mid);
+		if (it != reach.end()) {
+			for (const AABB &a : it->second) {
+				if (x1 >= a.position.x && x0 <= a.position.x + a.size.x && z1 >= a.position.z && z0 <= a.position.z + a.size.z) {
+					covered = true;
+					break;
+				}
+			}
+		}
+		if (covered) {
+			reconcile_inst_queued.erase(k);
+			continue;
+		}
+		if (!reconcile_inst_queued.insert(k).second) continue; // queued before: once is enough
+		stray.insert({ cx, cz });
+		extra_clear_ids.insert(k.mid); // cleared there even when no layer owns the mesh any more
+	}
+	for (auto it = reconcile_inst_queued.begin(); it != reconcile_inst_queued.end();) { // forget keys no longer recorded
+		if (!record.cells.count(*it)) it = reconcile_inst_queued.erase(it);
+		else ++it;
+	}
+	if (!stray.empty()) {
+		UtilityFunctions::print("TerrainScatter '", get_name(), "': ", (int64_t)stray.size(), " cell(s) hold scattered instances that no area explains any more (left by an area removed earlier); clearing them.");
+		mark_removed_cells(stray, "scattered instances nothing explains any more");
+	}
 }
 
 // ------------------------------------------------------------------ F1: non-destructive terrain changes
@@ -3590,11 +3983,12 @@ bool TerrainScatter::terrain_changes_active() const {
 	return terrain_changes && (Engine::get_singleton()->is_editor_hint() || test_override);
 }
 
+String TerrainScatter::terrain_file_name(const char *p_kind) const {
+	return String("scatter_terrain_") + p_kind + "_" + (scatter_uid.is_empty() ? String(get_name()) : scatter_uid) + ".dat";
+}
+
 String TerrainScatter::get_delta_path() const {
-	const String rec = get_record_path();
-	if (rec.is_empty()) return String();
-	const String id = scatter_uid.is_empty() ? String(get_name()) : scatter_uid;
-	return rec.get_base_dir().path_join(String("scatter_terrain_delta_") + id + ".dat");
+	return data_file(SUB_TERRAIN, terrain_file_name("delta"));
 }
 
 void TerrainScatter::load_delta() {
@@ -3621,6 +4015,7 @@ void TerrainScatter::load_delta() {
 void TerrainScatter::save_delta() {
 	if (refuse_writes()) return;
 	if (!delta_dirty || !Engine::get_singleton()->is_editor_hint()) return;
+	if (!file_flush) return; // N1: kept in memory until the scene (and with it the terrain) is saved: flush_data_files
 	const String path = get_delta_path();
 	if (path.is_empty()) {
 		if (!delta_unsaved_warned && !delta.empty()) {
@@ -3634,6 +4029,7 @@ void TerrainScatter::save_delta() {
 		delta_dirty = false;
 		return;
 	}
+	DirAccess::make_dir_recursive_absolute(path.get_base_dir());
 	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
 	if (f.is_null()) {
 		UtilityFunctions::push_warning(String("TerrainScatter: could not write the terrain-change record '") + path + "'.");
@@ -3774,8 +4170,7 @@ void TerrainScatter::flush_ground(Object *p_terrain) {
 
 // ------------------------------------------------------------------ D2: ground paint
 String TerrainScatter::get_paint_path() const {
-	const String d = get_delta_path();
-	return d.is_empty() ? String() : d.replace("scatter_terrain_delta_", "scatter_terrain_paint_");
+	return data_file(SUB_TERRAIN, terrain_file_name("paint"));
 }
 
 void TerrainScatter::load_paint() {
@@ -3801,6 +4196,7 @@ void TerrainScatter::load_paint() {
 void TerrainScatter::save_paint() {
 	if (refuse_writes()) return;
 	if (!paint_dirty || !Engine::get_singleton()->is_editor_hint()) return;
+	if (!file_flush) return; // N1: kept in memory until the scene (and with it the terrain) is saved: flush_data_files
 	const String path = get_paint_path();
 	if (path.is_empty()) return; // the delta's warning covers it
 	if (paint.empty()) {
@@ -3808,6 +4204,7 @@ void TerrainScatter::save_paint() {
 		paint_dirty = false;
 		return;
 	}
+	DirAccess::make_dir_recursive_absolute(path.get_base_dir());
 	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
 	if (f.is_null()) {
 		UtilityFunctions::push_warning(String("TerrainScatter: could not write the ground-paint record '") + path + "'.");
@@ -4049,7 +4446,8 @@ std::vector<std::shared_ptr<const sc::Mask>> TerrainScatter::collect_protect_mas
 	for (TerrainScatter *ts : nodes) {
 		for (TerrainArea *v : ts->find_volumes()) {
 			if (!v->get_enabled() || !v->is_protect() || !seen.insert(v->get_instance_id()).second) continue;
-			auto m = mask_from_volume(v, v->get_feather());
+			const sc::EdgeShape es = edge_shape_of(v, false);
+			auto m = mask_from_volume(v, v->get_feather(), false, &es);
 			if (!m) continue;
 			out.push_back(m);
 			if (v->get_affect_all_layers()) {
@@ -4172,6 +4570,11 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_pause_updates"), &TerrainScatter::get_pause_updates);
 	ClassDB::bind_method(D_METHOD("set_preview_while_dragging", "enabled"), &TerrainScatter::set_preview_while_dragging);
 	ClassDB::bind_method(D_METHOD("get_preview_while_dragging"), &TerrainScatter::get_preview_while_dragging);
+	ClassDB::bind_method(D_METHOD("set_area_preview_while_dragging", "enabled"), &TerrainScatter::set_area_preview_while_dragging);
+	ClassDB::bind_method(D_METHOD("get_area_preview_while_dragging"), &TerrainScatter::get_area_preview_while_dragging);
+	// the same setting under its first name (paint areas only, never in a release): scenes that saved it still load
+	ClassDB::bind_method(D_METHOD("set_paint_preview_while_dragging", "enabled"), &TerrainScatter::set_area_preview_while_dragging);
+	ClassDB::bind_method(D_METHOD("get_paint_preview_while_dragging"), &TerrainScatter::get_area_preview_while_dragging);
 	ClassDB::bind_method(D_METHOD("set_preview_density", "fraction"), &TerrainScatter::set_preview_density);
 	ClassDB::bind_method(D_METHOD("get_preview_density"), &TerrainScatter::get_preview_density);
 	ClassDB::bind_method(D_METHOD("set_preview_settle_seconds", "seconds"), &TerrainScatter::set_preview_settle_seconds);
@@ -4199,6 +4602,9 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_scatter_uid", "uid"), &TerrainScatter::set_scatter_uid);
 	ClassDB::bind_method(D_METHOD("get_scatter_uid"), &TerrainScatter::get_scatter_uid);
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "scatter_uid", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_scatter_uid", "get_scatter_uid");
+	ClassDB::bind_method(D_METHOD("set_saved_scene", "path"), &TerrainScatter::set_saved_scene);
+	ClassDB::bind_method(D_METHOD("get_saved_scene"), &TerrainScatter::get_saved_scene);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "saved_scene", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_saved_scene", "get_saved_scene"); // 0.9.0
 	ClassDB::bind_method(D_METHOD("get_stack_index"), &TerrainScatter::get_stack_index);
 	ClassDB::bind_method(D_METHOD("get_upstream_layer_names"), &TerrainScatter::get_upstream_layer_names);
 	ClassDB::bind_method(D_METHOD("get_layer_choices", "other_nodes"), &TerrainScatter::get_layer_choices);
@@ -4232,6 +4638,9 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_stream_stats"), &TerrainScatter::get_stream_stats); // S1
 
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "terrain_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Terrain3D"), "set_terrain_path", "get_terrain_path");
+	ClassDB::bind_method(D_METHOD("set_data_directory", "path"), &TerrainScatter::set_data_directory);
+	ClassDB::bind_method(D_METHOD("get_data_directory"), &TerrainScatter::get_data_directory);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "data_directory", PROPERTY_HINT_DIR), "set_data_directory", "get_data_directory");
 	// Phase 4 A1: read from scenes saved before profiles moved to the areas (and from scripts), moved there at once
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile", PROPERTY_HINT_RESOURCE_TYPE, "ScatterProfile", PROPERTY_USAGE_NONE), "set_profile", "get_profile");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_update"), "set_auto_update", "get_auto_update");
@@ -4246,6 +4655,8 @@ void TerrainScatter::_bind_methods() {
 	ADD_GROUP("Live updates", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "pause_updates"), "set_pause_updates", "get_pause_updates");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "preview_while_dragging"), "set_preview_while_dragging", "get_preview_while_dragging");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "area_preview_while_dragging"), "set_area_preview_while_dragging", "get_area_preview_while_dragging");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "paint_preview_while_dragging", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_paint_preview_while_dragging", "get_paint_preview_while_dragging");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "preview_density", PROPERTY_HINT_RANGE, "0.02,1,0.01"), "set_preview_density", "get_preview_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "preview_settle_seconds", PROPERTY_HINT_RANGE, "0.1,3,0.05,suffix:s"), "set_preview_settle_seconds", "get_preview_settle_seconds");
 	ADD_GROUP("Performance", "");

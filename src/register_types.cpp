@@ -53,6 +53,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_INTERNAL_CLASS(ScatterWindCatcher); // W1 (scene level: Make wind materials also runs from scripts)
 	GDREGISTER_CLASS(ScatterLayer);
 	GDREGISTER_CLASS(ScatterProfile);
+	GDREGISTER_CLASS(ScatterPaintLayer);
 	GDREGISTER_CLASS(TerrainArea);
 	GDREGISTER_CLASS(ScatterPathRule);
 	GDREGISTER_CLASS(TerrainPath);

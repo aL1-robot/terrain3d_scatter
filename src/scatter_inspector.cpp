@@ -696,6 +696,12 @@ ScatterLayerList::ScatterLayerList() {
 	empty_label->set_custom_minimum_size(Vector2(50, 0));
 	root->add_child(empty_label);
 
+	all_enabled = memnew(CheckBox);
+	all_enabled->set_text("All layers");
+	all_enabled->set_tooltip_text("Turn every layer of this profile on or off at once. Ticked when all of them are on.\nCtrl+Z gives each layer back the state it had.");
+	all_enabled->connect("toggled", callable_mp(this, &ScatterLayerList::on_all_enabled_toggled));
+	root->add_child(all_enabled);
+
 	rows_box = memnew(VBoxContainer);
 	root->add_child(rows_box);
 
@@ -874,6 +880,10 @@ void ScatterLayerList::update_rows(const std::vector<Ref<ScatterLayer>> &p_layer
 		r.summary->add_theme_color_override("font_color", w.empty() ? Color(0.75f, 0.75f, 0.75f) : Color(1.f, 0.68f, 0.3f));
 	}
 	empty_label->set_visible(p_layers.empty());
+	bool all_on = !p_layers.empty();
+	for (const Ref<ScatterLayer> &l : p_layers) all_on = all_on && l->get_enabled();
+	all_enabled->set_visible(!p_layers.empty());
+	all_enabled->set_pressed_no_signal(all_on);
 }
 
 void ScatterLayerList::refresh() {
@@ -952,6 +962,28 @@ void ScatterLayerList::set_layer_property(int p_index, const StringName &p_prope
 
 void ScatterLayerList::on_enabled_toggled(bool p_on, int p_index) {
 	set_layer_property(p_index, "enabled", p_on, p_on ? "Enable scatter layer" : "Disable scatter layer");
+}
+
+// Every layer on or off, one undo step; undo gives each layer its own previous state back.
+void ScatterLayerList::on_all_enabled_toggled(bool p_on) {
+	const std::vector<Ref<ScatterLayer>> layers = display_layers();
+	std::vector<Ref<ScatterLayer>> change;
+	for (const Ref<ScatterLayer> &l : layers)
+		if (l->get_enabled() != p_on) change.push_back(l);
+	if (change.empty()) return;
+	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
+	if (!ur) {
+		for (const Ref<ScatterLayer> &l : change) l->set_enabled(p_on);
+	} else {
+		ur->create_action(p_on ? "Enable all scatter layers" : "Disable all scatter layers", UndoRedo::MERGE_DISABLE, get_profile().ptr());
+		for (const Ref<ScatterLayer> &l : change) {
+			ur->add_do_property(l.ptr(), "enabled", p_on);
+			ur->add_undo_property(l.ptr(), "enabled", !p_on);
+		}
+		ur->commit_action();
+	}
+	needs_refresh = true;
 }
 
 void ScatterLayerList::on_isolate_toggled(bool p_on, int p_index) {

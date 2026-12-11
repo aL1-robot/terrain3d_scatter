@@ -115,6 +115,11 @@ private:
 	HitKind drag_kind = HIT_NONE;
 	int drag_index = -1;
 	Array drag_before;
+	// the centre handle of an area moves the node itself (its origin stays the outline's centre, so the transform gizmo
+	// scales and rotates about the middle): the node's transform when the drag started, before any re-centring
+	bool drag_moves_node = false;
+	Transform3D drag_before_xform;
+	Vector3 drag_origin; // the node's global origin after re-centring
 	Vector3 drag_start_hit;
 	std::vector<Vector3> drag_start_world; // world positions of all points when the drag started
 	std::vector<Vector3> drag_start_in, drag_start_out; // local handles
@@ -201,6 +206,7 @@ private:
 	void delete_point(int p_index);
 	void toggle_smooth(int p_index);
 	void scale_about_centre(float p_factor);
+	void recentre_origin(TerrainArea *p_area);
 	void commit(const String &p_name, const Array &p_before, const Array &p_after, UndoRedo::MergeMode p_merge = UndoRedo::MERGE_DISABLE);
 	// D3: the same, and the path ends up in height_mode Follow curve (p_old_mode is put back on undo)
 	void commit_heights(const String &p_name, const Array &p_before, const Array &p_after, int p_old_mode, UndoRedo::MergeMode p_merge);

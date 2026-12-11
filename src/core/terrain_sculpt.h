@@ -86,9 +86,12 @@ struct SculptStroke {
 	float rx = 0.f, rz = 0.f, rstep = 1.f;
 	int rw = 0, rh = 0;
 	std::vector<float> raster;
+	int layer = 0; // the paint layer (ScatterPaintLayer.layer_id) it was painted into
 
+	// "SCS1" for layer 0, so strokes from before paint layers keep their bytes (and their cache hashes); "SCS2" adds the
+	// layer at the end.
 	std::string serialize() const {
-		std::string s("SCS1", 4);
+		std::string s(layer == 0 ? "SCS1" : "SCS2", 4);
 		auto put = [&](const void *p, size_t n) { s.append(reinterpret_cast<const char *>(p), n); };
 		auto i32 = [&](int32_t v) { put(&v, 4); };
 		auto f32 = [&](float v) { put(&v, 4); };
@@ -104,12 +107,15 @@ struct SculptStroke {
 		i32((int32_t)stamps.size());
 		for (const SculptStamp &st : stamps) put(&st, sizeof(SculptStamp));
 		put(raster.data(), raster.size() * sizeof(float));
+		if (layer != 0) i32(layer);
 		return s;
 	}
 	static bool parse(const std::string &p_s, SculptStroke &r) {
 		r = SculptStroke();
 		size_t off = 4;
-		if (p_s.size() < 4 || p_s.compare(0, 4, "SCS1") != 0) return false;
+		if (p_s.size() < 4) return false;
+		const bool v2 = p_s.compare(0, 4, "SCS2") == 0;
+		if (!v2 && p_s.compare(0, 4, "SCS1") != 0) return false;
 		bool ok = true;
 		auto get = [&](void *p, size_t n) {
 			if (!ok || n > p_s.size() - off) {
@@ -141,6 +147,7 @@ struct SculptStroke {
 		if (rn > (p_s.size() - off) / sizeof(float)) return false;
 		r.raster.resize(rn);
 		if (rn) get(r.raster.data(), rn * sizeof(float));
+		if (v2) r.layer = i32();
 		return ok && off == p_s.size() && (r.tool == SCULPT_RASTER || (r.tool >= 0 && r.tool < SCULPT_TOOL_COUNT));
 	}
 };
@@ -150,6 +157,79 @@ inline uint64_t sculpt_hash(const void *p_data, size_t p_n, uint64_t p_seed = 14
 	uint64_t h = p_seed;
 	for (size_t i = 0; i < p_n; i++) h = (h ^ d[i]) * 1099511628211ull;
 	return h;
+}
+
+// Paint layers (TerrainArea.paint_layers): strokes are grouped by the layer they were painted into. Layers apply in list
+// order, each one's strokes in painting order; a layer can be off, repeat every stamp (`stamps`: one click with 20 =
+// holding still for a second) and scale its strokes' strength.
+struct SculptLayer {
+	int id = 0;
+	bool enabled = true;
+	int stamps = 1;
+	float strength = 1.f;
+};
+struct SculptStep {
+	size_t index = 0; // into the strokes
+	int stamps = 1;
+	float strength = 1.f;
+};
+constexpr int SCULPT_MAX_STAMPS = 10000;
+// The order strokes are applied in. No layers: all of them as painted (an area from before layers). Strokes of a layer
+// that is not in the list (deleted) or off are left out.
+inline std::vector<SculptStep> sculpt_order(const std::vector<int> &p_stroke_layers, const std::vector<SculptLayer> &p_layers) {
+	std::vector<SculptStep> out;
+	if (p_layers.empty()) {
+		for (size_t i = 0; i < p_stroke_layers.size(); i++) out.push_back({ i, 1, 1.f });
+		return out;
+	}
+	for (const SculptLayer &l : p_layers) {
+		if (!l.enabled) continue;
+		for (size_t i = 0; i < p_stroke_layers.size(); i++)
+			if (p_stroke_layers[i] == l.id) out.push_back({ i, std::max(1, std::min(l.stamps, SCULPT_MAX_STAMPS)), std::max(0.f, l.strength) });
+	}
+	return out;
+}
+// A new layer's id: above every layer's and every stroke's. A deleted layer's strokes stay until the scene is saved
+// (so undo brings them back): reusing its id would hand them to the new layer.
+inline int sculpt_next_layer_id(const std::vector<int> &p_layer_ids, const std::vector<int> &p_stroke_layers) {
+	int id = 0;
+	for (int l : p_layer_ids) id = std::max(id, l + 1);
+	for (int l : p_stroke_layers) id = std::max(id, l + 1);
+	return id;
+}
+// The layers an area with strokes but no layers gets when it loads (an area from before layers: all its strokes are
+// layer 0, so one layer and the same result): one per layer id its strokes use, in id order.
+inline std::vector<int> sculpt_unlayered_ids(const std::vector<int> &p_stroke_layers) {
+	std::vector<int> ids = p_stroke_layers;
+	std::sort(ids.begin(), ids.end());
+	ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+	return ids;
+}
+// The stroke as its layer applies it: every stamp p_stamps times in place (as if held still there), the strength scaled.
+// A collapsed (raster) stroke is scaled by p_strength; its stamps don't apply.
+inline SculptStroke sculpt_effective(const SculptStroke &p_s, int p_stamps, float p_strength) {
+	SculptStroke e = p_s;
+	if (e.tool == SCULPT_RASTER) {
+		if (p_strength != 1.f)
+			for (float &v : e.raster) v *= p_strength;
+		return e;
+	}
+	e.strength *= p_strength;
+	if (p_stamps > 1) {
+		e.stamps.clear();
+		e.stamps.reserve(p_s.stamps.size() * (size_t)p_stamps);
+		for (const SculptStamp &st : p_s.stamps) e.stamps.insert(e.stamps.end(), (size_t)p_stamps, st);
+	}
+	return e;
+}
+// Its cache key: the stroke's own hash when the layer leaves it as painted.
+inline uint64_t sculpt_effective_hash(uint64_t p_hash, int p_stamps, float p_strength) {
+	if (p_stamps == 1 && p_strength == 1.f) return p_hash;
+	uint64_t h = p_hash ^ 0x9E3779B97F4A7C15ull;
+	h = (h ^ (uint64_t)(uint32_t)p_stamps) * 1099511628211ull;
+	uint32_t f;
+	std::memcpy(&f, &p_strength, 4);
+	return (h ^ f) * 1099511628211ull;
 }
 
 // Local X/Z -> world X/Z: w = o + M * l.

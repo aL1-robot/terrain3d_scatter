@@ -140,6 +140,7 @@ private:
 	// B3: pause + low-density preview while a value is being dragged.
 	bool paused = false; // pause_updates: changes are remembered (dirty) but nothing is re-scattered until unpaused
 	bool preview_while_dragging = true;
+	bool area_preview_while_dragging = false; // areas and paths: re-scattered while moved or resized (paint areas copy the whole terrain each run)
 	float preview_density = 0.25f; // fraction of the normal density used for previews
 	float preview_settle_seconds = 0.6f; // quiet time after the last change before the full-density pass
 	bool use_preview = false; // the next batches are generated at preview density
@@ -244,6 +245,13 @@ private:
 	// S1: set while the stream snapshot is built: only stream_near_camera layers emit, on the terrain as it is now
 	bool stream_build = false;
 	void ensure_uid();
+	// 0.9.0: a scene saved as a copy (Save As, a duplicated .tscn) carries the original's ids, so both would use the same
+	// data files. saved_scene: the scene file this node was last saved in; opening (or saving) it under another name
+	// while that file still has these ids makes this node and its areas take new ids, with copies of their files.
+	String saved_scene;
+	String own_scene_path() const;
+	void check_scene_copy(bool p_after_save);
+	void become_copy(const String &p_original);
 	// Mesh ids this node's profiles list, before removing the ones earlier nodes own.
 	std::vector<int> raw_owned_ids() const;
 	// D7 shared meshes: copies the scenes of the other nodes that use this snapshot's mesh ids into snap.partners.
@@ -253,6 +261,21 @@ private:
 	std::set<std::pair<int, int>> reconcile_queued;
 	float ground_reach = 0.f; // widest reach of a mound / paint seen in the last snapshot (m)
 	void reconcile_ground();
+	// N1 safety net for scattered instances: recorded cells of a mesh that no enabled Scatter / Patch area (of any node on
+	// the terrain) using that mesh can reach any more are redone, which clears them (an area deleted while the cleanup
+	// could not run, e.g. the scene was closed first). Keys already queued are remembered, so nothing loops.
+	std::set<sc::CellKey> reconcile_inst_queued;
+	void reconcile_instances();
+	// N1: cells a removed area or path left behind. Redone even with auto_update off or paused: removing something always
+	// takes back what it made. Areas removed while auto_update was off are remembered, so an undo puts their result back too.
+	std::set<std::pair<int, int>> removal_dirty;
+	std::set<uint64_t> removed_shape_ids;
+	void mark_removed_cells(const std::set<std::pair<int, int>> &p_cells, const char *p_reason);
+	void process_removals();
+	// N1: the data files (record, terrain changes, paint, colour) are written only when the scene is saved, together with
+	// the terrain (Terrain3D saves its data then too), so the two always match: closing without saving drops both.
+	bool file_flush = false;
+	void flush_data_files();
 	// D7: TerrainScatter nodes on p_terrain (also works while this node is leaving the tree), without p_exclude.
 	static std::vector<TerrainScatter *> nodes_on_terrain(Object *p_terrain, const TerrainScatter *p_exclude);
 	std::set<uint64_t> partner_records_touched; // other nodes whose record this node updated (saved when the run ends)
@@ -315,6 +338,8 @@ private:
 	std::set<std::pair<int, int>> sculpt_live_cells; // cells the running stroke changed
 	std::set<std::pair<int, int>> sculpt_live_regions; // regions it changed (collision and height range follow at its end)
 	Array added_regions; // regions sculpt areas added (Vector2i)
+	static constexpr int MAX_ADD_REGIONS = 256; // missing regions one area adds at once (see sculpt_add_regions)
+	int64_t add_regions_warned = 0; // the size last warned about
 	std::vector<TerrainArea *> find_sculpts() const; // enabled, in scene-tree order
 	std::shared_ptr<SculptCache> ensure_sculpt(TerrainArea *p_area, Snapshot &r_snap, Object *p_data);
 	float sculpt_weight(const TerrainArea *p_area, const SculptCache &p_cache, size_t p_index, float p_x, float p_z, const std::vector<std::shared_ptr<const sc::Mask>> &p_protect) const;
@@ -383,6 +408,7 @@ private:
 	void leave_preview();
 	void mark_dirty_all(const char *p_reason);
 	void request_viewport_redraw();
+	void freeze_name_seeds(const Array &p_layers);
 	bool build_layers(Snapshot &p_snap, Object *p_assets, const Ref<ScatterProfile> &p_profile, VolumeScene &r_vs, TerrainArea *p_area = nullptr);
 	void queue_cell(int cx, int cz);
 	void start_next_batch();
@@ -513,6 +539,23 @@ public:
 
 	void set_terrain_path(const NodePath &p) { terrain_path = p; record_loaded = false; connect_terrain(); refresh_warnings(); }
 	NodePath get_terrain_path() const { return terrain_path; }
+	// P2: the folder of this node's own files (scatter record, terrain changes, ground paint and colour, the paint
+	// areas' strokes). Empty = the Terrain3D data directory, where they always were. Changing it moves the files.
+	String data_directory;
+	void set_data_directory(const String &p);
+	String get_data_directory() const { return data_directory; }
+	String get_data_dir() const; // the folder in use ("" = nowhere yet: terrain data not saved, no data_directory)
+	String get_strokes_path(const String &p_area_uid) const;
+	String get_path_mesh_path(const String &p_area_uid) const; // 0.9.0: a TerrainPath's surface mesh
+	// 0.9.0: subfolders of the data folder, one per kind of file
+	static const char *const SUB_RECORDS;
+	static const char *const SUB_TERRAIN;
+	static const char *const SUB_STROKES;
+	static const char *const SUB_MESHES;
+	String data_file(const char *p_sub, const String &p_name) const; // in its subfolder, or where an older one still is
+	String terrain_file_name(const char *p_kind) const; // scatter_terrain_<kind>_<id>.dat
+	void move_legacy_files();
+	bool strokes_missing_warned = false;
 	// Phase 4 A1: legacy. Profiles live on the TerrainAreas; a profile set here (old scene, script) is moved onto the
 	// Scatter areas without one as soon as the node is in the tree, then this is empty again.
 	void set_profile(const Ref<ScatterProfile> &p);
@@ -552,6 +595,8 @@ public:
 	bool get_pause_updates() const { return paused; }
 	void set_preview_while_dragging(bool v) { preview_while_dragging = v; if (!v && !preview_cells.empty() && !paused) leave_preview(); }
 	bool get_preview_while_dragging() const { return preview_while_dragging; }
+	void set_area_preview_while_dragging(bool v) { area_preview_while_dragging = v; }
+	bool get_area_preview_while_dragging() const { return area_preview_while_dragging; }
 	void set_preview_density(float v) { preview_density = v < 0.02f ? 0.02f : (v > 1.f ? 1.f : v); }
 	float get_preview_density() const { return preview_density; }
 	void set_preview_settle_seconds(float v) { preview_settle_seconds = v < 0.1f ? 0.1f : v; }
@@ -612,6 +657,8 @@ public:
 	// D7: queue cells for a re-scatter (used by an earlier node whose output changed). Cells outside the volumes are cheap.
 	void mark_cells_dirty(const std::set<std::pair<int, int>> &p_cells, const char *p_reason);
 	String get_scatter_uid() const { return scatter_uid; }
+	void set_saved_scene(const String &v) { saved_scene = v; }
+	String get_saved_scene() const { return saved_scene; }
 	void set_scatter_uid(const String &v) { scatter_uid = v; }
 	// B5b: names of the isolated layers in this node's profile and its volumes' profiles (empty = none isolated).
 	PackedStringArray get_isolated_layer_names() const;
@@ -636,13 +683,18 @@ public:
 	// from p_from on and shows them at once. end: the stroke was committed (p_keep, with its bytes' hash) or dropped.
 	bool sculpt_live_begin(TerrainArea *p_area, int p_tool);
 	void sculpt_live_stamps(TerrainArea *p_area, const sc::SculptStroke &p_stroke, size_t p_from);
+	void sculpt_live_layer_stamps(TerrainArea *p_area, const sc::SculptStroke &p_stroke, size_t p_from); // p_stroke as its layer applies it
 	void sculpt_live_end(TerrainArea *p_area, bool p_keep, uint64_t p_hash);
 	bool is_sculpting() const { return sculpt_live_id != 0; }
 	// The strokes (and fill) of an area as one stored height stroke, for Collapse strokes. Empty when there is nothing.
 	PackedByteArray sculpt_collapse(TerrainArea *p_area);
 	// Adds the regions missing under p_area (world X/Z). Returns how many.
-	int sculpt_add_regions(const AABB &p_area);
-	void sculpt_add_regions_for(const TerrainArea *p_area);
+	int sculpt_add_regions(const AABB &p_area, const PackedVector2Array &p_outline = PackedVector2Array());
+	int sculpt_add_regions_for(const TerrainArea *p_area);
+	// Adds the regions every paint area with add_regions needs, then updates the terrain's maps once. Not while an area
+	// is being dragged (regions_after_drag remembers it): _process adds them when the drag ends. Returns how many.
+	int add_needed_regions();
+	bool regions_after_drag = false;
 	void set_added_regions(const Array &v) { added_regions = v; }
 	Array get_added_regions() const { return added_regions; }
 	// Removes the regions sculpt areas added that hold nothing (flat, unpainted, no instances). Returns how many.

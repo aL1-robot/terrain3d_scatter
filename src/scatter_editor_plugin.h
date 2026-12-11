@@ -46,6 +46,7 @@ private:
 	Button *pause_button = nullptr;
 	Button *outlines_button = nullptr; // Phase 4 A2: "Outlines" in the 3D view's menu: show every area / path outline
 	void on_outlines_toggled(bool p_on);
+	void start_editor_test(); // N1: T3D_SCATTER_EDITOR_TEST
 	void check_install_version(); // files and library from different releases (update copied while Godot was open)
 	void on_editor_selection_changed();
 	void refresh_area_gizmos();

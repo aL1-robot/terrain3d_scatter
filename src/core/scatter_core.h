@@ -172,6 +172,9 @@ struct Mask {
 	// N5: metres from the outline inside the shape, in decimetres (only when built with p_distance; empty otherwise)
 	std::vector<uint16_t> dist;
 	mutable uint64_t content_hash = 0; // S2: hash_mask's result, kept (a mask never changes once built); 0 = not yet
+	// P1 (holes only): at a texel of value s, scatter keeps 1 - cut * s of its density and is scaled by 1 + (scale_in - 1) * s
+	float cut = 1.f;
+	float scale_in = 1.f;
 	bool intersects(float ax0, float az0, float ax1, float az1) const {
 		return !(ax1 <= x0 || ax0 >= x0 + w * res || az1 <= z0 || az0 >= z0 + h * res);
 	}
@@ -251,6 +254,96 @@ inline std::shared_ptr<Mask> build_mask(const std::vector<std::pair<float, float
 		m->v[i] = falloff > 0.f ? (uint8_t)std::lround(smoothstep(0.f, falloff, dist) * 255.f) : 255;
 		if (p_distance) m->dist[i] = (uint16_t)std::min(65535L, std::lround(dist * 10.f));
 	}
+	return m;
+}
+
+// P1: Godot's ease(): c 1 = linear, > 1 starts slowly, 0..1 starts quickly, < 0 in-out.
+inline float ease_curve(float x, float c) {
+	x = std::min(1.f, std::max(0.f, x));
+	if (c > 0.f) return c < 1.f ? 1.f - std::pow(1.f - x, 1.f / c) : std::pow(x, c);
+	if (c < 0.f) return x < 0.5f ? std::pow(x * 2.f, -c) * 0.5f : (1.f - std::pow(1.f - (x - 0.5f) * 2.f, -c)) * 0.5f + 0.5f;
+	return 0.f;
+}
+
+// P1: how a hole's or protect area's mask fades along its outline. Defaults = build_mask(poly, width): unchanged scenes.
+struct EdgeShape {
+	float width = 0.f; // m: the band the mask rises from 0 to full across
+	int position = 0; // where that band lies: 0 inside the outline, 1 centred on it, 2 outside it
+	float curve = 1.f; // ease_curve() applied over the band (after the smoothstep)
+	float noise = 0.f; // m: the band wobbles in and out by up to this much
+	float noise_scale = 8.f; // m: size of those wobbles
+	float strength = 1.f; // the mask's full value (protect: how much of the terrain changes it blocks)
+	float cut = 1.f, scale_in = 1.f; // stored on the mask (Mask::cut / scale_in)
+	uint64_t seed = 0x9E11ull;
+	bool plain_shape() const { return position == 0 && curve == 1.f && noise <= 0.f; }
+};
+
+inline std::shared_ptr<Mask> build_edge_mask(const std::vector<std::pair<float, float>> &poly, const EdgeShape &e, float min_res = 0.5f) {
+	if (poly.size() < 3) return nullptr;
+	const float width = std::max(0.f, e.width), noise = std::max(0.f, e.noise);
+	std::shared_ptr<Mask> m;
+	if (e.plain_shape()) {
+		m = build_mask(poly, width, min_res); // the old masks, texel for texel
+	} else {
+		// the same raster with room around it for a band that reaches outside, and the signed distance to the outline
+		const float out = (e.position == 2 ? width : e.position == 1 ? 0.5f * width : 0.f) + noise;
+		auto base = build_mask(poly, 0.f, min_res);
+		if (!base) return nullptr;
+		m = std::make_shared<Mask>();
+		m->res = base->res;
+		const int pad = (int)std::ceil(out / m->res) + 1;
+		m->x0 = base->x0 - pad * m->res;
+		m->z0 = base->z0 - pad * m->res;
+		m->w = base->w + 2 * pad;
+		m->h = base->h + 2 * pad;
+		const int W = m->w, H = m->h;
+		std::vector<uint8_t> in((size_t)W * H, 0);
+		for (int j = 0; j < base->h; j++)
+			for (int i = 0; i < base->w; i++) in[(size_t)(j + pad) * W + i + pad] = base->v[(size_t)j * base->w + i] ? 1 : 0;
+		// two-pass chamfer distances: inside texels to the nearest outside one, outside texels to the nearest inside one
+		const float INF = 1e9f, D = 1.4142f;
+		auto chamfer = [&](std::vector<float> &d, uint8_t p_zero, float p_border) {
+			d.assign((size_t)W * H, 0.f);
+			for (size_t i = 0; i < d.size(); i++) d[i] = in[i] == p_zero ? 0.f : INF;
+			auto at = [&](int i, int j) -> float { return (i < 0 || j < 0 || i >= W || j >= H) ? p_border : d[(size_t)j * W + i]; };
+			for (int j = 0; j < H; j++)
+				for (int i = 0; i < W; i++) {
+					float &c = d[(size_t)j * W + i];
+					if (c == 0.f) continue;
+					c = std::min({ c, at(i - 1, j) + 1.f, at(i, j - 1) + 1.f, at(i - 1, j - 1) + D, at(i + 1, j - 1) + D });
+				}
+			for (int j = H - 1; j >= 0; j--)
+				for (int i = W - 1; i >= 0; i--) {
+					float &c = d[(size_t)j * W + i];
+					if (c == 0.f) continue;
+					c = std::min({ c, at(i + 1, j) + 1.f, at(i, j + 1) + 1.f, at(i + 1, j + 1) + D, at(i - 1, j + 1) + D });
+				}
+		};
+		std::vector<float> din, dout;
+		chamfer(din, 0, 0.f); // beyond the grid is outside
+		chamfer(dout, 1, INF);
+		const float lo = e.position == 2 ? -width : e.position == 1 ? -0.5f * width : 0.f;
+		const float ns = std::max(0.1f, e.noise_scale);
+		m->v.assign((size_t)W * H, 0);
+		for (int j = 0; j < H; j++)
+			for (int i = 0; i < W; i++) {
+				const size_t k = (size_t)j * W + i;
+				float d = in[k] ? std::max(0.f, (din[k] - 0.5f) * m->res) : -std::max(0.f, (dout[k] - 0.5f) * m->res);
+				if (!in[k] && dout[k] >= INF) continue;
+				if (noise > 0.f) {
+					const float x = m->x0 + (i + 0.5f) * m->res, z = m->z0 + (j + 0.5f) * m->res;
+					d += noise * (2.f * fbm(e.seed, x / ns, z / ns, 2) - 1.f);
+				}
+				const float t = width > 0.f ? smoothstep(lo, lo + width, d) : (d > lo ? 1.f : 0.f);
+				m->v[k] = (uint8_t)std::lround(ease_curve(t, e.curve) * 255.f);
+			}
+	}
+	if (!m) return nullptr;
+	const float st = std::min(1.f, std::max(0.f, e.strength));
+	if (st < 1.f)
+		for (uint8_t &b : m->v) b = (uint8_t)std::lround(b * st);
+	m->cut = std::min(1.f, std::max(0.f, e.cut));
+	m->scale_in = std::max(0.f, e.scale_in);
 	return m;
 }
 
@@ -954,6 +1047,10 @@ inline void hash_mask(Hasher &r, const Mask *m) {
 		c.i(m->h);
 		c.vec(m->v);
 		c.vec(m->dist);
+		if (m->cut != 1.f || m->scale_in != 1.f) { // P1 (only when set, so the keys of older masks stay)
+			c.f(m->cut);
+			c.f(m->scale_in);
+		}
 		m->content_hash = c.h | 1;
 	}
 	r.word(m->content_hash);
@@ -973,6 +1070,11 @@ inline void hash_paths(Hasher &r, const PathField *p_paths) {
 		r.vec(d.bank);
 		r.f(d.bank_slope);
 		r.f(d.slope_reach);
+		if (d.wall_reach > 0.f) { // laid-back walls (0.9.0): only paths they change get a new key
+			r.f(d.wall_reach);
+			r.f(d.wall_m);
+			r.f(d.wall_t0);
+		}
 		r.f(d.step_reach);
 		r.bytes(d.center_tex, sizeof(d.center_tex));
 		r.i(d.n_center);
@@ -1440,19 +1542,25 @@ private:
 			f = region->sample(x, z);
 			if (f <= 0.f) return false;
 		}
+		float hole_scale = 1.f; // P1: a hole's perimeter can make what still grows there smaller
+		auto cut_by = [&](const Mask &hm) {
+			const float s = hm.sample(x, z);
+			f *= 1.f - hm.cut * s;
+			if (hm.scale_in != 1.f) hole_scale *= 1.f + (hm.scale_in - 1.f) * s;
+		};
 		for (const auto &hm : holes) {
-			f *= 1.f - hm->sample(x, z);
+			cut_by(*hm);
 			if (f <= 0.f) return false;
 		}
 		for (const auto &hm : L.holes) {
-			f *= 1.f - hm->sample(x, z);
+			cut_by(*hm);
 			if (f <= 0.f) return false;
 		}
 		if (f < 1.f && u01(h, 11) >= f) return false; // soft edge: thin out density
 		float path_scale = 1.f;
 		if (scene.paths && !path_ok(L, x, z, h, path_scale)) return false; // D3 (and the paths' own layer rules)
 		if (!sample_terrain(*scene.terrain, x, z, ts, cursor)) return false;
-		ts.env_mul = path_scale;
+		ts.env_mul = path_scale * hole_scale;
 		if (p_infl && !p_infl->empty()) { // F1: stands on the mounds of earlier layers, D6: and leans with them
 			const float h0 = influence_height(*p_infl, x, z, ts.y);
 			if (h0 != 0.f) {

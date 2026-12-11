@@ -24,9 +24,12 @@ constexpr uint32_t BLEND_MASK = 0xFFu << 14;
 inline int overlay(uint32_t c) { return (int)((c >> 22) & 0x1F); }
 inline int blend(uint32_t c) { return (int)((c >> 14) & 0xFF); }
 // p_base with overlay p_tex at p_blend (0..1). Painting the overlay that is already there keeps the stronger blend.
+// An overlay equal to the base gets blend 0: Terrain3D's shader draws the base only below full blend and the overlay
+// only when it differs from the base, so base == overlay at 255 has no texture at all and renders black.
 inline uint32_t compose(uint32_t p_base, int p_tex, float p_blend) {
 	int b = (int)std::lround(std::min(1.f, std::max(0.f, p_blend)) * 255.f);
 	if (overlay(p_base) == p_tex) b = std::max(b, blend(p_base));
+	if ((int)((p_base >> 27) & 0x1F) == (p_tex & 0x1F)) b = 0;
 	return (p_base & ~(OVERLAY_MASK | BLEND_MASK)) | ((uint32_t)(p_tex & 0x1F) << 22) | ((uint32_t)b << 14);
 }
 // The autoshader (bit 0) replaces a pixel's textures with its own, so paint would never show there. A painted pixel

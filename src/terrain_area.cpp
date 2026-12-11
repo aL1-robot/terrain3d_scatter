@@ -3,7 +3,11 @@
 
 #include <cmath>
 
+#include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
@@ -24,6 +28,8 @@
 #include <godot_cpp/variant/transform3d.hpp>
 
 using namespace godot;
+
+static const char *PAINT_LOCK_MARK = "_t3ds_paint_lock_"; // ours: a copy (Ctrl+D) or a crash leftover is told by it
 
 void TerrainArea::notify_changed() {
 	if (suppress_notify) return;
@@ -58,7 +64,7 @@ void TerrainArea::_ready() {
 		// just added by the user: the editor sets the owner after this, and a saved, copied or undone node has a curve
 		if (Engine::get_singleton()->is_editor_hint() && get_owner() == nullptr) {
 			callable_mp(this, &TerrainArea::place_at_camera).call_deferred();
-			callable_mp(this, &TerrainArea::give_starter_profile).call_deferred(); // Phase 4 A1
+			callable_mp(this, &TerrainArea::give_empty_profile).call_deferred(); // Phase 4 A1
 		}
 		reset_to_circle(shape_radius); // new node: smooth closed circle (a path: a straight line) you can drag
 	} else if (get_curve()->is_closed() == path_node) {
@@ -69,28 +75,25 @@ void TerrainArea::_ready() {
 	refresh_warnings();
 }
 
-// Phase 4 A1: a Scatter area the user just added gets its own new Starter profile (one undo step). Only new areas:
-// switching an existing area to Scatter mode leaves the slot empty (its warning says so), so undo / redo of modes never
-// creates profiles.
-void TerrainArea::give_starter_profile() {
+// Phase 4 A1: a Scatter area the user just added gets its own new, empty profile (one undo step), so the layer list with
+// Add layer / Preset is there at once. No preset layers: the user picks what to scatter. Only new areas: switching an
+// existing area to Scatter mode leaves the slot empty (its warning says so), so undo / redo of modes never creates profiles.
+void TerrainArea::give_empty_profile() {
 	if (!is_inside_tree() || path_node || !is_scatter() || profile.is_valid()) return;
 	Node *root = get_tree() ? get_tree()->get_edited_scene_root() : nullptr;
 	if (!root || get_owner() != root) return; // not added to the edited scene (a script, a preview)
-	TerrainScatter *ts = get_scatter();
-	Ref<ScatterProfile> sp = ts ? ts->make_starter_profile(ts->get_terrain_object()) : Ref<ScatterProfile>();
-	if (sp.is_null()) return;
-	TerrainScatter::warn_starter_meshes(sp);
+	Ref<ScatterProfile> sp;
+	sp.instantiate();
 	ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton();
 	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
 	if (ur) {
-		ur->create_action("Starter profile for the new area", UndoRedo::MERGE_DISABLE, this);
+		ur->create_action("New profile for the new area", UndoRedo::MERGE_DISABLE, this);
 		ur->add_do_property(this, "profile", sp);
 		ur->add_undo_property(this, "profile", Ref<ScatterProfile>());
 		ur->commit_action();
 	} else {
 		set_profile(sp);
 	}
-	UtilityFunctions::print("TerrainArea '", get_name(), "': new Scatter area, so it got its own Starter profile (Ctrl+Z removes it).");
 }
 
 void TerrainArea::place_at_camera() {
@@ -211,6 +214,11 @@ PackedStringArray TerrainArea::_get_configuration_warnings() const {
 		if (!missing.is_empty()) w.push_back(String("Brush not found: ") + String(", ").join(missing) + ". A round brush is used instead. Put the file back in addons/terrain_3d/brushes or your own brush folder.");
 		if (bad_texture >= 0) w.push_back(String("A stroke paints texture ") + String::num_int64(bad_texture) + ", which is not in the terrain's assets.");
 		if (stamp_count > 200000) w.push_back(String("This area has ") + String::num_int64(stamp_count) + " brush stamps, so it gets slow to update and large to save. Use Collapse strokes, or continue in a new area.");
+		else if (effective_stamps > 1000000) w.push_back(String("The layers' Stamps settings make ") + String::num_int64(effective_stamps) + " brush stamps to apply, so this area gets slow to update. Lower Stamps, or use Collapse strokes.");
+		if (!paint_layers.is_empty()) {
+			Ref<ScatterPaintLayer> l = paint_layers[std::max(0, std::min(active_paint_layer, (int)paint_layers.size() - 1))];
+			if (l.is_valid() && !l->get_enabled()) w.push_back(String("The active paint layer '") + l->get_layer_name() + "' is off: turn it on to paint into it.");
+		}
 	}
 	return w;
 }
@@ -305,6 +313,34 @@ void TerrainArea::_notification(int p_what) {
 			push_wind();
 		}
 	}
+	if (p_what == NOTIFICATION_ENTER_TREE) {
+		// P2: the strokes the scene keeps in a file, before anything reads them (a game needs them only to test terrain changes)
+		static const bool test_override = OS::get_singleton() && OS::get_singleton()->get_environment("T3D_SCATTER_TEST_TERRAIN_CHANGES") == "1";
+		if (Engine::get_singleton()->is_editor_hint() || test_override) {
+			if (!area_uid.is_empty()) {
+				load_strokes_file();
+				if (Engine::get_singleton()->is_editor_hint()) callable_mp(this, &TerrainArea::check_uid_clash).call_deferred();
+			}
+			adopt_unlayered_strokes(); // strokes without a layer get one
+		}
+	}
+	if (p_what == NOTIFICATION_ENTER_TREE && !paint_gizmo_hidden && has_meta(PAINT_LOCK_MARK)) { // a copy of a painted area
+		remove_meta("_edit_lock_");
+		remove_meta(PAINT_LOCK_MARK);
+	}
+	if (p_what == NOTIFICATION_EDITOR_PRE_SAVE && paint_gizmo_hidden) { // the painting lock is not saved
+		remove_meta("_edit_lock_");
+		remove_meta(PAINT_LOCK_MARK);
+	}
+	if (p_what == NOTIFICATION_EDITOR_POST_SAVE && paint_gizmo_hidden) {
+		set_meta("_edit_lock_", true);
+		set_meta(PAINT_LOCK_MARK, true);
+	}
+	if (p_what == NOTIFICATION_EDITOR_PRE_SAVE) {
+		prune_deleted_layer_strokes();
+		write_strokes_file();
+	}
+	if (p_what == NOTIFICATION_EDITOR_POST_SAVE) saving_external = false;
 	if (p_what == NOTIFICATION_PROCESS && wind_follow_sky3d && !path_node) {
 		sky3d_poll -= (float)get_process_delta_time();
 		if (sky3d_poll <= 0.f) {
@@ -517,14 +553,37 @@ PackedStringArray TerrainArea::get_layer_choices() const {
 // D5: only the settings of the chosen mode are shown (hidden ones stay saved).
 void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 	const StringName n = p_property.name;
+	if (n == StringName("strokes")) { // P2: in their file while the scene is being saved
+		if (saving_external) p_property.usage = PROPERTY_USAGE_NONE;
+		return;
+	}
 	bool hide = false;
 	if (n == StringName("edge_falloff")) hide = mode != 0 && mode != 4;
 	else if (n == StringName("profile")) hide = mode != 0 && mode != 4;
 	else if (n == StringName("feather")) hide = mode != 2 && mode != 3;
 	else if (n == StringName("also_block_scatter")) hide = mode != 2;
+	// P1: the band's place and shape apply to a hole and to protect's feather; its width and what it does to scatter
+	// only where the area blocks scatter
+	else if (n == StringName("perimeter_position") || n == StringName("perimeter_curve") || n == StringName("perimeter_noise") || n == StringName("perimeter_noise_scale")) hide = (mode != 1 && mode != 2) || path_node;
+	else if (n == StringName("perimeter_falloff") || n == StringName("perimeter_inside_density") || n == StringName("perimeter_scale")) hide = !is_hole();
+	else if (n == StringName("protect_strength")) hide = !is_protect();
+	else if (n == StringName("Perimeter") && p_property.usage == PROPERTY_USAGE_GROUP) {
+		if ((mode != 1 && mode != 2) || path_node) p_property.usage = PROPERTY_USAGE_NONE;
+		return;
+	}
 	else if (n == StringName("affect_all_layers")) hide = mode != 1 && mode != 2 && mode != 4;
 	else if (n == StringName("affected_layers")) hide = !picks_layers();
-	else if (n == StringName("amount") || n == StringName("apply_order") || n == StringName("clip_to_outline") || n == StringName("respect_protect") || n == StringName("add_regions") || n == StringName("fill_tool")) hide = mode != 3 || path_node;
+	else if (n == StringName("paint_layers")) hide = mode != 3 || path_node;
+	else if (n == StringName("active_paint_layer")) {
+		hide = mode != 3 || path_node || paint_layers.is_empty();
+		PackedStringArray names;
+		for (int i = 0; i < paint_layers.size(); i++) {
+			Ref<ScatterPaintLayer> l = paint_layers[i];
+			names.push_back((l.is_valid() ? l->get_layer_name() : String("Layer")).replace(",", " ").replace(":", " "));
+		}
+		p_property.hint_string = String(",").join(names);
+	}
+	else if (n == StringName("amount") || n == StringName("apply_order") || n == StringName("clip_to_outline") || n == StringName("respect_protect") || n == StringName("fill_tool")) hide = mode != 3 || path_node;
 	else if (n == StringName("fill_strength") || n == StringName("fill_brush")) hide = mode != 3 || fill_tool == 0;
 	else if (n == StringName("fill_height")) hide = mode != 3 || (fill_tool != 1 && fill_tool != 2);
 	else if (n == StringName("fill_slope_from") || n == StringName("fill_slope_to")) hide = mode != 3 || fill_tool != 4;
@@ -556,6 +615,8 @@ void TerrainArea::append_parsed(const PackedByteArray &p_bytes) {
 }
 
 void TerrainArea::set_strokes(const Array &p_strokes) {
+	if (!p_strokes.is_empty()) strokes_pending = false; // known now (an undo, a script, an older scene)
+	strokes_dirty = true;
 	strokes = Array();
 	parsed.clear();
 	parsed_hash.clear();
@@ -566,22 +627,355 @@ void TerrainArea::set_strokes(const Array &p_strokes) {
 		strokes.push_back(b);
 		append_parsed(b);
 	}
+	rebuild_effective();
 	notify_changed();
 }
 
 void TerrainArea::push_stroke(const PackedByteArray &p_bytes) {
+	strokes_dirty = true;
 	strokes.push_back(p_bytes);
 	append_parsed(p_bytes);
+	rebuild_effective();
 	notify_changed();
 }
 
 void TerrainArea::pop_stroke() {
 	if (strokes.is_empty()) return;
+	strokes_dirty = true;
 	stamp_count -= (int64_t)parsed.back()->stamps.size();
 	strokes.remove_at(strokes.size() - 1);
 	parsed.pop_back();
 	parsed_hash.pop_back();
+	rebuild_effective();
 	notify_changed();
+}
+
+// ------------------------------------------------------------------ paint layers
+void ScatterPaintLayer::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_layer_name", "value"), &ScatterPaintLayer::set_layer_name);
+	ClassDB::bind_method(D_METHOD("get_layer_name"), &ScatterPaintLayer::get_layer_name);
+	ClassDB::bind_method(D_METHOD("set_enabled", "value"), &ScatterPaintLayer::set_enabled);
+	ClassDB::bind_method(D_METHOD("get_enabled"), &ScatterPaintLayer::get_enabled);
+	ClassDB::bind_method(D_METHOD("set_stamps", "value"), &ScatterPaintLayer::set_stamps);
+	ClassDB::bind_method(D_METHOD("get_stamps"), &ScatterPaintLayer::get_stamps);
+	ClassDB::bind_method(D_METHOD("set_strength", "value"), &ScatterPaintLayer::set_strength);
+	ClassDB::bind_method(D_METHOD("get_strength"), &ScatterPaintLayer::get_strength);
+	ClassDB::bind_method(D_METHOD("set_layer_id", "value"), &ScatterPaintLayer::set_layer_id);
+	ClassDB::bind_method(D_METHOD("get_layer_id"), &ScatterPaintLayer::get_layer_id);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "layer_name"), "set_layer_name", "get_layer_name");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "get_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "stamps", PROPERTY_HINT_RANGE, "1,100,1,or_greater"), "set_stamps", "get_stamps");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "strength", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_strength", "get_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "layer_id", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_layer_id", "get_layer_id");
+}
+
+static std::vector<sc::SculptLayer> layer_params(const Array &p_layers) {
+	std::vector<sc::SculptLayer> out;
+	for (int i = 0; i < p_layers.size(); i++) {
+		Ref<ScatterPaintLayer> l = p_layers[i];
+		if (l.is_null()) continue;
+		out.push_back({ l->get_layer_id(), l->get_enabled(), l->get_stamps(), l->get_strength() });
+	}
+	return out;
+}
+
+void TerrainArea::rebuild_effective() {
+	effective.clear();
+	effective_hash.clear();
+	effective_stamps = 0;
+	if (paint_layers.is_empty() && paint_layers_checked) return; // every layer deleted: their strokes go at the next save
+	std::vector<int> ids;
+	ids.reserve(parsed.size());
+	for (const auto &s : parsed) ids.push_back(s->layer);
+	for (const sc::SculptStep &st : sc::sculpt_order(ids, layer_params(paint_layers))) {
+		const auto &s = parsed[st.index];
+		if (st.stamps == 1 && st.strength == 1.f) effective.push_back(s); // as painted: shared, no copy
+		else effective.push_back(std::make_shared<const sc::SculptStroke>(sc::sculpt_effective(*s, st.stamps, st.strength)));
+		effective_hash.push_back(sc::sculpt_effective_hash(parsed_hash[st.index], st.stamps, st.strength));
+		effective_stamps += (int64_t)effective.back()->stamps.size();
+	}
+}
+
+int TerrainArea::next_paint_layer_id() const {
+	std::vector<int> layer_ids, stroke_ids;
+	for (int i = 0; i < paint_layers.size(); i++) {
+		Ref<ScatterPaintLayer> l = paint_layers[i];
+		if (l.is_valid()) layer_ids.push_back(l->get_layer_id());
+	}
+	for (const auto &s : parsed) stroke_ids.push_back(s->layer);
+	return sc::sculpt_next_layer_id(layer_ids, stroke_ids);
+}
+
+void TerrainArea::set_paint_gizmo_hidden(bool p_hidden) {
+	if (p_hidden == paint_gizmo_hidden) return;
+	if (p_hidden) {
+		if (has_meta("_edit_lock_")) return; // locked by the user: nothing to do, nothing to undo
+		set_meta("_edit_lock_", true);
+		set_meta(PAINT_LOCK_MARK, true);
+	} else {
+		if (has_meta(PAINT_LOCK_MARK)) {
+			remove_meta("_edit_lock_");
+			remove_meta(PAINT_LOCK_MARK);
+		}
+	}
+	paint_gizmo_hidden = p_hidden;
+}
+
+bool TerrainArea::is_stroke_layer_kept(int p_layer_id) const {
+	if (paint_layers.is_empty()) return !paint_layers_checked;
+	for (int i = 0; i < paint_layers.size(); i++) {
+		Ref<ScatterPaintLayer> l = paint_layers[i];
+		if (l.is_valid() && l->get_layer_id() == p_layer_id) return true;
+	}
+	return false;
+}
+
+void TerrainArea::set_paint_layers_checked(bool v) {
+	paint_layers_checked = v;
+	rebuild_effective();
+}
+
+// Once the strokes are known (editor, or a game testing terrain changes): an area with strokes but no layers, from
+// before layers (or one whose layers were all deleted by 0.9.0, which kept applying their strokes), gets a layer for
+// its strokes. Same result as before, and from then on deleting the last layer takes its strokes away.
+void TerrainArea::adopt_unlayered_strokes() {
+	if (paint_layers_checked || strokes_pending) return;
+	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
+	if (ts && ts->is_read_only()) return; // a newer plugin's data: changed by nothing
+	paint_layers_checked = true;
+	if (!paint_layers.is_empty() || parsed.empty()) return;
+	std::vector<int> stroke_ids;
+	for (const auto &s : parsed) stroke_ids.push_back(s->layer);
+	const std::vector<int> ids = sc::sculpt_unlayered_ids(stroke_ids);
+	Array ls;
+	for (size_t i = 0; i < ids.size(); i++) {
+		Ref<ScatterPaintLayer> l;
+		l.instantiate();
+		l->set_layer_name(String("Layer ") + String::num_int64((int64_t)i + 1));
+		l->set_layer_id(ids[i]);
+		ls.push_back(l);
+	}
+	set_paint_layers(ls);
+}
+
+void TerrainArea::set_paint_layers(const Array &v) {
+	const Callable cb = callable_mp(this, &TerrainArea::on_paint_layer_changed);
+	for (int i = 0; i < paint_layers.size(); i++) {
+		Ref<ScatterPaintLayer> l = paint_layers[i];
+		if (l.is_valid() && l->is_connected("changed", cb)) l->disconnect("changed", cb);
+	}
+	paint_layers = Array();
+	for (int i = 0; i < v.size(); i++) {
+		Ref<ScatterPaintLayer> l = v[i];
+		if (l.is_null()) { // an empty slot from the inspector's Add: a new layer
+			l.instantiate();
+			l->set_layer_name(String("Layer ") + String::num_int64(i + 1));
+		}
+		bool shared = false; // the same resource twice (a duplicated slot): the copy is a new layer
+		for (int k = 0; k < paint_layers.size() && !shared; k++) shared = paint_layers[k] == Variant(l);
+		if (shared) l = l->duplicate();
+		for (int k = 0; k < paint_layers.size() && l->get_layer_id() >= 0; k++) {
+			Ref<ScatterPaintLayer> o = paint_layers[k];
+			if (o.is_valid() && o->get_layer_id() == l->get_layer_id()) l->set_layer_id(-1); // a copy of a layer: its own strokes
+		}
+		paint_layers.push_back(l);
+		if (!l->is_connected("changed", cb)) l->connect("changed", cb);
+	}
+	// new layers get their ids once the whole list is known, so none takes an id a later entry keeps
+	for (int i = 0; i < paint_layers.size(); i++) {
+		Ref<ScatterPaintLayer> l = paint_layers[i];
+		if (l->get_layer_id() < 0) l->set_layer_id(next_paint_layer_id());
+	}
+	active_paint_layer = std::max(0, std::min(active_paint_layer, (int)paint_layers.size() - 1));
+	paint_layer_names = String();
+	for (int i = 0; i < paint_layers.size(); i++) paint_layer_names += Ref<ScatterPaintLayer>(paint_layers[i])->get_layer_name() + "\n";
+	rebuild_effective();
+	notify_property_list_changed();
+	notify_changed();
+}
+
+void TerrainArea::on_paint_layer_changed() {
+	rebuild_effective();
+	// Only a renamed layer needs the inspector rebuilt (the active layer's list shows the names): rebuilding it on every
+	// change folds up the layer being edited, mid-drag.
+	String names;
+	for (int i = 0; i < paint_layers.size(); i++) {
+		Ref<ScatterPaintLayer> l = paint_layers[i];
+		names += (l.is_valid() ? l->get_layer_name() : String()) + "\n";
+	}
+	if (names != paint_layer_names) {
+		paint_layer_names = names;
+		notify_property_list_changed();
+	}
+	notify_changed();
+}
+
+void TerrainArea::set_active_paint_layer(int v) {
+	active_paint_layer = std::max(0, std::min(v, (int)paint_layers.size() - 1));
+}
+
+int TerrainArea::get_active_layer_id() const {
+	if (paint_layers.is_empty()) return next_paint_layer_id(); // the layer the first stroke makes (0 in a new area)
+	Ref<ScatterPaintLayer> l = paint_layers[std::max(0, std::min(active_paint_layer, (int)paint_layers.size() - 1))];
+	return l.is_valid() ? l->get_layer_id() : 0;
+}
+
+bool TerrainArea::get_layer_effect(int p_layer_id, int &r_stamps, float &r_strength) const {
+	r_stamps = 1;
+	r_strength = 1.f;
+	// no layers: an area from before layers applies all; otherwise only the stroke being painted, whose layer it makes
+	if (paint_layers.is_empty()) return !paint_layers_checked || p_layer_id == next_paint_layer_id();
+	for (const sc::SculptLayer &l : layer_params(paint_layers)) {
+		if (l.id != p_layer_id) continue;
+		r_stamps = std::max(1, std::min(l.stamps, sc::SCULPT_MAX_STAMPS));
+		r_strength = std::max(0.f, l.strength);
+		return l.enabled;
+	}
+	return false;
+}
+
+uint64_t TerrainArea::effective_stroke_hash(uint64_t p_hash, int p_layer_id) const {
+	int n = 1;
+	float k = 1.f;
+	get_layer_effect(p_layer_id, n, k);
+	return sc::sculpt_effective_hash(p_hash, n, k);
+}
+
+// Strokes of layers that were deleted stay until the scene is saved, so undoing the deletion brings them back.
+void TerrainArea::prune_deleted_layer_strokes() {
+	if (strokes_pending || (paint_layers.is_empty() && !paint_layers_checked)) return; // no layers yet: all strokes apply
+	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
+	if (ts && ts->is_read_only()) return; // a newer plugin's data: changed by nothing
+	const std::vector<sc::SculptLayer> layers = layer_params(paint_layers);
+	Array keep;
+	for (size_t i = 0; i < parsed.size(); i++) {
+		bool known = false;
+		for (const sc::SculptLayer &l : layers) known = known || l.id == parsed[i]->layer;
+		if (known) keep.push_back(strokes[(int64_t)i]);
+	}
+	if (keep.size() != strokes.size()) set_strokes(keep);
+}
+
+// ------------------------------------------------------------------ P2: strokes file
+// "SCSK", format version, stroke count, then per stroke its byte count and bytes (sc::SculptStroke::serialize), all in
+// one zstd-compressed Godot file: a collapsed layer is mostly zeros and shrinks to a few MB.
+static const uint32_t STROKES_FILE_VERSION = 1;
+
+String TerrainArea::get_strokes_file_path() const {
+	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
+	return ts ? ts->get_strokes_path(area_uid) : String();
+}
+
+bool TerrainArea::load_strokes_file() {
+	if (!strokes_pending) return true;
+	const String path = get_strokes_file_path();
+	if (path.is_empty() || !FileAccess::file_exists(path)) return false;
+	Ref<FileAccess> f = FileAccess::open_compressed(path, FileAccess::READ, FileAccess::COMPRESSION_ZSTD);
+	if (f.is_null()) return false;
+	const PackedByteArray head = f->get_buffer(8);
+	const std::string raw(reinterpret_cast<const char *>(head.ptr()), (size_t)head.size());
+	if (raw.size() < 8 || raw.compare(0, 4, "SCSK") != 0) {
+		UtilityFunctions::push_warning(String("TerrainArea '") + String(get_name()) + "': '" + path + "' is not a strokes file.");
+		return false;
+	}
+	uint32_t ver;
+	std::memcpy(&ver, raw.data() + 4, 4);
+	if (ver > STROKES_FILE_VERSION) {
+		if (TerrainScatter *ts = get_scatter()) ts->note_newer_file(raw, "SCSK", path); // read only from now on
+		return false;
+	}
+	const uint32_t n = f->get_32();
+	Array out;
+	for (uint32_t i = 0; i < n && !f->eof_reached(); i++) {
+		const uint32_t len = f->get_32();
+		out.push_back(f->get_buffer(len));
+	}
+	if ((uint32_t)out.size() != n || (f->get_error() != OK && f->get_error() != ERR_FILE_EOF)) {
+		UtilityFunctions::push_warning(String("TerrainArea '") + String(get_name()) + "': could not read '" + path + "'.");
+		return false;
+	}
+	set_strokes(out);
+	strokes_pending = false;
+	strokes_dirty = false;
+	return true;
+}
+
+// Before the scene is saved: the strokes go to their file, and the scene keeps only the id. Without a data folder
+// (terrain data not saved, no data_directory) they stay in the scene as before.
+void TerrainArea::write_strokes_file() {
+	saving_external = false;
+	if (strokes_pending && !load_strokes_file()) {
+		saving_external = true; // not read: leave the file and the scene's reference to it as they are
+		return;
+	}
+	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
+	if (strokes.is_empty()) {
+		if (strokes_in_file && ts && !ts->is_read_only()) {
+			const String old = get_strokes_file_path();
+			if (!old.is_empty() && FileAccess::file_exists(old)) DirAccess::remove_absolute(old);
+		}
+		strokes_in_file = false;
+		return;
+	}
+	if (!ts || ts->is_read_only() || ts->get_data_dir().is_empty()) {
+		strokes_in_file = false; // in the scene
+		return;
+	}
+	if (area_uid.is_empty()) {
+		const uint64_t a = Time::get_singleton()->get_ticks_usec() ^ ((uint64_t)UtilityFunctions::randi() << 20) ^ (uint64_t)get_instance_id();
+		area_uid = String::num_uint64(sc::splitmix64(a), 16).lpad(16, "0");
+		strokes_dirty = true;
+	}
+	const String path = get_strokes_file_path();
+	if (strokes_dirty || !FileAccess::file_exists(path)) {
+		DirAccess::make_dir_recursive_absolute(path.get_base_dir());
+		const String tmp = path + String(".tmp");
+		{
+			Ref<FileAccess> f = FileAccess::open_compressed(tmp, FileAccess::WRITE, FileAccess::COMPRESSION_ZSTD);
+			if (f.is_null()) {
+				UtilityFunctions::push_warning(String("TerrainArea '") + String(get_name()) + "': could not write '" + tmp + "'; the strokes are saved in the scene.");
+				strokes_in_file = false;
+				return;
+			}
+			PackedByteArray head;
+			head.resize(4);
+			memcpy(head.ptrw(), "SCSK", 4);
+			f->store_buffer(head);
+			f->store_32(STROKES_FILE_VERSION);
+			f->store_32((uint32_t)strokes.size());
+			for (int i = 0; i < strokes.size(); i++) {
+				const PackedByteArray b = strokes[i];
+				f->store_32((uint32_t)b.size());
+				f->store_buffer(b);
+			}
+			f->close();
+		}
+		if (FileAccess::file_exists(path)) DirAccess::remove_absolute(path);
+		if (DirAccess::rename_absolute(tmp, path) != OK) {
+			UtilityFunctions::push_warning(String("TerrainArea '") + String(get_name()) + "': could not write '" + path + "'; the strokes are saved in the scene.");
+			strokes_in_file = false;
+			return;
+		}
+		strokes_dirty = false;
+	}
+	strokes_in_file = true;
+	saving_external = true;
+}
+
+// Ctrl+D or copy and paste copies the id: the copy (later in the tree) takes a new one and writes its own file.
+void TerrainArea::check_uid_clash() {
+	if (area_uid.is_empty() || !is_inside_tree()) return;
+	load_strokes_file(); // still under the shared id: the copy starts with the original's strokes
+	TypedArray<Node> nodes = get_tree()->get_nodes_in_group(sc_groups::volumes);
+	for (int i = 0; i < nodes.size(); i++) {
+		TerrainArea *a = Object::cast_to<TerrainArea>((Object *)nodes[i]);
+		if (a == this) break;
+		if (a && a->area_uid == area_uid) {
+			area_uid = String();
+			strokes_dirty = true;
+			return;
+		}
+	}
 }
 
 sc::SculptXform TerrainArea::get_sculpt_xform() const {
@@ -621,6 +1015,15 @@ void TerrainArea::add_stroke(int p_tool, const PackedVector3Array &p_points, con
 	s.ah = a.y;
 	s.bh = b.y;
 	const float rot = (float)(double)p_settings.get("rotation", 0.0);
+	if (paint_layers.is_empty() && paint_layers_checked) { // as painting does: the first stroke makes "Layer 1"
+		Ref<ScatterPaintLayer> l;
+		l.instantiate();
+		l->set_layer_name("Layer 1");
+		Array ls;
+		ls.push_back(l);
+		set_paint_layers(ls);
+	}
+	s.layer = get_active_layer_id();
 	for (int i = 0; i < p_points.size(); i++) {
 		sc::SculptStamp st;
 		xf.to_local(p_points[i].x, p_points[i].z, st.x, st.z);
@@ -697,6 +1100,18 @@ void TerrainArea::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_feather"), &TerrainArea::get_feather);
 	ClassDB::bind_method(D_METHOD("set_also_block_scatter", "enabled"), &TerrainArea::set_also_block_scatter);
 	ClassDB::bind_method(D_METHOD("get_also_block_scatter"), &TerrainArea::get_also_block_scatter);
+#define TA_BIND(name) \
+	ClassDB::bind_method(D_METHOD("set_" #name, "value"), &TerrainArea::set_##name); \
+	ClassDB::bind_method(D_METHOD("get_" #name), &TerrainArea::get_##name);
+	TA_BIND(perimeter_falloff)
+	TA_BIND(perimeter_position)
+	TA_BIND(perimeter_curve)
+	TA_BIND(perimeter_inside_density)
+	TA_BIND(perimeter_scale)
+	TA_BIND(perimeter_noise)
+	TA_BIND(perimeter_noise_scale)
+	TA_BIND(protect_strength)
+#undef TA_BIND
 	ClassDB::bind_method(D_METHOD("set_negative", "negative"), &TerrainArea::set_negative);
 	ClassDB::bind_method(D_METHOD("get_negative"), &TerrainArea::get_negative);
 	ClassDB::bind_method(D_METHOD("set_edge_falloff", "metres"), &TerrainArea::set_edge_falloff);
@@ -723,6 +1138,7 @@ void TerrainArea::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "negative", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_negative", "get_negative"); // pre-D5 scenes
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "feather", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_feather", "get_feather");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "also_block_scatter"), "set_also_block_scatter", "get_also_block_scatter");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "protect_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_protect_strength", "get_protect_strength");
 	ClassDB::bind_method(D_METHOD("set_affect_all_layers", "enabled"), &TerrainArea::set_affect_all_layers);
 	ClassDB::bind_method(D_METHOD("get_affect_all_layers"), &TerrainArea::get_affect_all_layers);
 	ClassDB::bind_method(D_METHOD("set_affected_layers", "names"), &TerrainArea::set_affected_layers);
@@ -766,6 +1182,15 @@ void TerrainArea::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "amount", PROPERTY_HINT_RANGE, "-10,10,0.01,or_less,or_greater"), "set_amount", "get_amount");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "apply_order", PROPERTY_HINT_ENUM, "Before paths,After paths"), "set_apply_order", "get_apply_order");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "clip_to_outline"), "set_clip_to_outline", "get_clip_to_outline");
+	ClassDB::bind_method(D_METHOD("set_paint_layers", "layers"), &TerrainArea::set_paint_layers);
+	ClassDB::bind_method(D_METHOD("get_paint_layers"), &TerrainArea::get_paint_layers);
+	ClassDB::bind_method(D_METHOD("set_active_paint_layer", "index"), &TerrainArea::set_active_paint_layer);
+	ClassDB::bind_method(D_METHOD("get_active_paint_layer"), &TerrainArea::get_active_paint_layer);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "paint_layers", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPaintLayer"), "set_paint_layers", "get_paint_layers");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "active_paint_layer", PROPERTY_HINT_ENUM, ""), "set_active_paint_layer", "get_active_paint_layer");
+	ClassDB::bind_method(D_METHOD("set_paint_layers_checked", "value"), &TerrainArea::set_paint_layers_checked);
+	ClassDB::bind_method(D_METHOD("get_paint_layers_checked"), &TerrainArea::get_paint_layers_checked);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "paint_layers_checked", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_paint_layers_checked", "get_paint_layers_checked");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "respect_protect"), "set_respect_protect", "get_respect_protect");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "add_regions"), "set_add_regions", "get_add_regions");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "edge_falloff", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_edge_falloff", "get_edge_falloff");
@@ -797,6 +1222,14 @@ void TerrainArea::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_wind_gust_strength", "get_wind_gust_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_size", PROPERTY_HINT_RANGE, "4,250,1,or_greater,suffix:m"), "set_wind_gust_size", "get_wind_gust_size");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "wind_slot", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_wind_slot", "get_wind_slot"); // the area's row of the wind table
+	ADD_GROUP("Perimeter", "perimeter_"); // P1
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_falloff", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m"), "set_perimeter_falloff", "get_perimeter_falloff");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "perimeter_position", PROPERTY_HINT_ENUM, "Inside,Centered,Outside"), "set_perimeter_position", "get_perimeter_position");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_curve", PROPERTY_HINT_EXP_EASING), "set_perimeter_curve", "get_perimeter_curve");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_inside_density", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_perimeter_inside_density", "get_perimeter_inside_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_scale", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_perimeter_scale", "get_perimeter_scale");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_noise", PROPERTY_HINT_RANGE, "0,10,0.05,or_greater,suffix:m"), "set_perimeter_noise", "get_perimeter_noise");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_noise_scale", PROPERTY_HINT_RANGE, "0.5,100,0.5,or_greater,suffix:m"), "set_perimeter_noise_scale", "get_perimeter_noise_scale");
 	ADD_GROUP("Fill", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "fill_tool", PROPERTY_HINT_ENUM, "None,Raise,Height,Smooth,Slope"), "set_fill_tool", "get_fill_tool");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fill_height", PROPERTY_HINT_RANGE, "-500,500,0.01,or_greater,or_less,suffix:m"), "set_fill_height", "get_fill_height");
@@ -811,6 +1244,12 @@ void TerrainArea::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "reset_shape_now", PROPERTY_HINT_TOOL_BUTTON, "Reset to circle,Reload", PROPERTY_USAGE_EDITOR), "", "get_btn_reset_shape");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "drape_now", PROPERTY_HINT_TOOL_BUTTON, "Drape on terrain,Terrain", PROPERTY_USAGE_EDITOR), "", "get_btn_drape");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "stroke_offset", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_stroke_offset", "get_stroke_offset");
+	ClassDB::bind_method(D_METHOD("set_area_uid", "uid"), &TerrainArea::set_area_uid);
+	ClassDB::bind_method(D_METHOD("get_area_uid"), &TerrainArea::get_area_uid);
+	ClassDB::bind_method(D_METHOD("set_strokes_in_file", "enabled"), &TerrainArea::set_strokes_in_file);
+	ClassDB::bind_method(D_METHOD("get_strokes_in_file"), &TerrainArea::get_strokes_in_file);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "area_uid", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_area_uid", "get_area_uid"); // P2
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "strokes_in_file", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_strokes_in_file", "get_strokes_in_file");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "strokes", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_strokes", "get_strokes");
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "baked_bounds", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_baked_bounds", "get_baked_bounds");
 

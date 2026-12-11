@@ -8,11 +8,13 @@
 #include "../src/core/layer_order.h"
 #include "../src/core/river_sim.h"
 #include "../src/core/river_fall.h"
+#include "../src/core/fixed_water.h"
 #include "../src/core/river_swe.h"
 #include "../src/core/river_obstacle.h"
 #include "../src/core/river_live.h"
 #include "../src/core/river_patch.h"
 #include "../src/core/river_sound.h"
+#include "../src/core/river_spray.h"
 #include "../src/core/terrain_displacement_math.h"
 #include <array>
 #include <chrono>
@@ -187,6 +189,89 @@ int main() {
 		printf("      density near edge %.3f vs core %.3f per m2 (falloff thins the edge)\n", dens_edge, dens_core);
 		CHECK(dens_edge < dens_core * 0.8, "edge falloff reduces density near the border");
 		printf("      cells with work: %zu of 256 (rest skipped)\n", cells_with_work);
+	}
+	// P1: hole / protect perimeter: default shapes give the old masks; band, inside density, size, noise
+	{
+		std::vector<std::pair<float, float>> circle, hole;
+		for (int i = 0; i < 48; i++) {
+			float a = i * 6.2831853f / 48;
+			circle.push_back({ 200.f + 100.f * std::cos(a), 200.f + 100.f * std::sin(a) });
+			hole.push_back({ 200.f + 30.f * std::cos(a), 200.f + 30.f * std::sin(a) });
+		}
+		auto same_mask = [](const Mask &a, const Mask &b) {
+			Hasher ha, hb;
+			hash_mask(ha, &a);
+			hash_mask(hb, &b);
+			return a.v == b.v && a.w == b.w && a.h == b.h && a.x0 == b.x0 && a.z0 == b.z0 && ha.h == hb.h;
+		};
+		EdgeShape hard; // a hole as before
+		EdgeShape prot;
+		prot.width = 4.f; // a protect area's default feather
+		CHECK(same_mask(*build_edge_mask(hole, hard), *build_mask(hole, 0.f)) && same_mask(*build_edge_mask(hole, prot), *build_mask(hole, 4.f)),
+				"perimeter: default settings give the old hole and protect masks texel for texel (same cache key)");
+		EdgeShape half = prot;
+		half.strength = 0.5f;
+		auto hm = build_edge_mask(hole, half);
+		CHECK(std::abs(hm->sample(200.f, 200.f) - 0.5f) < 0.01f, "perimeter: protect strength 0.5 blocks half inside");
+
+		// density and size per ring around the hole's centre
+		auto rings = [&](const EdgeShape &e, double *dens, double *scl) {
+			Scene vs = scene;
+			vs.region = build_mask(circle, 0.f);
+			vs.holes.push_back(build_edge_mask(hole, e));
+			const int R = 10; // rings of 10 m: 0-10, 10-20, ... 90-100
+			std::vector<double> n(R, 0.0), s(R, 0.0);
+			for (int cz = 0; cz < 16; cz++)
+				for (int cx = 0; cx < 16; cx++) {
+					CellGenerator g(vs);
+					CellResult r = g.generate(cx, cz);
+					for (auto &in : r.per_layer[2]) { // grass: dense, no spacing between layers in the way
+						float dx = in.gx - 200.f, dz = in.gz - 200.f;
+						int k = (int)(std::sqrt(dx * dx + dz * dz) / 10.f);
+						if (k >= R) continue;
+						n[k] += 1.0;
+						s[k] += std::sqrt(in.b[0] * in.b[0] + in.b[1] * in.b[1] + in.b[2] * in.b[2]);
+					}
+				}
+			for (int k = 0; k < R; k++) {
+				dens[k] = n[k] / (3.14159 * (100.0 * (k + 1) * (k + 1) - 100.0 * k * k));
+				scl[k] = n[k] > 0 ? s[k] / n[k] : 0.0;
+			}
+		};
+		double d0[10], s0[10], d1[10], s1[10], d2[10], s2[10];
+		rings(hard, d0, s0);
+		EdgeShape out;
+		out.width = 20.f;
+		out.position = 2; // the band lies at 30-50 m
+		rings(out, d1, s1);
+		printf("      hard hole: density 0-30 m %.3f %.3f %.3f, 30-60 m %.3f %.3f %.3f\n", d0[0], d0[1], d0[2], d0[3], d0[4], d0[5]);
+		printf("      outside band 20 m: 0-30 m %.3f %.3f %.3f, 30-60 m %.3f %.3f %.3f\n", d1[0], d1[1], d1[2], d1[3], d1[4], d1[5]);
+		CHECK(d1[0] + d1[1] == 0.0 && d1[2] < d0[3] * 0.05, "perimeter outside: the hole stays clear as drawn");
+		CHECK(d1[3] < d1[4] && d1[4] < d1[5] * 0.9 && d1[3] < d0[3] * 0.6, "perimeter outside: density rises across the band (30-50 m)");
+		CHECK(std::abs(d1[7] - d0[7]) < d0[7] * 0.05, "perimeter: no change beyond the band");
+		EdgeShape thin = out;
+		thin.cut = 1.f - 0.3f; // inside density 0.3
+		rings(thin, d2, s2);
+		printf("      inside density 0.3: density 0-20 m %.3f (outside %.3f)\n", (d2[0] + d2[1]) / 2, d2[7]);
+		// thinned before the spacing test, so fewer candidates clash with neighbours: a little more than 30% stays
+		const double kept = (d2[0] + d2[1]) / 2 / d2[7];
+		CHECK(kept > 0.25 && kept < 0.45, "perimeter: inside density 0.3 keeps 30-45% inside the hole (spacing lets a few more through)");
+		thin.scale_in = 0.5f; // (smaller grass also packs closer: spacing follows size)
+		rings(thin, d2, s2);
+		printf("      + size 0.5: size inside %.2f vs %.2f\n", (s2[0] + s2[1]) / 2, s2[7]);
+		CHECK(std::abs((s2[0] + s2[1]) / 2 - 0.5 * s2[7]) < 0.08 * s2[7] && s2[3] < s2[6] && s2[3] > s2[1], "perimeter: instances are half size inside, growing back across the band");
+
+		EdgeShape wob;
+		wob.noise = 3.f;
+		auto wm = build_edge_mask(hole, wob);
+		int differ = 0, bad = 0;
+		for (float a = 0.f; a < 6.283f; a += 0.01f) {
+			float r = 30.f;
+			if ((wm->sample(200.f + r * std::cos(a), 200.f + r * std::sin(a)) > 0.5f) != (hm->sample(200.f + r * std::cos(a), 200.f + r * std::sin(a)) > 0.f)) differ++;
+			if (wm->sample(200.f + 20.f * std::cos(a), 200.f + 20.f * std::sin(a)) < 1.f || wm->sample(200.f + 40.f * std::cos(a), 200.f + 40.f * std::sin(a)) > 0.f) bad++;
+		}
+		CHECK(differ > 50 && bad == 0, "perimeter noise: the edge wobbles near the outline, within the noise distance");
+		CHECK(std::abs(ease_curve(0.25f, 1.f) - 0.25f) < 1e-6f && ease_curve(0.25f, 2.f) < 0.25f && ease_curve(0.25f, 0.5f) > 0.25f, "perimeter curve: ease like Godot's");
 	}
 	// B6: write record (what the scatter wrote, hand-painted detection, leftovers, sidecar text format)
 	{
@@ -1626,6 +1711,109 @@ int main() {
 		for (int i = 0; i < W * W; i++) worst = std::max(worst, std::fabs(a.cur[i] - a.base[i]));
 		CHECK(worst < 1e-4f, "E1: Lower undoes the same Raise");
 
+		// paint layers
+		{
+			const std::string v1 = s.serialize();
+			CHECK(v1.compare(0, 4, "SCS1") == 0, "layers: a stroke of layer 0 keeps the old format (same bytes, same cache hash)");
+			SculptStroke l2 = s; l2.layer = 3;
+			SculptStroke q;
+			CHECK(l2.serialize().compare(0, 4, "SCS2") == 0 && SculptStroke::parse(l2.serialize(), q) && q.layer == 3 && q.serialize() == l2.serialize(), "layers: a stroke of another layer saves and loads its layer");
+			SculptStroke q1;
+			CHECK(SculptStroke::parse(v1, q1) && q1.layer == 0, "layers: an old stroke loads as layer 0");
+			std::string cut2 = l2.serialize();
+			bool bad2 = true;
+			for (size_t n = 0; n < cut2.size(); n++) bad2 = bad2 && !SculptStroke::parse(cut2.substr(0, n), q);
+			CHECK(bad2 && !SculptStroke::parse(cut2 + "x", q), "layers: a truncated or overlong SCS2 stroke is refused");
+
+			// order: no layers = as painted; layers in list order, off and deleted ones left out
+			const std::vector<int> ids = { 0, 1, 0, 2, 5 };
+			auto o0 = sculpt_order(ids, {});
+			bool asp = o0.size() == 5;
+			for (size_t i = 0; i < o0.size(); i++) asp = asp && o0[i].index == i && o0[i].stamps == 1 && o0[i].strength == 1.f;
+			CHECK(asp, "layers: without layers every stroke applies as painted, in order");
+			std::vector<SculptLayer> L(3);
+			L[0].id = 2; L[1].id = 0; L[1].stamps = 4; L[2].id = 1; L[2].enabled = false;
+			auto o1 = sculpt_order(ids, L);
+			CHECK(o1.size() == 3 && o1[0].index == 3 && o1[1].index == 0 && o1[2].index == 2 && o1[1].stamps == 4, "layers: layer by layer in list order, painting order within; off layer and deleted layer (5) left out");
+			// deleting the first layer (id 0) and adding one: the new one must not take over layer 0's kept strokes
+			CHECK(sculpt_next_layer_id({ 1 }, { 0, 1, 0 }) == 2 && sculpt_next_layer_id({}, { 0 }) == 1 && sculpt_next_layer_id({}, {}) == 0 && sculpt_next_layer_id({ 0, 3 }, {}) == 4,
+					"layers: a new layer's id is above every layer's and stroke's (a deleted layer's strokes are never handed on)");
+			const std::vector<int> legacy = { 0, 0, 0 };
+			auto ul = sculpt_unlayered_ids(legacy);
+			std::vector<SculptLayer> LL(ul.size());
+			for (size_t i = 0; i < ul.size(); i++) LL[i].id = ul[i];
+			auto o2 = sculpt_order(legacy, LL);
+			bool same = o2.size() == legacy.size();
+			for (size_t i = 0; i < o2.size(); i++) same = same && o2[i].index == i && o2[i].stamps == 1 && o2[i].strength == 1.f;
+			CHECK(ul == std::vector<int>({ 0 }) && same, "layers: an area from before layers gets one layer (id 0) on load, and applies exactly what it did");
+			CHECK(sculpt_unlayered_ids(ids) == std::vector<int>({ 0, 1, 2, 5 }), "layers: strokes left without layers get one layer per id, in id order");
+
+			// stamps: one click with 20 = the same stamp held 20 times; strength scales
+			SculptStroke click = stroke(SCULPT_RAISE, 16.f, 0.3f);
+			click.stamps.push_back({ 48.f, 48.f, 0.f });
+			SculptStroke held = click;
+			held.stamps.assign(20, click.stamps[0]);
+			SculptField c1, c2;
+			make(c1, 0.1f); make(c2, 0.1f);
+			c1.apply(sculpt_effective(click, 20, 1.f), 0, id, *soft);
+			c2.apply(held, 0, id, *soft);
+			CHECK(c1.cur == c2.cur && c1.cur[48 * W + 48] > c1.base[48 * W + 48] + 1.f, "layers: one click with stamps 20 gives exactly what holding still for 20 stamps gives");
+			SculptField c3;
+			make(c3, 0.1f);
+			c3.apply(sculpt_effective(click, 20, 2.f), 0, id, *soft);
+			const float d1 = c1.cur[48 * W + 48] - c1.base[48 * W + 48], d2 = c3.cur[48 * W + 48] - c3.base[48 * W + 48];
+			CHECK(std::fabs(d2 - 2.f * d1) < 1e-3f, "layers: strength 2 raises twice as much");
+			SculptStroke sm2 = stroke(SCULPT_SMOOTH, 18.f, 0.3f);
+			sm2.stamps.push_back({ 40.f, 40.f, 0.f });
+			SculptField s1, s5;
+			make(s1, 0.f); make(s5, 0.f);
+			s1.apply(sm2, 0, id, *soft);
+			s5.apply(sculpt_effective(sm2, 5, 1.f), 0, id, *soft);
+			auto rough = [&](const SculptField &f) { double r = 0; for (int z = 35; z < 45; z++) for (int x = 35; x < 45; x++) r += std::fabs(f.cur[z * W + x] - f.cur[z * W + x + 1]); return r; };
+			CHECK(rough(s5) < rough(s1), "layers: Smooth with more stamps smooths more");
+			// texture and colour tools: more stamps / strength come closer to the target; Paint texture is all or nothing
+			{
+				auto paint_field = [&](SculptField &f) {
+					make(f, 0.f);
+					f.control_base.assign((size_t)W * W, sctl::set(0u, sctl::BASE, 27, 1u));
+					f.color_base.assign((size_t)W * W, 0x80FFFFFFu);
+					f.reset();
+				};
+				auto blend = [&](const SculptField &f) { return (int)((f.control[48 * W + 48] & sctl::BLEND) >> 14); };
+				SculptStroke sp = stroke(SCULPT_SPRAY, 16.f, 0.2f);
+				sp.texture = 4;
+				sp.stamps.push_back({ 48.f, 48.f, 0.f });
+				SculptField f1, f5, f10;
+				paint_field(f1); paint_field(f5); paint_field(f10);
+				f1.apply(sp, 0, id, *soft);
+				f5.apply(sculpt_effective(sp, 5, 1.f), 0, id, *soft);
+				f10.apply(sculpt_effective(sp, 1, 2.f), 0, id, *soft);
+				CHECK(blend(f1) > 0 && blend(f5) > 3 * blend(f1) && blend(f10) > blend(f1), "layers: Spray texture blends in more with more stamps or strength");
+				SculptStroke pt = stroke(SCULPT_PAINT, 16.f, 1.f);
+				pt.texture = 4;
+				pt.stamps.push_back({ 48.f, 48.f, 0.f });
+				SculptField p1, p20;
+				paint_field(p1); paint_field(p20);
+				p1.apply(pt, 0, id, *soft);
+				p20.apply(sculpt_effective(pt, 20, 0.5f), 0, id, *soft);
+				CHECK(p1.control == p20.control && (p1.control[48 * W + 48] >> 27) == 4u, "layers: Paint texture is the same with any stamps or strength (it sets the texture or not)");
+				SculptStroke co = stroke(SCULPT_COLOR, 16.f, 0.1f);
+				co.color[0] = 0.f;
+				co.stamps.push_back({ 48.f, 48.f, 0.f });
+				SculptField k1, k10;
+				paint_field(k1); paint_field(k10);
+				k1.apply(co, 0, id, *soft);
+				k10.apply(sculpt_effective(co, 10, 1.f), 0, id, *soft);
+				const int r1 = (int)(k1.color[48 * W + 48] & 255), r10 = (int)(k10.color[48 * W + 48] & 255);
+				CHECK(r10 < r1 && r1 < 255, "layers: Color comes closer to its colour with more stamps");
+			}
+			SculptStroke ras2; ras2.tool = SCULPT_RASTER; ras2.rw = ras2.rh = 2; ras2.raster = { 1.f, 2.f, 3.f, 4.f };
+			const SculptStroke re = sculpt_effective(ras2, 7, 0.5f);
+			CHECK(re.raster == std::vector<float>({ 0.5f, 1.f, 1.5f, 2.f }), "layers: a collapsed layer is scaled by strength, not repeated");
+			CHECK(sculpt_effective_hash(123, 1, 1.f) == 123 && sculpt_effective_hash(123, 2, 1.f) != 123 && sculpt_effective_hash(123, 1, 0.5f) != sculpt_effective_hash(123, 2, 1.f),
+					"layers: a stroke left as painted keeps its cache key; stamps or strength change it");
+		}
+
 		// live painting (a few stamps at a time) equals replaying the stroke
 		SculptStroke sm = stroke(SCULPT_SMOOTH, 18.f, 0.6f);
 		for (int k = 0; k < 24; k++) sm.stamps.push_back({ 20.f + 2 * k, 50.f, 0.2f * k });
@@ -1961,6 +2149,64 @@ int main() {
 			printf("      swe: jet 15 m into the pool %.2f m/s, at its side %.2f m/s, foam at the jump %.2f\n", mid, side, foam);
 			CHECK(mid > 0.6f && side < 0.5f * mid, "swe: a jet keeps its momentum across a pool, with a back eddy or slack beside it");
 			CHECK(foam > 0.2f, "swe: foam where the flow breaks");
+		}
+		{ // foam from shear (Ihmsen et al. 2012's trapped air): a deep, subcritical jet enters still water. Nothing breaks
+			// (no jump, Froude ~0.5, a smooth bed), but the eddy line between the jet and the pool whitens; the still pool
+			// beside it and the jet's own middle upstream stay clear.
+			RiverSim s;
+			const int nx = 61, nz = 120;
+			s.resize(nx, nz);
+			s.cell = 0.25f;
+			s.manning = 0.02f;
+			s.inflow = 2.f * 1.2f * 2.f; // 2 m/s, 1.2 m deep, 2 m wide
+			for (int i = 0; i < nx * nz; i++) {
+				const int x = i % nx, z = i / nx;
+				const bool ch = std::abs(x - 30) <= 4;
+				s.b[i] = z < 30 && !ch ? 4.f : -1.2f;
+				s.kind[i] = x < 1 || x > nx - 2 || z < 1 || z > nz - 2 ? RiverSim::INACTIVE : (z < 4 && ch ? RiverSim::SOURCE : (z > nz - 5 && ch ? RiverSim::OUTLET : RiverSim::WATER));
+				s.outlet_level[i] = 0.f;
+				s.d[i] = s.b[i] < 0.f ? 1.2f : 0.f;
+				if (s.kind[i] == RiverSim::INACTIVE) s.b[i] = 8.f, s.d[i] = 0.f;
+			}
+			s.finish_setup();
+			SweCpu w;
+			w.setup(s);
+			while (w.time < 60.0) w.step(w.time > 45.0);
+			w.finish(s);
+			float line = 0.f, pool = 0.f, jet = 0.f, fr = 0.f;
+			for (int z = 40; z < 80; z++) {
+				for (int x = 23; x <= 37; x++) line = std::max(line, s.foam[s.idx(x, z)]);
+				pool = std::max(pool, s.foam[s.idx(6, z)]);
+			}
+			for (int z = 10; z < 28; z++) jet = std::max(jet, s.foam[s.idx(30, z)]);
+			for (int z = 10; z < 80; z++) fr = std::max(fr, std::hypot(s.u[s.idx(30, z)], s.v[s.idx(30, z)]) / std::sqrt(9.81f * std::max(0.01f, s.d[s.idx(30, z)])));
+			printf("      swe: deep jet (Froude %.2f) into still water: foam on the eddy line %.2f, in the still pool %.2f, in the jet upstream %.2f\n", fr, line, pool, jet);
+			CHECK(fr < 0.9f && line > 0.15f, "swe: foam on the eddy line between a fast jet and still water (shear), with nothing breaking");
+			CHECK(pool < 0.05f && jet < 0.05f, "swe: no shear foam in still water nor in the jet's even middle");
+		}
+		{ // energy weighting: a 1 cm film running 0.5 m/s down a smooth 10 % slab is above critical (Froude ~1.6) but has too
+			// little energy to take in air: it stays clear. (Before: the Froude term alone whitened it to about 0.35.)
+			RiverSim s;
+			const int nx = 9, nz = 80;
+			s.resize(nx, nz);
+			s.manning = 0.03f;
+			s.inflow = 5.f * 0.005f; // 0.005 m2/s over 5 cells
+			for (int i = 0; i < nx * nz; i++) {
+				const int x = i % nx, z = i / nx;
+				s.b[i] = -0.1f * z + (x < 2 || x > 6 ? 5.f : 0.f);
+				s.kind[i] = x < 1 || x > 7 || z < 1 || z > nz - 2 ? RiverSim::INACTIVE : (z < 3 && x >= 2 && x <= 6 ? RiverSim::SOURCE : (z > nz - 4 ? RiverSim::OUTLET : RiverSim::WATER));
+				s.outlet_level[i] = s.b[i] + 0.005f;
+				if (z == 0) s.b[i] += 5.f;
+			}
+			s.finish_setup();
+			SweCpu w;
+			w.setup(s);
+			while (w.time < 300.0) w.step(w.time > 250.0);
+			w.finish(s);
+			const int c = s.idx(4, 40);
+			const float v = std::hypot(s.u[c], s.v[c]), fr = v / std::sqrt(9.81f * std::max(1e-4f, s.d[c]));
+			printf("      swe: thin film %.3f m deep, %.2f m/s, Froude %.2f: foam %.3f\n", s.d[c], v, fr, s.foam[c]);
+			CHECK(fr > 1.2f && v < 0.8f && s.foam[c] < 0.05f, "swe: slow water stays clear even above critical (foam needs energy)");
 		}
 		{ // the open 60 degree face again, with full momentum
 			RiverSim s;
@@ -2958,6 +3204,104 @@ int main() {
 	}
 
 	{
+		// 0.10.0: laid-back channel walls. A narrow river with the default flat bed (full depth over 70 % of the half width)
+		// climbed its whole depth in the last 30 %: 1.5 m within half a metre, a vertical face on a 1 m heightmap that
+		// Terrain3D draws with its texture stretched. With bank_slope (40 degrees) the wall is never steeper than that; the
+		// bed keeps its width and depth; a wide river whose wall is already gentle is carved exactly as before.
+		auto make = [](float p_hw, float p_slope_deg) {
+			PathField f;
+			PathDef d;
+			for (int i = 0; i <= 40; i++) {
+				PathSample s;
+				s.x = 0.f;
+				s.z = (float)i;
+				s.y = 10.f;
+				s.hw = p_hw;
+				s.sh = 13.5f;
+				d.s.push_back(s);
+			}
+			d.river = true;
+			d.depth = 1.5f;
+			d.bank = flat_bed_profile();
+			d.bank_slope = p_slope_deg > 0.f ? std::tan(p_slope_deg * 0.017453293f) : 0.f;
+			f.paths.push_back(d);
+			f.build();
+			return f;
+		};
+		std::vector<PathHit> tmp;
+		auto profile = [&](const PathField &f, float &r_steep, float &r_centre, float &r_bed_edge, float p_hw) {
+			r_steep = 0.f;
+			float prev = NAN;
+			for (float x = 0.f; x <= 12.f; x += 0.05f) {
+				const float h = 10.f + f.carve(x, 20.f, 10.f, tmp);
+				if (!std::isnan(prev)) r_steep = std::max(r_steep, std::fabs(h - prev) / 0.05f);
+				prev = h;
+			}
+			r_centre = 10.f + f.carve(0.f, 20.f, 10.f, tmp);
+			r_bed_edge = 10.f + f.carve(0.69f * p_hw, 20.f, 10.f, tmp); // the flat bed's outer end
+		};
+		float s_old, c_old, b_old, s_new, c_new, b_new;
+		const PathField narrow_old = make(1.7f, 0.f), narrow_new = make(1.7f, 40.f);
+		profile(narrow_old, s_old, c_old, b_old, 1.7f);
+		profile(narrow_new, s_new, c_new, b_new, 1.7f);
+		printf("      narrow river (3.4 m, 1.5 m deep): steepest wall %.0f -> %.0f degrees, edge moved out %.2f m\n", std::atan(s_old) * 57.3f,
+				std::atan(s_new) * 57.3f, narrow_new.paths[0].wall_reach);
+		CHECK(std::atan(s_old) * 57.3f > 75.f && std::atan(s_new) * 57.3f < 41.f, "laid-back wall: a narrow river's wall is no steeper than bank_angle");
+		CHECK(std::fabs(c_new - c_old) < 1e-5f && std::fabs(b_new - b_old) < 1e-4f && std::fabs(c_new - 8.5f) < 1e-4f,
+				"laid-back wall: the bed keeps its depth and its flat width");
+		const PathField wide = make(10.f, 40.f), wide_off = make(10.f, 0.f);
+		CHECK(wide.paths[0].wall_reach == 0.f, "laid-back wall: a wide river's gentle wall is left alone");
+		float worst_sh = 0.f; // inside the channel (the shoulder differs anyway: bank_slope also lays it back)
+		for (float x = 0.f; x <= 10.f; x += 0.1f) worst_sh = std::max(worst_sh, std::fabs(wide.carve(x, 20.f, 10.f, tmp) - wide_off.carve(x, 20.f, 10.f, tmp)));
+		printf("      wide river (20 m): wall reach %.2f m, largest change inside the channel %.6f m\n", wide.paths[0].wall_reach, worst_sh);
+		CHECK(worst_sh == 0.f, "laid-back wall: inside a wide river's channel nothing changes");
+	}
+
+	{
+		// 0.9.1: a control word with base == overlay at blend 255 draws no texture in Terrain3D (the base only below full
+		// blend, the overlay only when it differs) and renders black. A path whose shoulder and bed share a texture wrote
+		// exactly that wherever its paint covered the ground fully (black 1 m squares along a river). Every pixel the path
+		// paints must draw a texture: over ground of another texture and over ground of the path's own texture.
+		auto draws = [](uint32_t c) { return ctl::blend(c) < 255 || (int)(c >> 27) != ctl::overlay(c); };
+		CHECK(draws(ctl::compose(0u << 27, 0, 1.f)) && ctl::blend(ctl::compose(2u << 27, 0, 1.f)) == 255,
+				"compose: an overlay equal to the base gets blend 0, a different one keeps its blend");
+		for (float bn : { 0.f, 0.25f }) {
+			PathField f;
+			PathDef d;
+			for (int i = 0; i <= 40; i++) {
+				PathSample s;
+				s.x = i * 0.7f;
+				s.z = i * 0.5f;
+				s.hw = 3.f;
+				s.sh = 5.f;
+				d.s.push_back(s);
+			}
+			d.center_tex[0] = 0;
+			d.n_center = 1;
+			d.shoulder_tex[0] = 0; // the same texture as the bed
+			d.n_shoulder = 1;
+			d.blend_noise = bn;
+			f.paths.push_back(d);
+			f.build();
+			std::vector<PathHit> tmp;
+			int painted = 0, black = 0, same_pair = 0;
+			for (int ground : { 0, 4 })
+				for (int j = -8; j < 28; j++)
+					for (int i = -8; i < 36; i++) {
+						PathField::PairPaint pp;
+						f.paint_pair(i, j, 0.f, 1.f, pp, tmp);
+						if (pp.over < 0) continue;
+						painted++;
+						if (pp.base >= 0 && pp.base == pp.over) same_pair++;
+						const uint32_t under = (uint32_t)(pp.base >= 0 ? pp.base : ground) << 27;
+						if (!draws(ctl::compose(under, pp.over, pp.blend))) black++;
+					}
+			printf("      blend_noise %.2f: %d painted pixels, %d with the same texture twice, %d drawing nothing\n", bn, painted, same_pair, black);
+			CHECK(painted > 500 && same_pair == 0 && black == 0, "path paint: shoulder = bed texture never writes a pixel that draws no texture");
+		}
+	}
+
+	{
 		// Phase 4: path textures as pairs: across the edge of a diagonal river the bed's share changes gradually (the old
 		// paint switched texture at a pixel's border: a staircase), and neighbouring pixels share a texture
 		PathField f;
@@ -3144,6 +3488,160 @@ int main() {
 		for (size_t t = 0; t < r.idx.size(); t += 3)
 			kept = kept || (r.idx[t] == 4 && r.idx[t + 1] == 5 && r.idx[t + 2] == 6);
 		CHECK(kept, "slice: a triangle no cut crosses is kept as it is");
+	}
+
+	{ // foam lifetime: foam fading as the solver fades it (its implicit step), read back as an age and faded over a lifetime
+		const SweParams p;
+		const float dt = 0.05f;
+		float f = 1.f, worst = 0.f, after_life = 1.f, old_kept = 0.f;
+		for (int k = 1; k <= 400; k++) { // 20 s
+			f /= 1.f + dt * p.foam_decay;
+			const float t = k * dt;
+			worst = std::max(worst, std::fabs(foam_age(f) - t) / t);
+			if (std::fabs(t - 5.f) < 1e-3f) after_life = f * foam_relife(foam_age(f), 5.f);
+			if (std::fabs(t - 4.f) < 1e-3f) old_kept = f * foam_relife(foam_age(f), 3.f / p.foam_decay) / f;
+		}
+		const float fresh = 0.9f * foam_relife(foam_age(1.f), 5.f);
+		printf("      foam age within %.1f%% of the time it faded; after a 5 s lifetime %.4f left; 13.6 s keeps %.2f of the solver's at 4 s\n",
+				worst * 100.f, after_life, old_kept);
+		CHECK(worst < 0.03f, "foam lifetime: the age read back from the faded foam is the time it faded (within 3%)");
+		CHECK(after_life < 1e-3f && fresh == 0.9f, "foam lifetime: gone at the end of its lifetime, fresh foam untouched");
+		CHECK(old_kept > 0.9f && old_kept < 1.f, "foam lifetime: about 13.6 s fades about as the solver did (the look before)");
+		CHECK(foam_relife(0.f, 0.f) == 0.f && foam_relife(30.f, 30.f) <= 4.f, "foam lifetime: 0 s = no carried foam; the factor stays capped");
+	}
+
+	{ // spray (Ihmsen et al.'s energy x torn-up water, read from a water mesh): a 40 x 20 m river of simulated water at
+		// 1 m/s, a fall across it at x 10-11 (steep, 4.5 m/s) and an agitated patch (a jump, 3.5 m/s) around x 30, z 10
+		auto river = [](float p_cell, bool p_slow, bool p_fixed) {
+			std::vector<float> v, nrm, c0, c1;
+			std::vector<int> idx;
+			const int nx = (int)std::lround(40.f / p_cell) + 1, nz = (int)std::lround(20.f / p_cell) + 1;
+			for (int z = 0; z < nz; z++)
+				for (int x = 0; x < nx; x++) {
+					const float X = x * p_cell, Z = z * p_cell;
+					const bool fall = !p_slow && X >= 10.f && X < 11.f - 1e-3f;
+					const bool jump = !p_slow && std::hypot(X - 30.f, Z - 10.f) < 1.5f;
+					const float sp = fall ? 4.5f : (jump ? 3.5f : 1.f);
+					v.insert(v.end(), { X, fall ? 4.f - (X - 10.f) * 4.f : (X < 10.f ? 4.f : 0.f), Z });
+					nrm.insert(nrm.end(), { fall ? 0.7f : 0.f, fall ? 0.7f : 1.f, 0.f }); // leans downstream (+x) on the fall
+					// fixed-level water stores a speed multiplier (about 1), not m/s: its fall sprays from the height it drops
+					c0.insert(c0.end(), { p_fixed ? 0.f : 1.f, p_fixed ? 1.f : 0.f, p_fixed ? 1.f : -sp, fall ? 1.f : 0.05f });
+					c1.insert(c1.end(), { 0.f, 0.5f, jump ? 0.8f : 0.f, 1.f });
+				}
+			for (int z = 0; z + 1 < nz; z++)
+				for (int x = 0; x + 1 < nx; x++) {
+					const int a = z * nx + x;
+					idx.insert(idx.end(), { a, a + 1, a + nx, a + 1, a + nx + 1, a + nx });
+				}
+			return find_spray(v, nrm, c0, c1, idx);
+		};
+		const std::vector<SprayEmitter> E = river(0.5f, false, false), F = river(0.25f, false, false), S = river(0.5f, true, false), X = river(0.5f, false, true);
+		float wf = 0.f, wj = 0.f, wf2 = 0.f, stray = 0.f, worst_dir = 1.f, ymax = -1.f;
+		for (const SprayEmitter &e : E) {
+			if (e.x >= 9.f && e.x <= 12.f) wf += e.weight, ymax = std::max(ymax, e.y);
+			else if (std::hypot(e.x - 30.f, e.z - 10.f) < 2.5f) wj += e.weight;
+			else stray += e.weight;
+			worst_dir = std::min(worst_dir, e.fx);
+		}
+		for (const SprayEmitter &e : F) wf2 += e.x >= 9.f && e.x <= 12.f ? e.weight : 0.f;
+		float xdir = 1.f, xfall = 0.f, xjump = 0.f;
+		for (const SprayEmitter &e : X) {
+			xdir = std::min(xdir, e.x <= 12.f ? e.fx : 1.f);
+			(e.x <= 12.f ? xfall : xjump) += e.weight;
+		}
+		printf("      spray: %d emitters; fall %.1f m2 (finer mesh %.1f), jump %.1f m2, elsewhere %.2f; slow river %d emitters\n",
+				(int)E.size(), wf, wf2, wj, stray, (int)S.size());
+		CHECK(wf > 3.f * wj && wj > 0.5f && stray == 0.f, "spray: rises at the fall and the jump only, more at the fall");
+		CHECK(S.empty(), "spray: none over slow water");
+		CHECK(std::fabs(wf2 - wf) < 0.15f * wf, "spray: the same amount on a finer mesh");
+		printf("      spray, fixed-level water (speed multiplier 1): fall %.1f m2, slow agitated patch %.1f m2\n", xfall, xjump);
+		CHECK(worst_dir > 0.99f && xdir > 0.9f, "spray: drifts with the current (simulated) or down the surface (fixed-level water)");
+		CHECK(xfall > 9.f && xjump == 0.f, "spray: fixed-level water sprays below its lip from the height it drops (the 10 m2 row 2 m down; no speed stored), not where it is slow");
+		CHECK(ymax <= 2.5f + 1e-4f, "spray: rises from the foot of the fall (lowest row 2 m + 0.5), not halfway up its face (3 m)");
+	}
+
+	{ // fall speed (F6): a step's water is drawn at the speed it gains falling from the lip; sliding water keeps the solver's
+		const float step = fall_speed(1.2f, 1.5f, 0.7f, 1.4f); // a 0.7 m drop over 0.5 m, 1.5 m/s at the lip, solver 1.2 m/s
+		const float exact = std::sqrt(1.5f * 1.5f + 2.f * 9.81f * 0.7f);
+		const float gentle = fall_speed(1.2f, 1.5f, 0.2f, 0.2f); // 11 deg: sliding
+		const float half = fall_speed(1.2f, 1.5f, 0.8f, 0.8f); // 39 deg: part way
+		printf("      fall speed: 0.7 m step %.2f m/s (free fall %.2f), 11 deg slope %.2f, 39 deg %.2f, solver 1.2\n", step, exact, gentle, half);
+		CHECK(std::fabs(step - exact) < 1e-4f, "fall speed: a steep step's water moves at the free-fall speed from the lip");
+		CHECK(gentle == 1.2f && half > 1.2f && half < std::sqrt(1.5f * 1.5f + 2.f * 9.81f * 0.8f), "fall speed: gentle slopes keep the solver's speed, in between it blends");
+		CHECK(fall_speed(5.f, 1.f, 0.3f, 2.f) == 5.f && fall_speed(1.f, 1.f, 0.f, 2.f) == 1.f, "fall speed: never slower than the solver's, nothing without a drop");
+	}
+
+	{ // fixed-level water: ponds behind lips, never rises downstream, leaves a fall as a jet into the pool below
+		const std::vector<float> own = { 3.f, 2.f, 1.f, 1.8f, 1.5f };
+		const std::vector<float> pond = pond_levels(own, {});
+		const std::vector<float> capped = pond_levels(own, { 1e30f, 1e30f, 1.4f, 1e30f, 1e30f });
+		CHECK(pond[2] == 1.8f && pond[1] == 2.f && pond[0] == 3.f, "fixed water: a dip fills to its outlet, own levels above stay");
+		CHECK(capped[2] == 1.4f, "fixed water: a pond never rises over its lower bank");
+		auto run = [&](float spacing, auto bed, std::vector<FixedWaterRow> &r_rows, std::vector<float> &r_along) {
+			std::vector<float> lvl;
+			r_along.clear();
+			for (float s = 0.f; s <= 30.001f; s += spacing) {
+				r_along.push_back(s);
+				lvl.push_back(bed(s) + 1.f);
+			}
+			lvl = pond_levels(lvl, {});
+			FixedWaterParams p;
+			p.water_level = 1.f;
+			r_rows = fixed_water_rows(lvl, r_along, bed, p);
+		};
+		auto s_of = [](const std::vector<float> &al, float u) {
+			const int k = std::min((int)al.size() - 2, (int)u);
+			return al[k] + (u - k) * (al[k + 1] - al[k]);
+		};
+		auto check_fall = [&](const char *what, auto bed, float spacing, float &r_land, float &r_lip, float &r_worst_film) {
+			std::vector<FixedWaterRow> rows;
+			std::vector<float> al;
+			run(spacing, bed, rows, al);
+			bool mono = true, order = true, above = true;
+			int sheet = 0;
+			r_land = r_lip = -1.f;
+			r_worst_film = 0.f;
+			for (size_t k = 0; k < rows.size(); k++) {
+				const float s = s_of(al, rows[k].u);
+				if (k > 0) {
+					mono = mono && rows[k].y <= rows[k - 1].y + 1e-4f;
+					order = order && rows[k].u > rows[k - 1].u;
+				}
+				above = above && rows[k].y >= bed(s) - 1e-4f;
+				if (rows[k].from >= 0) {
+					if (r_lip < 0.f) r_lip = s;
+					r_land = s;
+					sheet++;
+					if (rows[k].y > 7.01f && bed(s) < 8.f) r_worst_film = std::max(r_worst_film, rows[k].y - bed(s));
+				}
+			}
+			char m[160];
+			snprintf(m, sizeof m, "fixed water (%s, %.1f m rows): never rises, rows in order, never under the bed, a jet of %d rows", what, spacing, sheet);
+			CHECK(mono && order && above && sheet >= 5, m);
+		};
+		auto cliff = [](float s) { return s < 10.f ? 10.f : 6.f; };
+		float land1, lip1, f1, land2, lip2, f2;
+		check_fall("4 m cliff", cliff, 1.f, land1, lip1, f1);
+		check_fall("4 m cliff", cliff, 0.5f, land2, lip2, f2);
+		const float throw_ = std::sqrt(9.81f * 0.7f) * std::sqrt(2.f * 3.75f / 9.81f);
+		printf("      cliff: lip at %.2f / %.2f m, lands at %.2f / %.2f m (a free jet: %.2f m out)\n", lip1, lip2, land1, land2, 10.f + throw_);
+		CHECK(std::fabs(lip1 - 10.f) < 0.15f && std::fabs(land1 - (10.f + throw_)) < 0.3f, "fixed water: the cliff's water leaves the brink and lands a free jet's throw out");
+		CHECK(std::fabs(land1 - land2) < 0.3f && std::fabs(lip1 - lip2) < 0.15f, "fixed water: the fall's shape doesn't depend on the row spacing");
+		auto face = [](float s) { return s < 10.f ? 10.f : s < 14.f ? 10.f - (s - 10.f) : 6.f; }; // 45 degrees, 4 m
+		float land3, lip3, f3;
+		check_fall("45 degree face", face, 1.f, land3, lip3, f3);
+		printf("      45 degree face: on its lower half the water at most %.2f m over it\n", f3);
+		CHECK(f3 <= 0.31f, "fixed water: lower down a face the water slides on it, thin (it leaves the brink first, like a real jet)");
+		std::vector<FixedWaterRow> rows;
+		std::vector<float> al;
+		run(1.f, [](float s) { return s < 10.f ? 6.2f : 6.f; }, rows, al);
+		bool none = true;
+		for (const FixedWaterRow &r : rows) none = none && r.from < 0;
+		CHECK(none && rows.size() == al.size(), "fixed water: a 20 cm ripple stays plain rows");
+		run(1.f, [](float s) { return 10.f - 0.2f * s; }, rows, al);
+		none = true;
+		for (size_t k = 0; k < rows.size(); k++) none = none && rows[k].from < 0 && std::fabs(rows[k].y - (11.f - 0.2f * al[k])) < 1e-4f;
+		CHECK(none && rows.size() == al.size(), "fixed water: a 20 % slope keeps its rows and levels (as before)");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

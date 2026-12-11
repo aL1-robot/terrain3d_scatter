@@ -53,8 +53,10 @@ uniform float max_flow_speed : hint_range(0.5, 10.0) = 8.0;
 
 group_uniforms surface;
 uniform float roughness : hint_range(0.0, 1.0) = 0.025;
-/** How far the bed is shifted by the waves (screen space). */
-uniform float refraction : hint_range(0.0, 0.2) = 0.035;
+/** Index of refraction of the water: 1.333 fresh water (20 C), 1.0 no bending and no reflection. Sets both how the waves
+bend the view of the bed (Snell) and how much the surface reflects (Fresnel). Each river sets its own (TerrainPath
+water_refraction); this is used where nothing does. */
+uniform float refraction : hint_range(1.0, 2.0, 0.001) = 1.333;
 /** Metres of depth over which the water fades in where it meets the ground. */
 uniform float shore_fade = 0.12;
 
@@ -91,7 +93,9 @@ instance uniform float wave_strength_mult = 1.0;
 instance uniform float wave_size_mult = 1.0;
 instance uniform float foam_mult = 1.0;
 instance uniform float rapids_mult = 1.0;
-instance uniform float refraction_mult = 1.0;
+/** Seconds the foam carried by the current lasts after the water broke (TerrainPath water_foam_lifetime). */
+instance uniform float foam_lifetime = 5.0;
+instance uniform float river_ior = -1.0; // < 1: the material's refraction
 instance uniform float reflectivity_mult = 1.0;
 instance uniform float caustics_mult = 1.0;
 instance uniform float shore_mult = 1.0;
@@ -99,6 +103,8 @@ instance uniform vec3 river_absorption = vec3(-1.0);
 instance uniform vec3 river_scatter = vec3(-1.0); // linear colour
 instance uniform float river_turbidity = -1.0;
 instance uniform float debug_view = 0.0;
+/** Multiplier on how fast water moves where it drops: steps, chutes and falls (TerrainPath water_fall_speed). */
+instance uniform float fall_speed_mult = 1.0; // (Godot allows 16 instance uniforms: this is the 16th)
 
 // live interaction (set by the addon): r wave height, g foam. The texture repeats every live_size metres of the world, so a
 // wave stays where it is however the camera moves; live_rect is the part of the world it holds now.
@@ -111,7 +117,7 @@ uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest, repeat_disable;
 
 varying vec4 flow_data; // xy flow direction (UV2 space), z speed factor (< 0: simulated speed in m/s, negated), w steepness 0..1
-varying vec4 sim_data; // x foam 0..1, y depth (m, simulated meshes)
+varying vec4 sim_data; // x foam 0..1, y depth (m, simulated meshes), z agitation, w age of the carried foam + 1 (s; 0 = not stored)
 
 void vertex() {
 	flow_data = CUSTOM0;
@@ -130,6 +136,15 @@ vec3 scene_view(vec2 p_uv, mat4 p_inv_proj) {
     );
     vec4 v = p_inv_proj * vec4(ndc, 1.0);
     return v.xyz / v.w;
+}
+
+// The factor on the solver's carried foam made p_age seconds ago, for a lifetime of p_life seconds: what is left after
+// e^(-3 t / L), brought to 0 at L, over what the solver left at its fixed fade rate (0.22 /s). river_swe.h foam_relife:
+// keep alike.
+float foam_relife(float p_age, float p_life) {
+	if (p_life <= 0.0) return 0.0;
+	float left = max(0.0, (exp(-3.0 * p_age / p_life) - 0.049787068) / (1.0 - 0.049787068));
+	return min(4.0, left * exp(0.22 * p_age));
 }
 
 // Foam at p_pos (metres): x streaks (noise averaged along the current, so it draws out along it without turning the
@@ -248,10 +263,14 @@ void fragment() {
 	// nearest its own speed. Within a band everything moves together, so fast water (chutes, below a fall) moves fast
 	// without the streaks a speed that changes from pixel to pixel tears into a moving pattern.
 	float vis = min(speed, max_flow_speed);
-	float band = vis < 0.8 ? vis / 0.8 : (vis < 2.2 ? 1.0 + (vis - 0.8) / 1.4 : 2.0 + min(1.0, (vis - 2.2) / 3.8));
-	int band0 = min(int(band), 2);
+	// F7: where the water drops (the surface steeper than about 19 to 42 degrees) it is drawn faster by the river's
+	// fall_speed_mult. Only that reaches the 12 m/s band: at 1 everything stays at most 6 m/s, as before.
+	float drop_w = smoothstep(0.35, 0.9, steep);
+	vis = min(vis, 6.0) * mix(1.0, max(0.0, fall_speed_mult), drop_w);
+	float band = vis < 0.8 ? vis / 0.8 : (vis < 2.2 ? 1.0 + (vis - 0.8) / 1.4 : (vis < 6.0 ? 2.0 + (vis - 2.2) / 3.8 : 3.0 + min(1.0, (vis - 6.0) / 6.0)));
+	int band0 = min(int(band), 3);
 	float band_w = clamp(band - float(band0), 0.0, 1.0);
-	const float BANDS[4] = float[](0.0, 0.8, 2.2, 6.0);
+	const float BANDS[5] = float[](0.0, 0.8, 2.2, 6.0, 12.0);
 	vec2 flow = fdir * BANDS[band0] * flow_cycle;
 	vec2 flow_b = fdir * BANDS[band0 + 1] * flow_cycle;
 	float t = TIME / flow_cycle;
@@ -271,7 +290,6 @@ void fragment() {
 	// --- live interaction: waves around the player and others
 	vec3 geo_n = NORMAL;
 	vec4 live = vec4(0.0);
-	vec2 live_tilt = vec2(0.0); // along TANGENT, BINORMAL
 	if (live_rect.w > 0.0) {
 		vec2 lp = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xz;
 		vec2 le = (lp - live_rect.xy) / live_rect.z;
@@ -291,7 +309,6 @@ void fragment() {
 			vec2 slope = vec2(textureLod(live_tex, luv + vec2(lt, 0.0), 0.0).r - textureLod(live_tex, luv - vec2(lt, 0.0), 0.0).r, textureLod(live_tex, luv + vec2(0.0, lt), 0.0).r - textureLod(live_tex, luv - vec2(0.0, lt), 0.0).r) / (2.0 * lt * live_size);
 			live = vec4(lh, slope) * lw;
 			vec3 lg = (VIEW_MATRIX * vec4(live.b, 0.0, live.a, 0.0)).xyz * 1.5;
-			live_tilt = vec2(dot(lg, TANGENT), dot(lg, BINORMAL));
 			NORMAL = normalize(NORMAL - lg * (FRONT_FACING ? 1.0 : -1.0));
 		}
 	}
@@ -308,8 +325,38 @@ void fragment() {
 	vec3 bed_w = (INV_VIEW_MATRIX * vec4(bed_v, 1.0)).xyz;
 	float depth_here = max(0.0, dot(surf_w - bed_w, surf_n));
 
-	// --- refraction: the bed shifted by the waves, less in very shallow water and far away
-	vec2 ruv = SCREEN_UV + (n.xy - live_tilt * 1.2) * refraction * refraction_mult * clamp(depth_here * 1.5, 0.0, 1.0) / (1.0 + dist * 0.04);
+	// --- refraction, physical (Snell, with the water's index of refraction): the view ray bent at the surface as it is shaded (the wave normal
+	// mixed in by NORMAL_MAP_DEPTH, live waves included) is followed down to the bed, assumed flat at this pixel's depth,
+	// and compared with the ray bent by a calm surface: the bed is shifted by that difference. So the shift is in metres
+	// (depth x wave slope x about 0.25: a few cm in a knee-deep stream), grows with depth and shrinks with distance like any
+	// object. (Was a fixed fraction of the screen: 5-10x too strong up close, which smeared the stones on the bed into
+	// streaks and made the river read as a miniature.) The calm surface's own bending (the bed looks shallower) is left
+	// out: near the screen's edge the bed it would show is off screen, and it smears there.
+	vec2 ruv = SCREEN_UV;
+	vec3 up_v = (VIEW_MATRIX * vec4(surf_n, 0.0)).xyz;
+	vec3 view_dir = normalize(surf_v);
+	float ior = max(1.0, river_ior >= 1.0 ? river_ior : refraction);
+	if (ior > 1.0 && depth_here > 0.0 && dot(view_dir, up_v) < -0.01) { // seen from above the water
+		float wave_depth = normal_strength * wave_strength_mult * (1.0 + steep * 0.5);
+		vec3 shade_n = normalize(mix(NORMAL, nv, clamp(wave_depth, 0.0, 1.0)));
+		if (dot(shade_n, up_v) < 0.0) shade_n = -shade_n; // back faces: the side facing up
+		vec3 bent = refract(view_dir, shade_n, 1.0 / ior);
+		vec3 calm = refract(view_dir, up_v, 1.0 / ior);
+		if (dot(bent, bent) > 0.0) {
+			// down to the bed along each ray (at most 30 m, for grazing views)
+			vec3 hit = surf_v + bent * min(depth_here / max(-dot(bent, up_v), 0.05), 30.0);
+			vec3 hit_calm = surf_v + calm * min(depth_here / max(-dot(calm, up_v), 0.05), 30.0);
+			vec4 c1 = PROJECTION_MATRIX * vec4(hit, 1.0);
+			vec4 c0 = PROJECTION_MATRIX * vec4(hit_calm, 1.0);
+			if (c1.w > 0.0 && c0.w > 0.0) {
+				vec2 off = (c1.xy / c1.w - c0.xy / c0.w) * 0.5;
+				// near the screen's edge: shorten the shift so it stays on screen (clamping would repeat the edge pixels)
+				vec2 room = mix(SCREEN_UV, 1.0 - SCREEN_UV, step(0.0, off)) - 0.002;
+				vec2 need = max(abs(off), vec2(1e-6));
+				ruv = SCREEN_UV + off * clamp(min(room.x / need.x, room.y / need.y), 0.0, 1.0);
+			}
+		}
+	}
 	vec3 rbed_v = scene_view(ruv, INV_PROJECTION_MATRIX);
 	if (rbed_v.z > surf_v.z - 0.01) { // that pixel is in front of the water (a rock above it): don't refract it in
 		ruv = SCREEN_UV;
@@ -352,6 +399,9 @@ void fragment() {
 	float amount = rapids_mult * rapids_foam / 0.6;
 	float agitated = simulated ? sim_data.z : smoothstep(0.05, 0.3, steep) * 0.65;
 	float carried = simulated ? sim_data.x : max(sim_data.x, agitated * 0.6);
+	// real foam on a river bursts within seconds of where it was made: faded over this river's lifetime;
+	// simulated meshes built before 0.10 have no age (w = 0): read it from how much the foam (1.2 x the solver's) has faded
+	if (simulated) carried *= foam_relife(sim_data.w > 0.0 ? sim_data.w - 1.0 : log(1.2 / clamp(sim_data.x, 1.2e-3, 1.0)) / 0.22, foam_lifetime);
 	agitated = clamp(agitated * amount, 0.0, 1.0);
 	carried = clamp((1.0 - pow(1.0 - clamp(carried, 0.0, 1.0), 2.0)) * amount, 0.0, 1.0);
 	// the waves' faces: how steep the surface the normal maps draw is here (the same samples as the lighting)
@@ -404,7 +454,7 @@ void fragment() {
 		float amount = clamp(rapids_mult * rapids_foam / 0.6, 0.0, 1.5);
 		vec2 side = pow(abs(surf_n.xz), vec2(3.0)) + 1e-5; // seen along x or along z, blended between
 		side /= side.x + side.y;
-		float ft = TIME * fall_speed * clamp(flow_speed_mult, 0.2, 1.6);
+		float ft = TIME * fall_speed * clamp(flow_speed_mult, 0.2, 1.6) * max(0.0, fall_speed_mult);
 		float f = fall_strands(surf_w.z, surf_w.y, ft) * side.x + fall_strands(surf_w.x + 13.7, surf_w.y, ft) * side.y;
 		float white = smoothstep(0.62 - 0.5 * min(1.0, amount), 1.0 - 0.28 * min(1.0, amount), f + 0.12 * cover);
 		float ff = clamp(amount, 0.0, 1.0) * (0.42 + 0.58 * white); // torn white over milky water
@@ -419,14 +469,15 @@ void fragment() {
 	inscatter = mix(inscatter, mix(scat * 2.5 + vec3(0.05), foam_color, 0.22), air * 0.45);
 	trans *= 1.0 - air * 0.6;
 
-	// --- Fresnel (F0 of water = 0.02): what isn't reflected is the light coming out of the water
+	// --- Fresnel, F0 from the index of refraction (water 1.333: 0.0204): what isn't reflected is the light coming out of the water
+	float f0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
 	float ndv = clamp(dot(nv, VIEW), 0.0, 1.0);
-	float fres = clamp((0.02 + 0.98 * pow(1.0 - ndv, 5.0)) * reflectivity_mult, 0.0, 1.0);
+	float fres = clamp((f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0)) * reflectivity_mult, 0.0, 1.0);
 
 	EMISSION = bed * trans * (1.0 - fres) * (1.0 - foam); // already lit: the scene behind, seen through the water
 	ALBEDO = mix(inscatter, foam_color * mix(0.7, 1.0, foam_body), foam); // lit by the sun and sky like any surface
 	METALLIC = 0.0;
-	SPECULAR = clamp(0.25 * reflectivity_mult, 0.0, 1.0); // F0 0.02 at 1
+	SPECULAR = clamp(sqrt(f0 / 0.16) * reflectivity_mult, 0.0, 1.0); // Godot: F0 = 0.16 * SPECULAR^2 (water: 0.357)
 	ROUGHNESS = mix(roughness + far * 0.04 + steep * 0.08 + air * 0.15, 0.9, foam);
 	NORMAL_MAP = n * 0.5 + 0.5;
 	NORMAL_MAP_DEPTH = normal_strength * wave_strength_mult * (1.0 - foam * 0.6) * (1.0 + steep * 0.5);

@@ -5,6 +5,10 @@
 
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/editor_interface.hpp>
+#include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/resource_loader.hpp>
+#include <godot_cpp/classes/script.hpp>
+#include <godot_cpp/classes/control.hpp>
 #include <godot_cpp/classes/editor_selection.hpp>
 #include <godot_cpp/classes/sub_viewport.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
@@ -86,6 +90,26 @@ TerrainScatter *ScatterEditorPlugin::get_target() const {
 // The addon's files and its library must come from the same release. An update copied while Godot was open can leave the
 // old library in place (Windows keeps it locked; elsewhere the running editor keeps using it): the plugin then half works.
 // The addon's VERSION file is compared with the version compiled into the library, and a mismatch is explained.
+// N1, testing only: T3D_SCATTER_EDITOR_TEST=/path/to/test.gd runs that script inside the editor (a Node script, added
+// under the editor's base control), so editor-only behaviour (deleting areas, saving, reloading) can be checked from a
+// script. Without the variable nothing happens.
+void ScatterEditorPlugin::start_editor_test() {
+	OS *os = OS::get_singleton();
+	const String path = os ? os->get_environment("T3D_SCATTER_EDITOR_TEST") : String();
+	if (path.is_empty()) return;
+	Ref<Script> script = ResourceLoader::get_singleton()->load(path, "", ResourceLoader::CACHE_MODE_IGNORE);
+	EditorInterface *ei = EditorInterface::get_singleton();
+	if (script.is_null() || !ei || !ei->get_base_control()) {
+		UtilityFunctions::push_error("Terrain3D Scatter: could not run the editor test script '", path, "'.");
+		return;
+	}
+	Node *runner = memnew(Node);
+	runner->set_name("T3DScatterEditorTest");
+	runner->set_script(script);
+	ei->get_base_control()->add_child(runner);
+	UtilityFunctions::print("Terrain3D Scatter: running editor test ", path);
+}
+
 void ScatterEditorPlugin::check_install_version() {
 	const String lib = t3ds_version();
 	const String path = "res://addons/terrain3d_scatter/VERSION";
@@ -113,6 +137,7 @@ void ScatterEditorPlugin::_enter_tree() {
 	singleton = this;
 	UtilityFunctions::print("Terrain3D Scatter ", t3ds_version(), " (library ", t3ds_build_stamp(), ").");
 	callable_mp(this, &ScatterEditorPlugin::check_install_version).call_deferred(); // once the editor is up
+	callable_mp(this, &ScatterEditorPlugin::start_editor_test).call_deferred(); // N1, testing only
 
 	toolbar = memnew(HFlowContainer);
 	Label *title = memnew(Label);

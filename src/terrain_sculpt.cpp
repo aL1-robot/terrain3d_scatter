@@ -10,6 +10,7 @@
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/geometry2d.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -18,7 +19,7 @@
 
 using namespace godot;
 
-std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_falloff, bool p_distance = false); // terrain_scatter.cpp
+std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_falloff, bool p_distance = false, const sc::EdgeShape *p_shape = nullptr); // terrain_scatter.cpp
 
 // Terrain3D's height is the sum of your terrain and every delta, so a base worked out from it again differs by rounding.
 // Differences below this are not a change: the cached base and result are kept.
@@ -108,7 +109,7 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, 
 	if (p_area->sculpt_cache && p_area->sculpt_cache->live) return p_area->sculpt_cache; // a stroke is in it: leave it alone
 	const float vs = r_snap.vertex_spacing;
 	const sc::SculptXform xf = p_area->get_sculpt_xform();
-	const auto &strokes = p_area->get_parsed_strokes();
+	const auto &strokes = p_area->get_effective_strokes(); // layer order, as the layers change them
 	const PackedVector2Array poly = p_area->get_polygon_xz();
 
 	sc::SculptRect rect = p_area->sculpt_reserve;
@@ -239,7 +240,7 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, 
 		const float a = cache->field.base[i], b = f.base[i];
 		same = (std::isnan(a) && std::isnan(b)) || std::fabs(a - b) <= BASE_TOLERANCE;
 	}
-	const std::vector<uint64_t> &hashes = p_area->get_stroke_hashes();
+	const std::vector<uint64_t> &hashes = p_area->get_effective_hashes();
 	if (same) same = cache->hashes.size() <= hashes.size() && std::equal(cache->hashes.begin(), cache->hashes.end(), hashes.begin());
 
 	uint64_t wkey = hash_bytes(hash_value(hash_value(7ull, p_area->get_feather()), rect), poly.ptr(), (size_t)poly.size() * sizeof(Vector2));
@@ -446,7 +447,20 @@ bool TerrainScatter::sculpt_live_begin(TerrainArea *p_area, int p_tool) {
 	return true;
 }
 
-void TerrainScatter::sculpt_live_stamps(TerrainArea *p_area, const sc::SculptStroke &p_stroke, size_t p_from) {
+// The stroke being painted, as its layer will apply it (stamps repeated, strength scaled), so what you see while
+// painting is what stays.
+void TerrainScatter::sculpt_live_stamps(TerrainArea *p_area, const sc::SculptStroke &p_raw, size_t p_raw_from) {
+	int n = 1;
+	float k = 1.f;
+	if (!p_area || !p_area->get_layer_effect(p_raw.layer, n, k)) return; // its layer is off: begin_stroke refuses that
+	if (n == 1 && k == 1.f) {
+		sculpt_live_layer_stamps(p_area, p_raw, p_raw_from);
+		return;
+	}
+	sculpt_live_layer_stamps(p_area, sc::sculpt_effective(p_raw, n, k), p_raw_from * (size_t)n);
+}
+
+void TerrainScatter::sculpt_live_layer_stamps(TerrainArea *p_area, const sc::SculptStroke &p_stroke, size_t p_from) {
 	if (!p_area || p_area->get_instance_id() != sculpt_live_id || p_from >= p_stroke.stamps.size()) return;
 	SculptCache *cache = p_area->sculpt_cache.get();
 	const sc::SculptXform xf = p_area->get_sculpt_xform();
@@ -455,7 +469,13 @@ void TerrainScatter::sculpt_live_stamps(TerrainArea *p_area, const sc::SculptStr
 	for (size_t i = p_from; i < p_stroke.stamps.size(); i++) need.add(sc::sculpt_stamp_rect(p_stroke, p_stroke.stamps[i], xf, cache->field.vs));
 	if (p_area->get_add_regions()) {
 		const float vs = cache->field.vs;
-		if (sculpt_add_regions(AABB(Vector3(need.x0 * vs, 0, need.z0 * vs), Vector3((need.x1 - need.x0) * vs, 1, (need.z1 - need.z0) * vs))) > 0) cache->valid = false; // new ground
+		if (sculpt_add_regions(AABB(Vector3(need.x0 * vs, 0, need.z0 * vs), Vector3((need.x1 - need.x0) * vs, 1, (need.z1 - need.z0) * vs))) > 0) {
+			cache->valid = false; // new ground
+			// sculpt_add_regions leaves the update to its caller, and add_needed_regions won't do it later (they aren't
+			// missing any more): without it the new regions have no height / control / colour layer on the GPU and
+			// show as flat, black, mirror-wet ground until some other full update
+			if (Object *data = get_data(get_terrain())) data->call("update_maps", 3 /* TYPE_MAX */, true, false);
+		}
 	}
 	if (!cache->valid || (!cache->field.rect.contains(need) && !p_area->get_clip_to_outline())) { // larger field: rebuilt, then the stroke so far again
 		sc::SculptRect grow = cache->field.rect;
@@ -621,7 +641,7 @@ PackedByteArray TerrainScatter::sculpt_collapse(TerrainArea *p_area) {
 	PackedByteArray out;
 	if (!p_area || sculpt_live_id) return out;
 	bool heights = p_area->get_fill_tool() > 0;
-	for (const auto &s : p_area->get_parsed_strokes()) heights = heights || sc::sculpt_is_height(s->tool);
+	for (const auto &s : p_area->get_effective_strokes()) heights = heights || sc::sculpt_is_height(s->tool);
 	if (!heights || !build_snapshot(true) || !p_area->sculpt_cache || !p_area->sculpt_cache->valid) return out;
 	const sc::SculptField &f = p_area->sculpt_cache->field;
 	const sc::SculptXform xf = p_area->get_sculpt_xform();
@@ -667,6 +687,27 @@ PackedByteArray TerrainScatter::sculpt_collapse(TerrainArea *p_area) {
 				s.raster[(size_t)j * s.rw + i] = (diff(x, z) * (1.f - fx) + diff(x + 1, z) * fx) * (1.f - fz) + (diff(x, z + 1) * (1.f - fx) + diff(x + 1, z + 1) * fx) * fz;
 			}
 	}
+	{ // P2: keep only the part that changes anything: outside the grid counts as 0, so the result is the same
+		int i0 = s.rw, i1 = -1, j0 = s.rh, j1 = -1;
+		for (int j = 0; j < s.rh; j++)
+			for (int i = 0; i < s.rw; i++)
+				if (s.raster[(size_t)j * s.rw + i] != 0.f) {
+					i0 = std::min(i0, i); i1 = std::max(i1, i);
+					j0 = std::min(j0, j); j1 = std::max(j1, j);
+				}
+		if (i1 < 0) return out; // nothing changed
+		if (i0 > 0 || j0 > 0 || i1 < s.rw - 1 || j1 < s.rh - 1) {
+			const int w = i1 - i0 + 1, h = j1 - j0 + 1;
+			std::vector<float> r((size_t)w * h);
+			for (int j = 0; j < h; j++)
+				std::copy_n(s.raster.begin() + (size_t)(j + j0) * s.rw + i0, w, r.begin() + (size_t)j * w);
+			s.raster.swap(r);
+			s.rx += i0 * s.rstep;
+			s.rz += j0 * s.rstep;
+			s.rw = w;
+			s.rh = h;
+		}
+	}
 	const std::string raw = s.serialize();
 	out.resize((int64_t)raw.size());
 	memcpy(out.ptrw(), raw.data(), raw.size());
@@ -674,41 +715,83 @@ PackedByteArray TerrainScatter::sculpt_collapse(TerrainArea *p_area) {
 }
 
 // ------------------------------------------------------------------ regions
-int TerrainScatter::sculpt_add_regions(const AABB &p_area) {
+// The missing regions in p_area, and with p_outline (world X/Z) only those whose square it touches: a rotated or bent
+// outline doesn't fill its whole bounding box with terrain.
+int TerrainScatter::sculpt_add_regions(const AABB &p_area, const PackedVector2Array &p_outline) {
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
 	if (!data || p_area.size == Vector3()) return 0;
 	const float size = (float)(int64_t)terrain->call("get_region_size") * (float)(double)terrain->call("get_vertex_spacing");
-	const int x0 = (int)std::floor(p_area.position.x / size), x1 = (int)std::floor((p_area.position.x + p_area.size.x) / size);
-	const int z0 = (int)std::floor(p_area.position.z / size), z1 = (int)std::floor((p_area.position.z + p_area.size.z) / size);
-	if ((int64_t)(x1 - x0 + 1) * (z1 - z0 + 1) > 64) return 0; // never a surprise: an area this large wants its regions made by hand
-	int added = 0;
+	// within Terrain3D's limits (-16..15 regions each way)
+	const int x0 = std::max(-16, (int)std::floor(p_area.position.x / size)), x1 = std::min(15, (int)std::floor((p_area.position.x + p_area.size.x) / size));
+	const int z0 = std::max(-16, (int)std::floor(p_area.position.z / size)), z1 = std::min(15, (int)std::floor((p_area.position.z + p_area.size.z) / size));
+	if (x1 < x0 || z1 < z0) return 0;
+	// Only the missing ones count: an area scaled up over terrain that is mostly there needs just its edge. Past
+	// MAX_ADD_REGIONS (a 4 km square of 256 m regions, about 0.75 MB each in memory and on disk) it is a mistake more
+	// often than a wish: say so instead of quietly doing nothing.
+	std::vector<Vector2i> missing;
 	for (int z = z0; z <= z1; z++)
-		for (int x = x0; x <= x1; x++) {
-			if (x < -16 || z < -16 || x > 15 || z > 15) continue; // Terrain3D's limits
-			const Vector2i loc(x, z);
-			if ((bool)data->call("has_region", loc)) continue;
-			data->call("add_region_blank", loc, true); // without the update has_region does not know it yet
-			if (!(bool)data->call("has_region", loc)) continue;
-			if (!added_regions.has(loc)) added_regions.push_back(loc);
-			added++;
+		for (int x = x0; x <= x1; x++)
+			if (!(bool)data->call("has_region", Vector2i(x, z))) {
+				if (p_outline.size() >= 3) {
+					PackedVector2Array sq;
+					sq.push_back(Vector2(x * size, z * size));
+					sq.push_back(Vector2((x + 1) * size, z * size));
+					sq.push_back(Vector2((x + 1) * size, (z + 1) * size));
+					sq.push_back(Vector2(x * size, (z + 1) * size));
+					if (Geometry2D::get_singleton()->intersect_polygons(sq, p_outline).is_empty()) continue;
+				}
+				missing.push_back(Vector2i(x, z));
+			}
+	if ((int)missing.size() > MAX_ADD_REGIONS) {
+		const int64_t key = ((int64_t)x0 * 73856093) ^ ((int64_t)z0 * 19349663) ^ ((int64_t)x1 * 83492791) ^ ((int64_t)z1 * 2654435761LL);
+		if (key != add_regions_warned) { // once per size, not on every step of a drag
+			add_regions_warned = key;
+			UtilityFunctions::push_warning(String("TerrainScatter: an area would need ") + itos((int64_t)missing.size()) + " new Terrain3D regions (" + itos(x1 - x0 + 1) + " x " + itos(z1 - z0 + 1) + " regions of " + rtos(size) + " m); at most " + itos(MAX_ADD_REGIONS) + " are added at once. Make the area or its strokes smaller, or add the regions with Terrain3D's region tool. Outside the regions the strokes have no effect.");
 		}
+		return 0;
+	}
+	int added = 0;
+	for (const Vector2i &loc : missing) {
+		// Without the update: each update rebuilds the maps of every region and sends them to the GPU (20 regions with
+		// an update each took 864 ms on a 97-region terrain, with one update at the end 29 ms). add_needed_regions
+		// updates once; until then has_region doesn't know them.
+		const Ref<Resource> r = data->call("add_region_blank", loc, false);
+		if (r.is_null()) continue;
+		if (!added_regions.has(loc)) added_regions.push_back(loc);
+		added++;
+	}
 	return added;
 }
 
-// What an area with add_regions needs: its outline for a fill, otherwise only what its strokes reach.
-void TerrainScatter::sculpt_add_regions_for(const TerrainArea *p_area) {
-	if (p_area->get_fill_tool() > 0) sculpt_add_regions(p_area->get_bounds());
+// What an area or path with add_regions needs: every region its outline touches (moved, scaled or reshaped, the terrain follows),
+// and where strokes reach past the outline (not clipped to it), those too.
+int TerrainScatter::sculpt_add_regions_for(const TerrainArea *p_area) {
+	if (p_area->is_path()) { // an open centre line: the band as wide as the path reaches (carve, shoulders, paint)
+		const PackedVector2Array line = p_area->get_polygon_xz();
+		if (line.size() < 2) return 0;
+		const TypedArray<PackedVector2Array> band = Geometry2D::get_singleton()->offset_polyline(line, p_area->get_bounds_margin(), Geometry2D::JOIN_ROUND, Geometry2D::END_ROUND);
+		int added = 0;
+		for (int i = 0; i < band.size(); i++) {
+			const PackedVector2Array poly = band[i];
+			if (poly.size() < 3) continue;
+			Vector2 mn = poly[0], mx = poly[0];
+			for (int k = 1; k < poly.size(); k++) { mn = mn.min(poly[k]); mx = mx.max(poly[k]); }
+			added += sculpt_add_regions(AABB(Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x, 1, mx.y - mn.y)), poly);
+		}
+		return added;
+	}
+	int added = sculpt_add_regions(p_area->get_bounds(), p_area->get_polygon_xz());
+	if (!p_area->is_sculpt() || p_area->get_clip_to_outline()) return added; // no strokes, or they stay inside the outline
 	const sc::SculptXform xf = p_area->get_sculpt_xform();
-	const AABB b = p_area->get_bounds();
-	for (const auto &s : p_area->get_parsed_strokes()) {
+	for (const auto &s : p_area->get_effective_strokes()) {
 		const sc::SculptRect r = sc::sculpt_stroke_rect(*s, xf, 1.f);
 		if (r.empty()) continue;
-		AABB need(Vector3(r.x0, 0, r.z0), Vector3(r.x1 - r.x0, 1, r.z1 - r.z0));
-		if (p_area->get_clip_to_outline()) need = need.intersection(b);
-		sculpt_add_regions(need);
+		added += sculpt_add_regions(AABB(Vector3(r.x0, 0, r.z0), Vector3(r.x1 - r.x0, 1, r.z1 - r.z0)));
 	}
+	return added;
 }
+
 
 int TerrainScatter::remove_empty_added_regions() {
 	Object *terrain = get_terrain();
@@ -759,8 +842,7 @@ int TerrainScatter::remove_empty_added_regions() {
 
 // ------------------------------------------------------------------ colour record
 String TerrainScatter::get_color_path() const {
-	const String d = get_delta_path();
-	return d.is_empty() ? String() : d.replace("scatter_terrain_delta_", "scatter_terrain_color_");
+	return data_file(SUB_TERRAIN, terrain_file_name("color"));
 }
 
 void TerrainScatter::load_color() {
@@ -786,6 +868,7 @@ void TerrainScatter::load_color() {
 void TerrainScatter::save_color() {
 	if (refuse_writes()) return;
 	if (!color_dirty || !Engine::get_singleton()->is_editor_hint()) return;
+	if (!file_flush) return; // N1: kept in memory until the scene (and with it the terrain) is saved: flush_data_files
 	const String path = get_color_path();
 	if (path.is_empty()) return; // the delta's warning covers it
 	if (color.empty()) {
@@ -793,6 +876,7 @@ void TerrainScatter::save_color() {
 		color_dirty = false;
 		return;
 	}
+	DirAccess::make_dir_recursive_absolute(path.get_base_dir());
 	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
 	if (f.is_null()) {
 		UtilityFunctions::push_warning(String("TerrainScatter: could not write the colour record '") + path + "'.");

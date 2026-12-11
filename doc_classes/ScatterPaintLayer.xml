@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterPaintLayer" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A layer of a paint area's strokes: turn it off, repeat its stamps, scale its strength, or delete it with its strokes.
+	</brief_description>
+	<description>
+		Used in [member TerrainArea.paint_layers]. New strokes go into the area's [member TerrainArea.active_paint_layer]. Layers apply in list order (the first one first), each one's strokes in the order they were painted.
+		Example, a mountain from one click: add a layer, click once with Raise, then set its [member stamps] to 50 and raise [member strength] until the height is right.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
+			Off: this layer's strokes are not applied (they are kept). You can't paint into a layer that is off.
+		</member>
+		<member name="layer_id" type="int" setter="set_layer_id" getter="get_layer_id" default="-1">
+			Which strokes belong to this layer. Given by the area; not shown. A new layer gets an id no layer or stroke of the area uses, so it never takes over a removed layer's strokes. Strokes painted before the area had layers are layer 0.
+		</member>
+		<member name="layer_name" type="String" setter="set_layer_name" getter="get_layer_name" default="&quot;Layer&quot;">
+			The name shown in [member TerrainArea.active_paint_layer] and in the paint panel's Layer list.
+		</member>
+		<member name="stamps" type="int" setter="set_stamps" getter="get_stamps" default="1">
+			How many times each stamp of this layer's strokes is applied, in place. 1 = as painted. A click is one stamp; holding the mouse still adds 20 stamps a second (after the first 0.2 s), so one click with 20 is about the same as holding still for a second. Works for every tool: Raise and Lower add up, Smooth smooths more, Height, Slope and the texture and colour tools come closer to their target. A collapsed layer is not repeated. Costs update time in the editor (the strokes are applied that many times); nothing in a game.
+		</member>
+		<member name="strength" type="float" setter="set_strength" getter="get_strength" default="1.0">
+			Scales the strength of this layer's strokes: 1 as painted, 0.5 half, 2 double. Raise and Lower move the ground in proportion; Smooth, Height, Slope, Spray, Color and Wetness pull toward their target faster (up to fully). Paint texture, Autoshader, Holes and Navigation are on or off and don't change. A collapsed layer's heights are scaled.
+		</member>
+	</members>
+</class>

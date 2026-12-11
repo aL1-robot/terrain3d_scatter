@@ -230,6 +230,12 @@ public:
 	// D8: how often each mesh_ids entry is picked, one number per entry (same order). Empty = all equal, missing = 1.
 	SC_PROP(PackedFloat32Array, variant_weights, PackedFloat32Array())
 	SC_PROP(int, seed, 0)
+	// The name's part of the seed: the hash of the name the layer was first scattered with, kept when it is renamed (a
+	// new name doesn't move its instances). -1: not taken yet (a new layer, or one from before), at the next scatter.
+	// Set while scattering: no changed signal.
+	int64_t name_seed = -1;
+	void set_name_seed(int64_t v) { name_seed = v; }
+	int64_t get_name_seed() const { return name_seed; }
 
 	// Placement
 	SC_PROP(float, density, 0.05f) // instances per m^2

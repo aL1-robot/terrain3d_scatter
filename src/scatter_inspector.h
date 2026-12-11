@@ -156,6 +156,7 @@ private:
 	};
 	VBoxContainer *root = nullptr;
 	VBoxContainer *rows_box = nullptr;
+	CheckBox *all_enabled = nullptr; // above the rows: every layer on or off at once
 	ScatterLayerRow *footer = nullptr;
 	Label *empty_label = nullptr;
 	ConfirmationDialog *preset_dialog = nullptr;
@@ -177,6 +178,7 @@ private:
 	void commit_rows(const String &p_action, const std::vector<Ref<ScatterLayer>> &p_rows);
 	void set_layer_property(int p_index, const StringName &p_property, const Variant &p_value, const String &p_action);
 	void on_enabled_toggled(bool p_on, int p_index);
+	void on_all_enabled_toggled(bool p_on);
 	void on_isolate_toggled(bool p_on, int p_index);
 	void on_name_submitted(const String &p_text, int p_index);
 	void on_name_focus_exited(int p_index);

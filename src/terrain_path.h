@@ -5,6 +5,7 @@
 #include <godot_cpp/classes/curve.hpp>
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/packed_scene.hpp>
 #include <godot_cpp/variant/rid.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
@@ -28,6 +29,7 @@ struct StepMark;
 }
 class GroundDisplacement;
 class RiverSound;
+class RiverSpray;
 class RiverSoundMarker;
 
 // D3: a road or river. An open centre line, edited in the viewport like a TerrainArea (same editor, same draping);
@@ -159,7 +161,11 @@ private:
 	float water_wave_size = 1.f;
 	float water_foam = 1.f;
 	float water_rapids = 1.f;
-	float water_refraction = 1.f;
+	float water_fall_speed = 1.f; // F7: multiplier on how fast water is drawn where it drops (steps, chutes, falls)
+	float water_foam_lifetime = 5.f; // s: how long foam the current carries lasts after the water broke (F1)
+	Ref<PackedScene> water_spray_scene; // the user's own spray effect, placed where the water sprays (none: no spray); river_spray.h
+	float water_spray_spacing = 4.f; // m between the copies
+	float water_refraction = 1.333f; // index of refraction (was a multiplier before W1)
 	float water_reflectivity = 1.f;
 	float water_caustics = 1.f;
 	float water_shore_softness = 1.f;
@@ -190,6 +196,8 @@ private:
 	PackedFloat32Array point_sound_modes; // one per curve point (sc::RiverSoundMode); < 0 or missing = Auto
 	uint32_t sound_version = 0; // counts changes of the point sound modes
 	std::unique_ptr<RiverSound> sound;
+	std::unique_ptr<RiverSpray> spray;
+	void update_spray();
 	RiverSound *ensure_sound();
 	void sound_changed();
 	std::unique_ptr<GroundDisplacement> make_displacement() const;
@@ -264,6 +272,13 @@ private:
 	void parent_channel(PackedVector3Array &r_cl, std::vector<float> &r_hw) const;
 	String compute_sim_signature() const;
 	Ref<ArrayMesh> surface_mesh; // saved with the scene, so a game needs no rebuild
+	// 0.9.0: with a data folder the surface mesh is saved as <data folder>/scatter_mesh_<area_uid>.res, and the scene
+	// refers to it as an external resource (a simulated river's grid is about 0.5 MB of scene text). Godot loads it with
+	// the scene, in the editor and in a game, and an export takes it along as a dependency. The file has no material: the
+	// path's own is set on the mesh when it is loaded (a material kept in the scene must not be copied into the file).
+	Ref<ArrayMesh> mesh_written; // the mesh last written to its file (unchanged since: nothing to write)
+	void write_mesh_file();
+	void restore_mesh_material();
 	// drawn straight through the RenderingServer, not by a child MeshInstance3D: a child would make the editor draw its
 	// orange selection box around the whole mesh whenever the path is selected
 	RID mesh_instance;
@@ -445,6 +460,13 @@ public:
 	SP_WATER_PROP(float, water_wave_size)
 	SP_WATER_PROP(float, water_foam)
 	SP_WATER_PROP(float, water_rapids)
+	SP_WATER_PROP(float, water_foam_lifetime)
+	SP_WATER_PROP(float, water_fall_speed)
+	void set_water_spray_scene(const Ref<PackedScene> &v);
+	Ref<PackedScene> get_water_spray_scene() const { return water_spray_scene; }
+	void set_water_spray_spacing(float v);
+	float get_water_spray_spacing() const { return water_spray_spacing; }
+	Dictionary get_spray_stats() const; // instances, points, strengths (empty without a spray scene)
 	SP_WATER_PROP(float, water_refraction)
 	SP_WATER_PROP(float, water_reflectivity)
 	SP_WATER_PROP(float, water_caustics)
@@ -517,6 +539,7 @@ public:
 	Dictionary get_water_at(const Vector3 &p_position);
 	void set_surface_mesh(const Ref<ArrayMesh> &v);
 	Ref<ArrayMesh> get_surface_mesh() const { return surface_mesh; }
+	String get_mesh_file_path() const; // "" without a data folder or id
 	// Builds the surface mesh from the terrain as it is now (call after the carve is written). Clears it for mesh_type
 	// None or a disabled path. TerrainScatter calls it at the end of every run and after undo / redo.
 	void rebuild_surface_mesh();

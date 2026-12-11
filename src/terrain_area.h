@@ -9,6 +9,7 @@
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/string.hpp>
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -21,6 +22,33 @@
 using namespace godot;
 
 class TerrainScatter;
+
+// A paint area's layer (TerrainArea.paint_layers): a group of strokes. Strokes go into the area's active layer; layers
+// apply in list order. Turn one off, delete it (its strokes go with it), repeat its stamps or scale its strength.
+class ScatterPaintLayer : public Resource {
+	GDCLASS(ScatterPaintLayer, Resource);
+
+public:
+	String layer_name = "Layer";
+	bool enabled = true;
+	int stamps = 1;
+	float strength = 1.f;
+	int layer_id = -1; // which strokes are its (sc::SculptStroke::layer); given by the area, unique within it
+
+	void set_layer_name(const String &v) { layer_name = v; emit_changed(); }
+	String get_layer_name() const { return layer_name; }
+	void set_enabled(bool v) { enabled = v; emit_changed(); }
+	bool get_enabled() const { return enabled; }
+	void set_stamps(int v) { stamps = std::max(1, std::min(v, sc::SCULPT_MAX_STAMPS)); emit_changed(); }
+	int get_stamps() const { return stamps; }
+	void set_strength(float v) { strength = std::max(0.f, v); emit_changed(); }
+	float get_strength() const { return strength; }
+	void set_layer_id(int v) { layer_id = v; }
+	int get_layer_id() const { return layer_id; }
+
+protected:
+	static void _bind_methods();
+};
 
 // Scene-tree groups used so a volume works anywhere in the scene, not only as a child of the TerrainScatter node.
 namespace sc_groups {
@@ -57,6 +85,15 @@ private:
 	int mode = 0; // D5: 0 Scatter, 1 Hole, 2 Protect terrain, 3 Sculpt (E1), 4 Patch (a hole for the picked layers + its profile)
 	float feather = 4.f; // D5: protect fades out over this many metres inside the edge
 	bool also_block_scatter = false; // D5: a protect area that is also a hole
+	// P1: the perimeter of a hole (and of a protect area's fade). Defaults = a hard hole, protect as before.
+	float perimeter_falloff = 0.f; // m: scatter thins out across this band (hole)
+	int perimeter_position = 0; // the band (and protect's feather) lies 0 inside the outline, 1 centred on it, 2 outside it
+	float perimeter_curve = 1.f; // ease() over the band
+	float perimeter_inside_density = 0.f; // 0..1: what stays inside the hole
+	float perimeter_scale = 1.f; // 0..1: size of what still grows at the inner side of the band and inside
+	float perimeter_noise = 0.f; // m: the band wobbles in and out
+	float perimeter_noise_scale = 8.f; // m
+	float protect_strength = 1.f; // 0..1: how much of the terrain changes a protect area blocks
 	// hole and protect: for every layer, or only for the ones in affected_layers (names, "<node>/<layer>" for other nodes)
 	bool affect_all_layers = true;
 	PackedStringArray affected_layers;
@@ -97,12 +134,37 @@ private:
 	Array strokes; // one PackedByteArray per stroke (sc::SculptStroke::serialize); values, so a duplicated node is independent
 	std::vector<std::shared_ptr<const sc::SculptStroke>> parsed; // the same, decoded
 	std::vector<uint64_t> parsed_hash;
+	// P2: the strokes can be saved in <data folder>/scatter_strokes_<area_uid>.dat instead of in the scene (a collapsed
+	// layer is a grid of heights: hundreds of MB as scene text). Written when the scene is saved, read when it loads.
+	String area_uid;
+	bool strokes_in_file = false; // the saved scene's strokes are in the file
+	bool strokes_pending = false; // ... and haven't been read yet
+	bool strokes_dirty = false; // changed since read or written
+	bool saving_external = false; // during a scene save: `strokes` is left out of the scene
+	void write_strokes_file();
+	void check_uid_clash();
 	int64_t stamp_count = 0;
 	void append_parsed(const PackedByteArray &p_bytes);
+	// Paint layers. `effective` is what the area applies: the strokes in layer order, as their layers change them
+	// (parsed stays one per entry of `strokes`, for undo and Collapse).
+	Array paint_layers;
+	int active_paint_layer = 0;
+	String paint_layer_names; // as the inspector last listed them
+	// Set once the area's strokes are known and every one has a layer (adopt_unlayered_strokes): from then on no layers
+	// means nothing applies (all were deleted), not "all strokes as painted" (an area from before layers).
+	bool paint_layers_checked = false;
+	bool paint_gizmo_hidden = false; // we put the editor's lock mark on while painting (set_paint_gizmo_hidden)
+	void adopt_unlayered_strokes();
+	std::vector<std::shared_ptr<const sc::SculptStroke>> effective;
+	std::vector<uint64_t> effective_hash;
+	int64_t effective_stamps = 0;
+	void rebuild_effective();
+	void on_paint_layer_changed();
+	void prune_deleted_layer_strokes();
 
 	void on_curve_changed();
 	void place_at_camera();
-	void give_starter_profile(); // Phase 4 A1
+	void give_empty_profile(); // Phase 4 A1
 
 protected:
 	void notify_changed();
@@ -131,15 +193,34 @@ public:
 	// D3: a TerrainPath (open centre line) rather than an area
 	bool is_path() const { return path_node; }
 	// D3: extra metres around the curve that its footprint covers (a path's width and shoulders)
-	virtual float get_bounds_margin() const { return 0.f; }
+	// P1: how far a hole's or protect area's perimeter reaches past the outline (Outside / Centered band, noise)
+	float perimeter_reach() const {
+		if (mode != 1 && mode != 2) return 0.f;
+		const float w = std::max(is_hole() ? perimeter_falloff : 0.f, mode == 2 ? feather : 0.f);
+		return (perimeter_position == 2 ? w : perimeter_position == 1 ? 0.5f * w : 0.f) + perimeter_noise;
+	}
+	virtual float get_bounds_margin() const { return perimeter_reach(); }
 	// D3: whether the points follow the terrain (a path with "follow curve" heights keeps its own Y)
 	virtual bool auto_drape() const { return true; }
 	// P2: called by reset_to_circle after the new points are in, before draping (a path makes them smooth)
 	virtual void on_shape_reset() {}
 	void set_feather(float v) { feather = v < 0.f ? 0.f : v; notify_changed(); }
 	float get_feather() const { return feather; }
-	void set_also_block_scatter(bool v) { also_block_scatter = v; update_gizmos(); notify_changed(); }
+	void set_also_block_scatter(bool v) { also_block_scatter = v; update_gizmos(); notify_property_list_changed(); notify_changed(); }
 	bool get_also_block_scatter() const { return also_block_scatter; }
+#define TA_PERIM(name, lo, hi) \
+	void set_##name(float v) { name = v < lo ? lo : (v > hi ? hi : v); notify_changed(); } \
+	float get_##name() const { return name; }
+	TA_PERIM(perimeter_falloff, 0.f, 1e5f)
+	TA_PERIM(perimeter_curve, -1e3f, 1e3f)
+	TA_PERIM(perimeter_inside_density, 0.f, 1.f)
+	TA_PERIM(perimeter_scale, 0.f, 1.f)
+	TA_PERIM(perimeter_noise, 0.f, 1e4f)
+	TA_PERIM(perimeter_noise_scale, 0.1f, 1e5f)
+	TA_PERIM(protect_strength, 0.f, 1.f)
+#undef TA_PERIM
+	void set_perimeter_position(int v) { perimeter_position = v < 0 ? 0 : (v > 2 ? 2 : v); notify_changed(); }
+	int get_perimeter_position() const { return perimeter_position; }
 	void set_affect_all_layers(bool v);
 	bool get_affect_all_layers() const { return affect_all_layers; }
 	void set_affected_layers(const PackedStringArray &v) { affected_layers = v; notify_changed(); refresh_warnings(); }
@@ -176,6 +257,13 @@ public:
 	void set_stroke_offset(const Vector2 &v) { stroke_offset = v; notify_changed(); }
 	Vector2 get_stroke_offset() const { return stroke_offset; }
 	void set_strokes(const Array &p_strokes);
+	void set_area_uid(const String &v) { area_uid = v; }
+	String get_area_uid() const { return area_uid; }
+	void set_strokes_in_file(bool v) { strokes_in_file = v; strokes_pending = v && strokes.is_empty(); }
+	bool get_strokes_in_file() const { return strokes_in_file; }
+	String get_strokes_file_path() const;
+	// Reads the strokes file if the scene left them there. false: they should be in a file that can't be read (yet).
+	bool load_strokes_file();
 	Array get_strokes() const { return strokes; }
 	void push_stroke(const PackedByteArray &p_bytes); // undo/redo of one stroke
 	void pop_stroke();
@@ -184,6 +272,26 @@ public:
 	const std::vector<std::shared_ptr<const sc::SculptStroke>> &get_parsed_strokes() const { return parsed; }
 	const std::vector<uint64_t> &get_stroke_hashes() const { return parsed_hash; }
 	bool has_sculpt() const { return fill_tool > 0 || !parsed.empty(); }
+	// What the area applies (layer order, layers' stamps and strength), and each one's cache key.
+	const std::vector<std::shared_ptr<const sc::SculptStroke>> &get_effective_strokes() const { return effective; }
+	const std::vector<uint64_t> &get_effective_hashes() const { return effective_hash; }
+	void set_paint_layers(const Array &v);
+	Array get_paint_layers() const { return paint_layers; }
+	void set_active_paint_layer(int v);
+	int get_active_paint_layer() const { return active_paint_layer; }
+	// The layer new strokes go into (without layers: the one the first stroke will make), and how a layer changes its strokes. false: it is off or gone.
+	int get_active_layer_id() const;
+	bool get_layer_effect(int p_layer_id, int &r_stamps, float &r_strength) const;
+	// The cache key of a stroke with raw hash p_hash once its layer has changed it.
+	uint64_t effective_stroke_hash(uint64_t p_hash, int p_layer_id) const;
+	int next_paint_layer_id() const;
+	// false: the stroke's layer was removed (the stroke stays until the scene is saved, for undo; it isn't applied)
+	bool is_stroke_layer_kept(int p_layer_id) const;
+	// While painting: Godot's move gizmo hidden by its lock mark ("_edit_lock_"), never saved. A lock of the user's is
+	// left as it is.
+	void set_paint_gizmo_hidden(bool p_hidden);
+	void set_paint_layers_checked(bool v);
+	bool get_paint_layers_checked() const { return paint_layers_checked; }
 	sc::SculptXform get_sculpt_xform() const;
 	// Script access: paints a stroke along world positions. Keys of p_settings: size, strength, gamma, brush, height,
 	// subtract, texture, color, wetness, rotation, slope_from, slope_to (Vector3). Not undoable by itself.

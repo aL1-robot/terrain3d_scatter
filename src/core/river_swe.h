@@ -11,8 +11,10 @@
 //   - the pressure and the bed's push count cos^2 of the bed's angle (the thickness of a sheet on a slope is measured at
 //     right angles to it), so on a steep face water neither accelerates nor spreads as a level pool would;
 //   - Manning friction, implicit;
-//   - foam: made where the flow breaks (it slows abruptly, or runs far above critical) and where a rough, steep bed tears
-//     it up (rapids), carried along, fading.
+//   - foam: made where the flow breaks (it slows abruptly, or runs far above critical), where a rough, steep bed tears
+//     it up (rapids) and along eddy lines (strong shear), all weighted by the water's speed (slow water takes in no air):
+//     the potentials of Ihmsen et al. 2012 (trapped air, kinetic energy), as Blender's Mantaflow uses for its
+//     whitewater; carried along, fading.
 // It works on a RiverSim's grid, cells, springs, outlets and spill, and leaves the result in it.
 #pragma once
 
@@ -28,8 +30,40 @@ struct SweParams {
 	float dt_max = 0.1f;
 	float dry = 1e-3f; // m: thinner water doesn't move by itself
 	float max_speed = 20.f;
-	float foam_decay = 0.22f; // per second
+	float foam_decay = 0.22f; // per second (river_water.gdshader's foam_relife uses the same number)
 };
+
+// Foam lifetime (TerrainPath.water_foam_lifetime). The solver fades foam at its fixed rate; how much has faded tells how
+// long ago it was made (exactly so below a place that whitened the water fully; foam from a weaker source reads as
+// older). The water mesh keeps that age per vertex, and the shader fades the foam over the river's own lifetime instead,
+// so the setting needs no new simulation. Real foam on fresh water bursts within seconds: whitecap foam at sea decays with
+// e-folding times of 1.4-4.8 s (Callaghan et al. 2012), fresh-water bubbles live shorter than salt-water ones.
+inline float foam_age(float p_foam, float p_decay = SweParams().foam_decay) {
+	return std::log(1.f / std::min(1.f, std::max(1e-3f, p_foam))) / p_decay; // s, at most ~31
+}
+// What is left of foam made p_age seconds ago, with a lifetime of p_life seconds: e^(-3 t / L), brought to 0 exactly at L.
+inline float foam_left(float p_age, float p_life) {
+	if (p_life <= 0.f) return 0.f;
+	const float e3 = 0.049787068f; // e^-3
+	return std::max(0.f, (std::exp(-3.f * p_age / p_life) - e3) / (1.f - e3));
+}
+// The speed the water mesh draws on a steep drop (F6). The solver's speed is horizontal and its water slides: over a step it
+// can't fall, so a 0.5-1 m step showed 1-2 m/s where falling water reaches 3-4.5. Water leaving the lip at p_v0 and p_drop
+// metres lower moves at sqrt(v0^2 + 2 g drop) (free fall, energy kept). Blended in by the drop's slope p_slope (rise over
+// run): none up to 0.5 (27 deg: sliding water, slowed by the bed, which the solver gets right), all from 1.2 (50 deg: it
+// falls). The caller measures only the step itself (TerrainPath: at most 1.5 m back). Never slower than p_v.
+inline float fall_speed(float p_v, float p_v0, float p_drop, float p_slope) {
+	if (p_drop <= 0.f) return p_v;
+	const float t = std::min(1.f, std::max(0.f, (p_slope - 0.5f) / 0.7f));
+	const float w = t * t * (3.f - 2.f * t);
+	return std::max(p_v, p_v + (std::sqrt(p_v0 * p_v0 + 2.f * 9.81f * p_drop) - p_v) * w);
+}
+
+// The factor on the solver's foam: what the lifetime leaves over what the solver left (capped, so the faint foam far
+// downstream isn't magnified into noise by a long lifetime). river_water.gdshader: keep alike.
+inline float foam_relife(float p_age, float p_life, float p_decay = SweParams().foam_decay) {
+	return std::min(4.f, foam_left(p_age, p_life) * std::exp(p_decay * p_age));
+}
 
 // The active cells in a row, then the inactive ones beside them (dry ground that swallows what flows there).
 struct SweGrid {
@@ -290,7 +324,7 @@ private:
 		const float k = dt / dx, part = p_mix < 1.f ? 1.f - p_mix : 0.5f; // Heun: each stage counts half
 		for (int i = 0; i < G.active; i++) {
 			const int *q = &G.nb[(size_t)i * 4];
-			float d[4] = { 0, 0, 0, 0 }, lost = 0.f, div = 0.f;
+			float d[4] = { 0, 0, 0, 0 }, lost = 0.f, div = 0.f, curl = 0.f, vmax = 0.f;
 			for (int ax = 0; ax < 2; ax++) {
 				const int a = q[ax * 2], c = q[ax * 2 + 1];
 				const float *s = &sl[(size_t)i * 8 + ax * 4];
@@ -306,8 +340,14 @@ private:
 				d[3] -= (c == i ? 0.f : fr.foam) - (a == i ? 0.f : fl.foam);
 				if (c >= G.active) lost += std::max(0.f, mr);
 				if (a >= G.active) lost += std::max(0.f, -ml);
-				const std::vector<float> &un = ax ? vv : uu;
-				if (h[i] > 0.02f) div += ((h[c] > 0.02f ? un[c] : un[i]) - (h[a] > 0.02f ? un[a] : un[i])) / (2.f * dx);
+				const std::vector<float> &un = ax ? vv : uu, &ut = ax ? uu : vv;
+				if (h[i] > 0.02f) {
+					div += ((h[c] > 0.02f ? un[c] : un[i]) - (h[a] > 0.02f ? un[a] : un[i])) / (2.f * dx);
+					const float tg = ((h[c] > 0.02f ? ut[c] : ut[i]) - (h[a] > 0.02f ? ut[a] : ut[i])) / (2.f * dx);
+					curl += ax ? -tg : tg; // dv/dx - du/dz
+					for (int q : { a, c })
+						if (h[q] > 0.02f) vmax = std::max(vmax, std::sqrt(uu[q] * uu[q] + vv[q] * vv[q]));
+				}
 			}
 			float H = std::max(0.f, h[i] + k * d[0]), U = hu[i] + k * d[1], V = hv[i] + k * d[2], F = std::max(0.f, hf[i] + k * d[3]);
 			H += dt * G.rate[i];
@@ -324,7 +364,13 @@ private:
 				const float froude = sp / std::sqrt(g * H);
 				const float rough = g * G.n2[i] * sp * sp * sp / std::pow(H, 4.f / 3.f); // W/kg the bed takes out of the flow: rapids whiten
 				const float tear = std::min(1.f, std::max(0.f, (rough - 0.8f) / 5.f));
-				const float make = 0.35f * tear * tear * (3.f - 2.f * tear) + 1.2f * std::max(0.f, -div - 0.25f) + 0.5f * std::min(1.f, std::max(0.f, (froude - 1.2f) / 1.5f));
+				// shear (eddy lines beside fast water), Ihmsen et al.'s trapped air: |curl| in 1/s
+				const float sh = std::min(1.f, std::max(0.f, (std::fabs(curl) - 1.f) / 3.f));
+				// all of it weighted by the water's energy (Ihmsen et al.'s kinetic energy potential): slow water doesn't take
+				// in air, however thin; the fastest of the cell and its wet neighbours, so a jump's foot counts the jet that hits it
+				const float en = std::min(1.f, std::max(0.f, (std::max(vmax, sp) - 0.4f) / 1.2f));
+				const float make = en * en * (3.f - 2.f * en) *
+						(0.35f * tear * tear * (3.f - 2.f * tear) + 1.2f * std::max(0.f, -div - 0.25f) + 0.5f * std::min(1.f, std::max(0.f, (froude - 1.2f) / 1.5f)) + 0.6f * sh * sh * (3.f - 2.f * sh));
 				float foam = std::min(1.f, F / foam_layer(H));
 				foam = (foam + dt * make * (1.f - foam)) / (1.f + dt * p.foam_decay);
 				F = foam * foam_layer(H);

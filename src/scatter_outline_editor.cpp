@@ -422,6 +422,11 @@ void ScatterOutlineEditor::begin_drag(HitKind p_kind, int p_index, const Vector3
 	drag_name = String();
 	drag_selected = selected;
 	drag_kind = p_kind;
+	drag_moves_node = p_kind == HIT_CENTER && !v->is_path();
+	const Array original = v->get_curve_data();
+	drag_before_xform = v->get_transform();
+	if (drag_moves_node) recentre_origin(v);
+	drag_origin = v->get_global_position();
 	drag_index = p_index;
 	drag_before = v->get_curve_data();
 	drag_start_hit = p_hit;
@@ -439,11 +444,34 @@ void ScatterOutlineEditor::begin_drag(HitKind p_kind, int p_index, const Vector3
 	}
 	drag_start_offset = v->get_stroke_offset();
 	centre_and_radius(drag_centre, drag_start_radius);
+	if (drag_moves_node) drag_before = original; // undo and cancel go back to before the re-centring too
+}
+
+// Puts the node's origin at the outline's centre (X/Z; its height stays) without moving anything in the world: the
+// outline points and the strokes shift the other way inside it.
+void ScatterOutlineEditor::recentre_origin(TerrainArea *p_area) {
+	Vector2 c;
+	float r;
+	centre_and_radius(c, r);
+	if (r <= 0.f) return;
+	const Transform3D xf = p_area->get_global_transform();
+	const Vector3 shift(c.x - xf.origin.x, 0.f, c.y - xf.origin.z);
+	if (shift.length() < 0.01f) return;
+	const Vector3 d = xf.basis.inverse().xform(shift); // the same shift in the node's own frame
+	Array data = p_area->get_curve_data();
+	PackedVector3Array pos = data[0];
+	for (int i = 0; i < pos.size(); i++) pos.set(i, pos[i] - d);
+	data[0] = pos;
+	if (data.size() > 3 && data[3].get_type() == Variant::VECTOR2) data[3] = (Vector2)data[3] - Vector2(d.x, d.z); // the strokes
+	p_area->set_global_position(xf.origin + shift);
+	p_area->set_curve_data(data);
 }
 
 void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 	TerrainArea *v = get_volume();
 	if (!v || !dragging) return;
+	if (drag_kind == HIT_CENTER && drag_moves_node)
+		v->set_global_position(drag_origin + Vector3(p_hit.x - drag_start_hit.x, 0.f, p_hit.z - drag_start_hit.z));
 	const Transform3D inv = v->get_global_transform().affine_inverse();
 	const int n = (int)drag_start_world.size();
 	PackedVector3Array pos, in, out;
@@ -515,7 +543,7 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 	data.push_back(pos);
 	data.push_back(in);
 	data.push_back(out);
-	if (drag_kind == HIT_CENTER && v->is_sculpt()) { // E1: the strokes go with the shape
+	if (drag_kind == HIT_CENTER && v->is_sculpt() && !drag_moves_node) { // E1: the strokes go with the shape (a moved node carries them)
 		const Vector3 d = inv.basis.xform(Vector3(p_hit.x - drag_start_hit.x, 0.f, p_hit.z - drag_start_hit.z));
 		data.push_back(drag_start_offset + Vector2(d.x, d.z));
 	}
@@ -551,6 +579,7 @@ void ScatterOutlineEditor::end_drag(bool p_commit) {
 	TerrainPath *pth = Object::cast_to<TerrainPath>(v);
 	const bool height = drag_kind == HIT_HEIGHT && pth && drag_old_height_mode >= 0;
 	if (!p_commit || (height && v->get_curve_data() == drag_before)) {
+		if (drag_moves_node) v->set_transform(drag_before_xform);
 		v->set_curve_data(drag_before);
 		if (!p_commit) selected = drag_selected;
 		if (height && drag_old_height_mode != 1) pth->set_height_mode(drag_old_height_mode); // a click without a move changes nothing
@@ -563,6 +592,21 @@ void ScatterOutlineEditor::end_drag(bool p_commit) {
 		return;
 	}
 	static const char *names[] = { "", "Move scatter volume point", "Move scatter volume", "Resize scatter volume", "Bend scatter volume curve", "Bend scatter volume curve", "Change path point height", "Change path width" };
+	if (drag_moves_node) { // the node moved (and may have been re-centred): one undo step for its transform and outline
+		EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
+		const Transform3D after_xform = v->get_transform();
+		const Array after = v->get_curve_data();
+		if (ur && (after_xform != drag_before_xform || after != drag_before)) {
+			ur->create_action("Move scatter volume", UndoRedo::MERGE_DISABLE, v);
+			ur->add_do_method(v, "set_transform", after_xform);
+			ur->add_do_method(v, "set_curve_data", after);
+			ur->add_undo_method(v, "set_transform", drag_before_xform);
+			ur->add_undo_method(v, "set_curve_data", drag_before);
+			ur->commit_action(false); // already applied
+		}
+		redraw();
+		return;
+	}
 	commit(drag_name.is_empty() ? String(names[drag_kind]) : drag_name, drag_before, v->get_curve_data());
 	redraw();
 }

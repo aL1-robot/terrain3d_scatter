@@ -112,10 +112,44 @@ struct PathDef {
 	float reach() const {
 		float m = 0.f;
 		for (const PathSample &p : s) m = std::max(m, p.hw + p.sh);
-		return std::max(m + std::max(0.f, clearance) + std::max(0.f, edge_noise) + 0.5f * std::max(0.f, center_falloff) + extra_reach(),
+		return std::max(m + std::max(0.f, clearance) + std::max(0.f, edge_noise) + 0.5f * std::max(0.f, center_falloff) + extra_reach() + wall_reach,
 				wetness > 0.f ? m + wet_reach : 0.f); // (m >= hw: generous)
 	}
 	float extra_reach() const { return bank_slope > 0.f ? std::max(0.f, slope_reach) : 0.f; }
+	// Laid-back channel walls (0.9.0). Inside the channel the profile climbs from the bed to the edge; on a narrow, deep
+	// channel that can be a 2 m wall within half a metre (a flat bed gives its bank 30 % of the half width), which a
+	// heightmap draws as a vertical face with its texture stretched down it. With bank_slope the wall is never steeper
+	// than the bank angle: the profile past its flat bottom (wall_t0) is stretched outward, so the bed keeps its width
+	// and depth and the channel's edge moves out by wall_ext. Gentle enough walls are left exactly as they were.
+	// wall_m: the profile's steepest rise per unit of t. wall_reach: the largest wall_ext along the path.
+	float wall_t0 = 0.f, wall_m = 0.f, wall_reach = 0.f;
+	float wall_ext(float p_hw, float p_depth) const {
+		if (bank_slope <= 0.f || wall_m <= 0.f || p_hw <= 1e-4f) return 0.f;
+		const float k = p_depth * wall_m / (p_hw * bank_slope); // how much steeper than allowed
+		return k > 1.f ? (k - 1.f) * (1.f - wall_t0) * p_hw : 0.f;
+	}
+	// the depth a wall at this side of the channel climbs: outer banks of bends scour up to SCOUR deeper
+	float wall_depth(float p_dd, float p_side, float p_bend) const {
+		const bool outer = p_bend != 0.f && (p_side >= 0.f) == (p_bend > 0.f);
+		return std::fabs(depth + p_dd) * (outer ? 1.f + SCOUR * std::min(1.f, std::fabs(p_bend)) : 1.f);
+	}
+	void update_wall() {
+		wall_t0 = wall_m = wall_reach = 0.f;
+		if (bank_slope <= 0.f) return;
+		constexpr int K = 128;
+		const float b0 = bank_at(0.f);
+		bool flat = true;
+		float prev = b0;
+		for (int k = 1; k <= K; k++) {
+			const float t = (float)k / (float)K, b = bank_at(t);
+			wall_m = std::max(wall_m, std::fabs(b - prev) * (float)K);
+			if (flat && std::fabs(b - b0) <= 0.01f) wall_t0 = t;
+			else flat = false;
+			prev = b;
+		}
+		if (wall_t0 >= 1.f) wall_m = 0.f; // no wall at all
+		for (const PathSample &p : s) wall_reach = std::max(wall_reach, wall_ext(p.hw, (std::fabs(depth) + std::fabs(p.dd)) * (1.f + SCOUR * std::min(1.f, std::fabs(p.bend)))));
+	}
 	float bank_at(float t) const {
 		t = std::min(1.f, std::max(0.f, t));
 		return bank.empty() ? 1.f - t * t : lut_sample(bank, t);
@@ -388,6 +422,7 @@ struct PathField {
 	void build() {
 		grid.clear();
 		for (int p = 0; p < (int)paths.size(); p++) {
+			paths[p].update_wall();
 			const PathDef &P = paths[p];
 			float hw = 0.f;
 			for (const PathSample &q : P.s) hw = std::max(hw, q.hw);
@@ -419,7 +454,7 @@ struct PathField {
 			const float px = a.x + vx * u, pz = a.z + vz * u;
 			const float d = std::sqrt((x - px) * (x - px) + (z - pz) * (z - pz));
 			const float hw = a.hw + (b.hw - a.hw) * u, sh = a.sh + (b.sh - a.sh) * u;
-			if (d > hw + std::max(sh + std::max(P.clearance + P.edge_noise + P.extra_reach(), p_wet && P.wetness > 0.f ? P.wet_reach : 0.f), P.rules_reach())) continue;
+			if (d > hw + std::max(sh + std::max(P.clearance + P.edge_noise + P.extra_reach() + P.wall_reach, p_wet && P.wetness > 0.f ? P.wet_reach : 0.f), P.rules_reach())) continue;
 			PathHit *h = nullptr;
 			for (PathHit &e : r_out)
 				if (e.path == ps.first) h = &e;
@@ -477,12 +512,19 @@ struct PathField {
 		float h = p_base;
 		// one path's cross-section over ground p_h
 		auto one = [&](const PathHit &e, const PathDef &P, float p_h) {
-			if (e.d >= e.hw + e.sh + P.extra_reach()) return p_h;
-			if (e.d <= e.hw) return e.y - (P.depth + e.dd) * P.section_at(e.side * (e.hw > 1e-6f ? e.d / e.hw : 0.f), e.bend); // P8: + this point's depth
+			// a wall too steep for the bank angle is laid back: the channel's edge moves out by ext (0: as before)
+			const float ext = P.wall_reach > 0.f ? P.wall_ext(e.hw, P.wall_depth(e.dd, e.side, e.bend)) : 0.f;
+			if (e.d >= e.hw + ext + e.sh + P.extra_reach()) return p_h;
+			if (e.d <= e.hw + ext) {
+				float t = e.hw > 1e-6f ? e.d / e.hw : 0.f;
+				if (ext > 0.f && t > P.wall_t0) t = P.wall_t0 + (e.d - P.wall_t0 * e.hw) / (e.hw + ext / (1.f - P.wall_t0)); // the wall, stretched
+				return e.y - (P.depth + e.dd) * P.section_at(e.side * t, e.bend); // P8: + this point's depth
+			}
+			const float d = e.d - ext; // the shoulder starts at the (moved) edge
 			float edge = e.y - (P.depth + e.dd) * P.section_at(e.side, e.bend); // height at the path's edge
 			if (P.step_reach >= 0.f && !std::isnan(e.ys)) {
 				// the steps reach step_reach out (at least half a metre: no cliff at the bank), then the unstepped slope
-				const float t = smoothstep(e.hw, e.hw + std::max(0.5f, P.step_reach), e.d);
+				const float t = smoothstep(e.hw, e.hw + std::max(0.5f, P.step_reach), d);
 				edge += (e.ys - e.y) * t;
 			}
 			float sh = e.sh;
@@ -491,8 +533,8 @@ struct PathField {
 				// a deep cut is laid back and an embankment spreads its foot out, both still soft
 				sh = std::min(e.sh + P.extra_reach(), std::max(e.sh, 1.5f * std::fabs(p_h - edge) / P.bank_slope));
 			}
-			if (e.d >= e.hw + sh) return p_h;
-			const float w = 1.f - smoothstep(e.hw, e.hw + sh, e.d);
+			if (d >= e.hw + sh) return p_h;
+			const float w = 1.f - smoothstep(e.hw, e.hw + sh, d);
 			return p_h + (edge - p_h) * w;
 		};
 		// rivers that meet merge: each cuts the same ground and the deepest cut wins, so a tributary joins the main channel
@@ -686,7 +728,7 @@ struct PathField {
 					const int *ids[3] = { P.shoulder_tex, P.side_tex, P.center_tex };
 					const int cnt[3] = { P.n_shoulder, P.n_side, P.n_center };
 					for (int rk = t[a].rank - 1; rk >= 1 && b < 0; rk--)
-						if (cnt[rk - 1] > 0 && !(rk == 2 && c_side <= 0.f)) {
+						if (cnt[rk - 1] > 0 && !(rk == 2 && c_side <= 0.f) && ids[rk - 1][0] != t[a].id) { // the same texture is no partner
 							t[nt] = { ids[rk - 1][0], 0.f, rk };
 							b = nt++;
 						}

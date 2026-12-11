@@ -344,6 +344,9 @@ void ScatterLayer::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "variant_source", PROPERTY_HINT_RESOURCE_TYPE, "PackedScene"), "set_variant_source", "get_variant_source");
 	SC_BIND(ScatterLayer, variant_weights, Variant::PACKED_FLOAT32_ARRAY)
 	SC_BIND(ScatterLayer, seed, Variant::INT)
+	ClassDB::bind_method(D_METHOD("set_name_seed", "value"), &ScatterLayer::set_name_seed);
+	ClassDB::bind_method(D_METHOD("get_name_seed"), &ScatterLayer::get_name_seed);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "name_seed", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_name_seed", "get_name_seed");
 
 	ADD_GROUP("Placement", "");
 	SC_BIND_RANGE(ScatterLayer, density, Variant::FLOAT, "0.0001,64,0.0001,or_greater,suffix:/m2")

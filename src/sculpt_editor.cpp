@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include <godot_cpp/classes/button_group.hpp>
+#include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/editor_plugin.hpp>
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 #include <godot_cpp/classes/font.hpp>
@@ -32,6 +33,7 @@ using namespace godot;
 static constexpr int32_t PASS = EditorPlugin::AFTER_GUI_INPUT_PASS;
 static constexpr int32_t STOP = EditorPlugin::AFTER_GUI_INPUT_STOP;
 static constexpr float HOLD_STEP = 0.05f; // seconds between stamps while the mouse is held still
+static constexpr float CLICK_TIME = 0.2f; // held still this long first: a click (~0.1 s down) stays one stamp
 static constexpr float SPACING = 0.1f; // stamps per brush size
 
 struct ToolInfo {
@@ -71,13 +73,42 @@ void ScatterSculptEditor::set_area(TerrainArea *p_area) {
 	area_id = id;
 	has_hover = false;
 	pick = PICK_NONE;
+	sync_gizmo_hidden();
 }
 
 void ScatterSculptEditor::set_painting_mode(bool v) {
 	end_stroke(true);
 	paint_mode = v;
 	pick = PICK_NONE;
+	sync_gizmo_hidden();
 	redraw();
+}
+
+void ScatterSculptEditor::sync_gizmo_hidden() {
+	const uint64_t want = is_painting_mode() ? area_id : 0;
+	if (want == gizmo_hidden_id) return;
+	if (TerrainArea *o = gizmo_hidden_id ? Object::cast_to<TerrainArea>(UtilityFunctions::instance_from_id((int64_t)gizmo_hidden_id)) : nullptr)
+		o->set_paint_gizmo_hidden(false);
+	gizmo_hidden_id = want;
+	if (TerrainArea *a = want ? get_area() : nullptr) a->set_paint_gizmo_hidden(true);
+	refresh_transform_gizmo();
+}
+
+// What Godot's own Lock / Unlock do after changing the mark (Node3DEditor, MENU_LOCK_SELECTED): the gizmo, the Scene
+// dock's lock icon and the toolbar's lock buttons follow it now, not at the next selection change.
+void ScatterSculptEditor::refresh_transform_gizmo() {
+	Object *ed = node3d_editor_id ? UtilityFunctions::instance_from_id((int64_t)node3d_editor_id) : nullptr;
+	if (!ed) {
+		EditorInterface *ei = EditorInterface::get_singleton();
+		Control *base = ei ? ei->get_base_control() : nullptr;
+		TypedArray<Node> found = base ? base->find_children("*", "Node3DEditor", true, false) : TypedArray<Node>();
+		ed = found.is_empty() ? nullptr : Object::cast_to<Object>(found[0]);
+		node3d_editor_id = ed ? ed->get_instance_id() : 0;
+	}
+	if (!ed) return;
+	if (ed->has_signal("item_lock_status_changed")) ed->emit_signal("item_lock_status_changed");
+	if (ed->has_method("_refresh_menu_icons")) ed->call("_refresh_menu_icons");
+	if (ed->has_method("update_transform_gizmo")) ed->call("update_transform_gizmo");
 }
 
 void ScatterSculptEditor::set_tool(int p_tool) {
@@ -180,6 +211,7 @@ void ScatterSculptEditor::fill_stroke(int p_tool, bool p_subtract) {
 	stroke = sc::SculptStroke();
 	stroke.tool = p_tool;
 	stroke.subtract = p_subtract;
+	stroke.layer = a->get_active_layer_id();
 	stroke.size = settings.size / std::max(1e-4f, xf.size_scale());
 	stroke.strength = settings.strength;
 	stroke.gamma = settings.gamma;
@@ -214,6 +246,14 @@ bool ScatterSculptEditor::begin_stroke(const Vector3 &p_hit, bool p_invert, bool
 	if (!a->get_enabled() || !ts->get_terrain_changes()) {
 		set_message(a->get_enabled() ? "terrain_changes is off on the TerrainScatter node: nothing to paint" : "This area is disabled");
 		return false;
+	}
+	{
+		int n = 1;
+		float k = 1.f;
+		if (!a->get_layer_effect(a->get_active_layer_id(), n, k)) {
+			set_message("The active paint layer is off: turn it on, or pick another layer");
+			return false;
+		}
 	}
 	const float h = ts->get_terrain_height(p_hit);
 	const Vector3 on(p_hit.x, std::isfinite(h) ? h : (float)p_hit.y, p_hit.z);
@@ -298,12 +338,23 @@ void ScatterSculptEditor::end_stroke(bool p_keep) {
 		ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
 		ts = pl ? pl->get_target() : nullptr;
 	}
-	if (ts) ts->sculpt_live_end(a, keep, sc::sculpt_hash(raw.data(), raw.size()));
+	const uint64_t hash = sc::sculpt_hash(raw.data(), raw.size());
+	if (ts) ts->sculpt_live_end(a, keep, a ? a->effective_stroke_hash(hash, stroke.layer) : hash); // as the area will key it
 	if (keep) {
 		PackedByteArray bytes;
 		bytes.resize((int64_t)raw.size());
 		memcpy(bytes.ptrw(), raw.data(), raw.size());
 		ur->create_action(String("Paint: ") + tool_name(stroke.tool), UndoRedo::MERGE_DISABLE, a);
+		if (a->get_paint_layers().is_empty()) { // the first stroke makes "Layer 1" (stroke.layer: its id), in the same step
+			Ref<ScatterPaintLayer> l;
+			l.instantiate();
+			l->set_layer_name("Layer 1");
+			Array ls;
+			ls.push_back(l);
+			ur->add_do_method(a, "set_paint_layers", ls);
+			ur->add_do_method(a, "set_active_paint_layer", 0);
+			ur->add_undo_method(a, "set_paint_layers", Array());
+		}
 		ur->add_do_method(a, "push_stroke", bytes);
 		ur->add_undo_method(a, "pop_stroke");
 		ur->commit_action();
@@ -320,6 +371,7 @@ void ScatterSculptEditor::tick(double p_delta) {
 			redraw();
 		}
 	}
+	sync_gizmo_hidden(); // the area's mode can change in the inspector
 	if (!painting) return;
 	if (!get_area() || !Input::get_singleton()->is_mouse_button_pressed(MOUSE_BUTTON_LEFT)) {
 		if (!get_area()) end_stroke(false);
@@ -328,7 +380,7 @@ void ScatterSculptEditor::tick(double p_delta) {
 	// holding still: these tools keep building up
 	if (stroke.tool == sc::SCULPT_SLOPE || stroke.tool == sc::SCULPT_PAINT || stroke.tool == sc::SCULPT_HOLES || stroke.tool == sc::SCULPT_NAVIGATION || stroke.tool == sc::SCULPT_AUTOSHADER) return;
 	hold += (float)p_delta;
-	if (hold < HOLD_STEP * 2.f) return;
+	if (hold < CLICK_TIME + HOLD_STEP) return;
 	hold -= HOLD_STEP;
 	add_stamp(last_hit);
 	if (TerrainScatter *ts = scatter()) ts->sculpt_live_stamps(get_area(), stroke, stroke.stamps.size() - 1);
@@ -501,9 +553,20 @@ void ScatterSculptEditor::undo_stroke() {
 	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
 	if (!a || !ur || a->get_stroke_count() == 0) return;
 	const Array s = a->get_strokes();
+	const auto &parsed = a->get_parsed_strokes();
+	int64_t last = (int64_t)parsed.size() - 1; // the last stroke of a layer that is still there: removed layers' don't show
+	while (last >= 0 && !a->is_stroke_layer_kept(parsed[(size_t)last]->layer)) last--;
+	if (last < 0) return;
 	ur->create_action("Remove last stroke", UndoRedo::MERGE_DISABLE, a);
-	ur->add_do_method(a, "pop_stroke");
-	ur->add_undo_method(a, "push_stroke", s[s.size() - 1]);
+	if (last == s.size() - 1) {
+		ur->add_do_method(a, "pop_stroke");
+		ur->add_undo_method(a, "push_stroke", s[s.size() - 1]);
+	} else { // removed layers' strokes come after it: keep them, in place
+		Array next = s.duplicate();
+		next.remove_at(last);
+		ur->add_do_method(a, "set_strokes", next);
+		ur->add_undo_method(a, "set_strokes", s.duplicate());
+	}
 	ur->commit_action();
 }
 
@@ -529,17 +592,47 @@ void ScatterSculptEditor::collapse_strokes() {
 		set_message("No height strokes to collapse");
 		return;
 	}
-	Array next;
-	next.push_back(raster);
+	const Array layers = a->get_paint_layers();
+	Array next, next_layers;
+	if (layers.is_empty() && !a->get_paint_layers_checked()) next.push_back(raster); // an area from before layers
+	else { // with layers (or all of them deleted): the result is a new first layer, "Collapsed", with the layers' Stamps and Strength baked in
+		Ref<ScatterPaintLayer> c;
+		c.instantiate();
+		c->set_layer_name("Collapsed");
+		c->set_layer_id(a->next_paint_layer_id());
+		sc::SculptStroke rs;
+		if (!sc::SculptStroke::parse(std::string(reinterpret_cast<const char *>(raster.ptr()), (size_t)raster.size()), rs)) return;
+		rs.layer = c->get_layer_id();
+		const std::string raw = rs.serialize();
+		PackedByteArray b;
+		b.resize((int64_t)raw.size());
+		memcpy(b.ptrw(), raw.data(), raw.size());
+		next.push_back(b);
+		next_layers.push_back(c);
+		next_layers.append_array(layers);
+	}
 	const Array old = a->get_strokes();
 	const auto &parsed = a->get_parsed_strokes();
-	for (int i = 0; i < old.size(); i++)
-		if (!sc::sculpt_is_height(parsed[i]->tool)) next.push_back(old[i]); // paint strokes do not depend on the heights
+	for (int i = 0; i < old.size(); i++) {
+		int n = 1;
+		float k = 1.f;
+		const bool applied = a->get_layer_effect(parsed[i]->layer, n, k);
+		// paint strokes do not depend on the heights; strokes of a layer that is off are not in the result
+		if (!sc::sculpt_is_height(parsed[i]->tool) || !applied) next.push_back(old[i]);
+	}
 	ur->create_action("Collapse strokes", UndoRedo::MERGE_DISABLE, a);
+	if (!next_layers.is_empty()) {
+		ur->add_do_method(a, "set_paint_layers", next_layers);
+		ur->add_do_method(a, "set_active_paint_layer", a->get_active_paint_layer() + 1);
+	}
 	ur->add_do_method(a, "set_strokes", next);
 	ur->add_do_method(a, "set_fill_tool", 0);
 	ur->add_undo_method(a, "set_fill_tool", a->get_fill_tool());
 	ur->add_undo_method(a, "set_strokes", old.duplicate());
+	if (!next_layers.is_empty()) {
+		ur->add_undo_method(a, "set_paint_layers", layers.duplicate());
+		ur->add_undo_method(a, "set_active_paint_layer", a->get_active_paint_layer());
+	}
 	ur->commit_action();
 }
 
@@ -756,6 +849,11 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	add_child(memnew(HSeparator));
 	HFlowContainer *g = memnew(HFlowContainer);
 	add_child(g);
+	layer = memnew(OptionButton);
+	layer->set_fit_to_longest_item(false);
+	layer->set_tooltip_text("The paint layer new strokes go into. Add, remove and set up layers (Stamps, Strength, on/off) under Paint Layers in the inspector.");
+	layer->connect("item_selected", callable_mp(this, &SculptPanel::on_layer));
+	g->add_child(layer);
 	amount = add_slider(g, "Amount", "", -10.0, 10.0, 0.01, "Scales everything this area does to the heights: 1 as painted, 0.5 half, 0 off, -1 upside down. Type a value for more (up to 1000): a stroke painted once can be raised into a mountain.");
 	amount->set_allow_greater(true); // as the inspector's (TerrainArea.amount): the slider's range, typed values beyond
 	amount->set_allow_lesser(true);
@@ -848,10 +946,46 @@ void SculptPanel::sync() {
 	pick_a->set_pressed_no_signal(e->get_pick() == ScatterSculptEditor::PICK_SLOPE_A);
 	pick_b->set_pressed_no_signal(e->get_pick() == ScatterSculptEditor::PICK_SLOPE_B);
 	if (tex) sync_textures(a);
+	{
+		const Array ls = a->get_paint_layers();
+		String sig;
+		for (int i = 0; i < ls.size(); i++) {
+			Ref<ScatterPaintLayer> l = ls[i];
+			sig += (l.is_valid() ? l->get_layer_name() + (l->get_enabled() ? "" : " (off)") : String("?")) + "\n";
+		}
+		if (sig != layer_signature) {
+			layer_signature = sig;
+			layer->clear();
+			for (int i = 0; i < ls.size(); i++) {
+				Ref<ScatterPaintLayer> l = ls[i];
+				layer->add_item(String("Layer: ") + (l.is_valid() ? l->get_layer_name() + (l->get_enabled() ? "" : " (off)") : String("?")));
+			}
+		}
+		layer->set_visible(!ls.is_empty());
+		if (!ls.is_empty() && layer->get_selected() != a->get_active_paint_layer()) layer->select(a->get_active_paint_layer());
+	}
 	amount->set_value_no_signal(a->get_amount());
 	if (order->get_selected() != a->get_apply_order()) order->select(a->get_apply_order());
 	clip->set_pressed_no_signal(a->get_clip_to_outline());
-	String t = String::num_int64(a->get_stroke_count()) + (a->get_stroke_count() == 1 ? " stroke, " : " strokes, ") + String::num_int64(a->get_stamp_count()) + " stamps";
+	int64_t ns = 0, nst = 0; // strokes of removed layers (kept until the save, for undo) are not counted
+	for (const auto &st : a->get_parsed_strokes()) {
+		if (!a->is_stroke_layer_kept(st->layer)) continue;
+		ns++;
+		nst += (int64_t)st->stamps.size();
+	}
+	String t = String::num_int64(ns) + (ns == 1 ? " stroke, " : " strokes, ") + String::num_int64(nst) + (nst == 1 ? " stamp" : " stamps");
+	{
+		const Array ls = a->get_paint_layers();
+		const int al = a->get_active_paint_layer();
+		Ref<ScatterPaintLayer> l = al >= 0 && al < ls.size() ? Ref<ScatterPaintLayer>(ls[al]) : Ref<ScatterPaintLayer>();
+		if (l.is_valid()) {
+			int in = 0;
+			for (const auto &st : a->get_parsed_strokes()) in += st->layer == l->get_layer_id() ? 1 : 0;
+			t += String("; layer '") + l->get_layer_name() + "': " + String::num_int64(in) + (in == 1 ? " stroke" : " strokes");
+			if (l->get_stamps() > 1) t += String(", each stamp x") + String::num_int64(l->get_stamps());
+			if (!l->get_enabled()) t += " (off)";
+		}
+	}
 	if (!e->get_message().is_empty()) t = e->get_message();
 	if (info->get_text() != t) info->set_text(t);
 	syncing = false;
@@ -996,6 +1130,9 @@ void SculptPanel::on_amount(double p_value) {
 }
 void SculptPanel::on_order(int p_index) {
 	if (!syncing) set_area_property("apply_order", p_index, false);
+}
+void SculptPanel::on_layer(int p_index) {
+	if (!syncing) set_area_property("active_paint_layer", p_index, false);
 }
 void SculptPanel::on_clip(bool p_on) {
 	if (!syncing) set_area_property("clip_to_outline", p_on, false);
