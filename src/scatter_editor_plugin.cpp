@@ -445,13 +445,13 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	step_mode->add_item("Fall here", 1);
 	step_mode->add_item("No fall", 2);
 	step_mode->add_item("Waterfall", 3);
-	step_mode->set_tooltip_text("What the river bed does at the selected point.\nAuto: as the bed is; with bed_steps, falls where the drop needs them (reaches no steeper than step_reach_slope, falls up to step_max_height).\nFall here: a waterfall at this point, exactly as tall as you set (Fall), with its own plunge pool (Pool deep, Pool long). Only the stretch just below it changes: the bed there is cut that much lower and runs gently until it meets the ground again, so a small fall stays small.\nNo fall: no fall near this point (half way to its neighbours); the bed follows the slope there, a rapid or chute.\nWaterfall: the terrain stays as you shaped it (the bed as Auto); the simulated water flies off the edge here as a falling sheet and ends where it meets the water below (Throw, Width, Volume, Break-up, Mist). Put the point at or just above the edge; it needs a simulated river.\nFalls show in the viewport as cyan marks with their height.");
+	step_mode->set_tooltip_text("What the river bed does at the selected point.\nAuto: as the bed is; with bed_steps, falls where the drop needs them (reaches no steeper than step_reach_slope, falls up to step_max_height).\nFall here: a waterfall at this point, exactly as tall as you set (Fall), with its own plunge pool (Pool deep, Pool long). Only the stretch just below it changes: the bed there is cut that much lower and runs gently until it meets the ground again, so a small fall stays small.\nNo fall: no fall near this point (half way to its neighbours); the bed follows the slope there, a rapid or chute.\nWaterfall: the terrain stays as you shaped it (the bed as Auto); the simulated water flies off the edge here as a falling sheet and ends where it meets the water below (Throw, Width, Break-up, Mist, Thickness, Core, Shell, Strands). Put the point at or just above the edge; it needs a simulated river.\nFalls show in the viewport as cyan marks with their height.");
 	step_mode->connect("item_selected", callable_mp(this, &ScatterEditorPlugin::on_step_mode_selected));
 	step_flow->add_child(step_mode);
-	// a Fall point's carved fall (height, pool depth, pool length); a Waterfall point's sheet (Throw .. Mist, Volume) and how
+	// a Fall point's carved fall (height, pool depth, pool length); a Waterfall point's sheet (Throw .. Mist, Thickness) and how
 	// many sheets of each kind it is made of
 	{
-		static const char *labels[] = { "Fall", "Pool deep", "Pool long", "Throw", "Width", "Break-up", "Mist", "Rocks", "Volume", "Core", "Shell", "Strands" };
+		static const char *labels[] = { "Fall", "Pool deep", "Pool long", "Throw", "Width", "Break-up", "Mist", "Rocks", "Thickness", "Core", "Shell", "Strands" };
 		static const char *tips[] = {
 			"Height of this point's waterfall (m): the bed drops exactly this much here. Its lip stays on the ground; the stretch just below is cut this much lower and runs at step_reach_slope until it meets the ground again (on steep ground a few metres, on gentle ground much further: put falls where the ground drops). Starts at step_max_height.",
 			"Extra depth of the plunge pool below this fall (m), deepest just below it and rising back over Pool long. 0 = no pool. Starts at step_pool_depth x the fall's height. The water level stays the same: a pool is deeper water.",
@@ -461,12 +461,12 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 			"How soon the falling water tears into strands (x). 1 = as measured for real falls (Horeni's break-up length), 2 = twice as soon, 0 = a smooth sheet all the way down.",
 			"How much spray and mist rises where the water lands (x). 0 = none. Uses water_spray_scene, or the addon's mist when it is empty.",
 			"", // (removed: rocks)
-			"How thick the falling water is (x). Its top leaves the lip at the water's speed; its underside leaves from the river bed, slower, so it falls closer to the rock: 1 = about a third slower, 2 = it hugs the rock, 0 = a thin sheet off the surface only. The Core sheets fill that thickness.",
-			"How many sheets make the jet's body (0-8, starts at 1). They are spread evenly through its thickness, between its underside and its top (Volume), each with its own streaks: more look fuller and whiter from the side. 0 = no body, only the shell and strands. Each sheet costs about as much to draw as the waterfall's first.",
+			"How thick the falling water is (x; starts at 1). Its top leaves the lip at the water's speed; its underside leaves from the river bed, slower, so it falls closer to the rock: 1 = about a third slower, 2 = it hugs the rock, 0 = a thin sheet off the surface only. The Core sheets fill that thickness.",
+			"How many sheets make the jet's body (0-8, starts at 1). They are spread evenly through its thickness, between its underside and its top (Thickness), each with its own streaks: more look fuller and whiter from the side. 0 = no body, only the shell and strands. Each sheet costs about as much to draw as the waterfall's first.",
 			"How many streaky shells wrap the jet (0-8, starts at 1), each a little further out and wider than the one inside it: more look thicker and softer at the edges. The innermost one shows the refracted view through the clear water at the lip.",
 			"How many sheets of loose strands and drops fly off its outside (0-8, starts at 1), each further out: more make a wider, wispier spray of water around it. 0 = none.",
 		};
-		// the Waterfall's, in pairs: Throw Width, Break-up Mist, Volume (its thickness) Core, Shell Strands (its sheets)
+		// the Waterfall's, in pairs: Throw Width, Break-up Mist, Thickness Core, Shell Strands (its sheets)
 		static const int ORDER[12] = { 0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 7 };
 		for (int i = 0; i < 12; i++) {
 			const int k = ORDER[i];

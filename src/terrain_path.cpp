@@ -340,7 +340,7 @@ PackedFloat32Array &TerrainPath::step_values(int p_which) {
 		case STEP_VALUE_BREAK_UP: return point_fall_breakups;
 		case STEP_VALUE_MIST: return point_fall_mists;
 		case STEP_VALUE_ROCKS: return point_fall_rocks;
-		case STEP_VALUE_VOLUME: return point_fall_volumes;
+		case STEP_VALUE_THICKNESS: return point_fall_thicknesses;
 		case STEP_VALUE_CORE_SHEETS: return point_fall_core_sheets;
 		case STEP_VALUE_SHELL_SHEETS: return point_fall_shell_sheets;
 		case STEP_VALUE_STRAND_SHEETS: return point_fall_strand_sheets;
@@ -1028,7 +1028,8 @@ void TerrainPath::update_spray() {
 	if (scene.is_null() && !spray) return;
 	if (!spray) spray = std::make_unique<RiverSpray>();
 	static const std::vector<sc::Curtain> none;
-	spray->update(this, water, scene, water_spray_spacing, on, curtain ? curtain->get_curtains() : none);
+	// (with spray off nothing at all, the falls' own mist too, as before)
+	spray->update(this, water, scene, water_spray_spacing, on, curtain ? curtain->get_curtains() : none, scene.is_valid() ? water_fall_mist_scene : Ref<PackedScene>());
 }
 
 Ref<PackedScene> TerrainPath::spray_scene_used() const {
@@ -1078,6 +1079,16 @@ void TerrainPath::set_water_fall_material(const Ref<Material> &v) {
 	show_mesh();
 }
 
+void TerrainPath::set_water_fall_foam_material(const Ref<Material> &v) {
+	water_fall_foam_material = v;
+	show_mesh();
+}
+
+void TerrainPath::set_water_fall_mist_scene(const Ref<PackedScene> &v) {
+	water_fall_mist_scene = v;
+	if (is_inside_tree()) update_spray();
+}
+
 // Removed (unreleased): rocks placed around waterfalls. Kept bound, not shown, so scenes that saved them load quietly.
 void TerrainPath::set_water_fall_rocks(const Array &v) {}
 void TerrainPath::set_water_fall_rock_size(float v) {}
@@ -1109,7 +1120,7 @@ std::vector<sc::FallSpec> TerrainPath::fall_specs() const {
 		f.throw_dist = get_point_step_value(i, STEP_VALUE_THROW);
 		f.break_up = get_point_step_value_used(i, STEP_VALUE_BREAK_UP);
 		f.mist = get_point_step_value_used(i, STEP_VALUE_MIST);
-		f.volume = get_point_step_value_used(i, STEP_VALUE_VOLUME);
+		f.thickness = get_point_step_value_used(i, STEP_VALUE_THICKNESS);
 		f.core_sheets = (int)std::lround(get_point_step_value_used(i, STEP_VALUE_CORE_SHEETS));
 		f.shell_sheets = (int)std::lround(get_point_step_value_used(i, STEP_VALUE_SHELL_SHEETS));
 		f.strand_sheets = (int)std::lround(get_point_step_value_used(i, STEP_VALUE_STRAND_SHEETS));
@@ -1125,7 +1136,7 @@ void TerrainPath::update_waterfalls() {
 	const std::vector<sc::FallSpec> specs = fall_specs();
 	if (specs.empty() && !curtain) return;
 	if (!curtain) curtain = std::make_unique<RiverCurtain>();
-	curtain->update(this, mesh_type == 2 ? surface_mesh : Ref<ArrayMesh>(), specs, water_fall_material, on);
+	curtain->update(this, mesh_type == 2 ? surface_mesh : Ref<ArrayMesh>(), specs, water_fall_material, water_fall_foam_material, on);
 	push_fall_params();
 }
 
@@ -4089,7 +4100,10 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_point_fall_rocks", "value"), &TerrainPath::set_point_fall_rocks); // removed: kept so saved scenes load
 	ClassDB::bind_method(D_METHOD("get_point_fall_rocks"), &TerrainPath::get_point_fall_rocks);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_fall_rocks", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_point_fall_rocks", "get_point_fall_rocks");
-	SP_BIND_FALL_LOOK(point_fall_volumes)
+	SP_BIND_FALL_LOOK(point_fall_thicknesses)
+	ClassDB::bind_method(D_METHOD("set_point_fall_volumes", "value"), &TerrainPath::set_point_fall_volumes); // renamed: kept so saved scenes load
+	ClassDB::bind_method(D_METHOD("get_point_fall_volumes"), &TerrainPath::get_point_fall_volumes);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_fall_volumes", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_point_fall_volumes", "get_point_fall_volumes");
 	SP_BIND_FALL_LOOK(point_fall_core_sheets)
 	SP_BIND_FALL_LOOK(point_fall_shell_sheets)
 	SP_BIND_FALL_LOOK(point_fall_strand_sheets)
@@ -4104,7 +4118,8 @@ void TerrainPath::_bind_methods() {
 	BIND_CONSTANT(STEP_VALUE_WIDTH);
 	BIND_CONSTANT(STEP_VALUE_BREAK_UP);
 	BIND_CONSTANT(STEP_VALUE_MIST);
-	BIND_CONSTANT(STEP_VALUE_VOLUME);
+	BIND_CONSTANT(STEP_VALUE_THICKNESS);
+	BIND_CONSTANT(STEP_VALUE_VOLUME); // (the old name of STEP_VALUE_THICKNESS)
 	BIND_CONSTANT(STEP_VALUE_CORE_SHEETS);
 	BIND_CONSTANT(STEP_VALUE_SHELL_SHEETS);
 	BIND_CONSTANT(STEP_VALUE_STRAND_SHEETS);
@@ -4160,6 +4175,12 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_water_fall_material", "value"), &TerrainPath::set_water_fall_material);
 	ClassDB::bind_method(D_METHOD("get_water_fall_material"), &TerrainPath::get_water_fall_material);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_fall_material", PROPERTY_HINT_RESOURCE_TYPE, "ShaderMaterial,StandardMaterial3D"), "set_water_fall_material", "get_water_fall_material");
+	ClassDB::bind_method(D_METHOD("set_water_fall_foam_material", "value"), &TerrainPath::set_water_fall_foam_material);
+	ClassDB::bind_method(D_METHOD("get_water_fall_foam_material"), &TerrainPath::get_water_fall_foam_material);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_fall_foam_material", PROPERTY_HINT_RESOURCE_TYPE, "ShaderMaterial,StandardMaterial3D"), "set_water_fall_foam_material", "get_water_fall_foam_material");
+	ClassDB::bind_method(D_METHOD("set_water_fall_mist_scene", "value"), &TerrainPath::set_water_fall_mist_scene);
+	ClassDB::bind_method(D_METHOD("get_water_fall_mist_scene"), &TerrainPath::get_water_fall_mist_scene);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_fall_mist_scene", PROPERTY_HINT_RESOURCE_TYPE, "PackedScene"), "set_water_fall_mist_scene", "get_water_fall_mist_scene");
 	ClassDB::bind_method(D_METHOD("set_water_fall_rocks", "value"), &TerrainPath::set_water_fall_rocks);
 	ClassDB::bind_method(D_METHOD("get_water_fall_rocks"), &TerrainPath::get_water_fall_rocks);
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "water_fall_rocks", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_water_fall_rocks", "get_water_fall_rocks"); // removed
@@ -4187,6 +4208,7 @@ void TerrainPath::_bind_methods() {
 	SP_BIND(live_group, Variant::STRING_NAME)
 	SP_BIND_RANGE(live_strength, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(live_obstacle_strength, Variant::FLOAT, "0,3,0.01,or_greater")
+	SP_BIND_RANGE(live_fall_strength, Variant::FLOAT, "0,4,0.01,or_greater")
 	SP_BIND_RANGE(live_radius, Variant::FLOAT, "5,200,1,or_greater,suffix:m")
 	SP_BIND_RANGE(live_distance, Variant::FLOAT, "5,300,1,or_greater,suffix:m")
 	ADD_GROUP("Sound", "sound_");

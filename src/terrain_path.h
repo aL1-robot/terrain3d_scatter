@@ -136,7 +136,7 @@ private:
 	PackedFloat32Array point_fall_heights, point_pool_depths, point_pool_lengths;
 	// a Fall point's waterfall (river_curtain.h): throw, width (m), break-up, mist, rocks (x), one per curve point; < 0 or
 	// missing = automatic
-	PackedFloat32Array point_fall_throws, point_fall_widths, point_fall_breakups, point_fall_mists, point_fall_rocks, point_fall_volumes;
+	PackedFloat32Array point_fall_throws, point_fall_widths, point_fall_breakups, point_fall_mists, point_fall_rocks, point_fall_thicknesses;
 	PackedFloat32Array point_fall_core_sheets, point_fall_shell_sheets, point_fall_strand_sheets;
 	PackedFloat32Array point_flow_speeds; // one per curve point: the current's speed there (1 = normal); < 0 or missing = 1
 	// Curling: two octaves of world-space curl noise distort the whole shape. Each bank
@@ -172,6 +172,8 @@ private:
 	Ref<PackedScene> water_spray_scene; // the user's own spray effect, placed where the water sprays (none: the addon's mist); river_spray.h
 	bool water_spray = true; // spray at all (with no scene of your own: the addon's waterfall mist)
 	Ref<Material> water_fall_material; // the Fall points' waterfalls (none: the addon's river_fall material)
+	Ref<Material> water_fall_foam_material; // the foam where they land (none: the addon's river_fall_foam material)
+	Ref<PackedScene> water_fall_mist_scene; // the spray where they land (none: water_spray_scene, or the addon's mist)
 	float water_spray_spacing = 4.f; // m between the copies
 	float water_refraction = 1.333f; // index of refraction (was a multiplier before W1)
 	float water_reflectivity = 1.f;
@@ -182,6 +184,7 @@ private:
 	StringName live_group = "river_interact";
 	float live_strength = 1.f; // 0 = off
 	float live_obstacle_strength = 0.25f; // the rocks of sim_obstacle_group: how hard they stir the live water (0 = not)
+	float live_fall_strength = 1.f; // the waterfalls (Waterfall points): how hard their water hitting the pool stirs it (0 = not)
 	bool live_in_editor = true; // also in the editor's 3D view
 	float live_radius = 25.f; // m around the camera, whichever way it looks
 	float live_distance = 60.f; // m ahead of the camera
@@ -486,6 +489,10 @@ public:
 	bool get_water_spray() const { return water_spray; }
 	void set_water_fall_material(const Ref<Material> &v);
 	Ref<Material> get_water_fall_material() const { return water_fall_material; }
+	void set_water_fall_foam_material(const Ref<Material> &v);
+	Ref<Material> get_water_fall_foam_material() const { return water_fall_foam_material; }
+	void set_water_fall_mist_scene(const Ref<PackedScene> &v);
+	Ref<PackedScene> get_water_fall_mist_scene() const { return water_fall_mist_scene; }
 	void set_water_fall_rocks(const Array &v);
 	Array get_water_fall_rocks() const { return Array(); }
 	void set_water_fall_rock_size(float v);
@@ -504,6 +511,8 @@ public:
 	float get_live_strength() const { return live_strength; }
 	void set_live_obstacle_strength(float v) { live_obstacle_strength = std::max(0.f, v); }
 	float get_live_obstacle_strength() const { return live_obstacle_strength; }
+	void set_live_fall_strength(float v) { live_fall_strength = std::max(0.f, v); }
+	float get_live_fall_strength() const { return live_fall_strength; }
 	void set_live_in_editor(bool v);
 	bool get_live_in_editor() const { return live_in_editor; }
 	void set_live_radius(float v) { live_radius = std::max(0.f, v); }
@@ -563,6 +572,7 @@ public:
 	Dictionary get_water_at(const Vector3 &p_position);
 	void set_surface_mesh(const Ref<ArrayMesh> &v);
 	Ref<ArrayMesh> get_surface_mesh() const { return surface_mesh; }
+	const RiverCurtain *get_curtain() const { return curtain.get(); } // its waterfalls (null: none shown)
 	String get_mesh_file_path() const; // "" without a data folder or id
 	// Builds the surface mesh from the terrain as it is now (call after the carve is written). Clears it for mesh_type
 	// None or a disabled path. TerrainScatter calls it at the end of every run and after undo / redo.
@@ -723,9 +733,10 @@ public:
 		STEP_VALUE_BREAK_UP = 5, // x how soon it tears into strands (automatic: 1)
 		STEP_VALUE_MIST = 6, // x the spray where it lands (automatic: 1)
 		STEP_VALUE_ROCKS = 7, // removed (rocks around it); the slot is kept so the values after it keep their numbers
-		STEP_VALUE_VOLUME = 8, // x how thick the falling water is: its underside from the bed, back toward the rock (automatic: 1)
+		STEP_VALUE_THICKNESS = 8, // x how thick the falling water is: its underside from the bed, back toward the rock (automatic: 1)
+		STEP_VALUE_VOLUME = 8, // (its old name: kept for scripts)
 		// how many sheets of each kind it is made of (automatic: 1 each; 0 leaves that kind out)
-		STEP_VALUE_CORE_SHEETS = 9, // the jet's body, spread through its thickness (between its underside and top)
+		STEP_VALUE_CORE_SHEETS = 9, // the jet's body, spread through its Thickness (between its underside and top)
 		STEP_VALUE_SHELL_SHEETS = 10, // the streaky shell around it, each further out
 		STEP_VALUE_STRAND_SHEETS = 11, // loose strands and drops, each further out
 		STEP_VALUE_COUNT = 12,
@@ -750,7 +761,12 @@ public:
 	SP_FALL_LOOK(point_fall_mists)
 	void set_point_fall_rocks(const PackedFloat32Array &v) { point_fall_rocks = v; } // removed: kept so saved scenes load
 	PackedFloat32Array get_point_fall_rocks() const { return PackedFloat32Array(); }
-	SP_FALL_LOOK(point_fall_volumes)
+	SP_FALL_LOOK(point_fall_thicknesses)
+	// renamed point_fall_thicknesses: kept so saved scenes load; their values move over (unless the new one is there)
+	void set_point_fall_volumes(const PackedFloat32Array &v) {
+		if (point_fall_thicknesses.is_empty()) set_point_fall_thicknesses(v);
+	}
+	PackedFloat32Array get_point_fall_volumes() const { return PackedFloat32Array(); }
 	SP_FALL_LOOK(point_fall_core_sheets)
 	SP_FALL_LOOK(point_fall_shell_sheets)
 	SP_FALL_LOOK(point_fall_strand_sheets)

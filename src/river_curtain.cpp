@@ -34,6 +34,7 @@ void RiverCurtain::clear() {
 	curtains.clear();
 	mesh.unref();
 	triangles = 0;
+	sheet_surface = foam_surface = -1;
 	if (instance.is_valid()) RenderingServer::get_singleton()->instance_set_base(instance, RID());
 }
 
@@ -55,7 +56,27 @@ Ref<Material> RiverCurtain::material(const Ref<Material> &p_override) {
 	return default_mat;
 }
 
-void RiverCurtain::update(Node3D *p_owner, const Ref<ArrayMesh> &p_water, const std::vector<sc::FallSpec> &p_specs, const Ref<Material> &p_material, bool p_shown) {
+// Yours, or the addon's material for the foam where the falls land (river_fall_foam.tres); a plain white see-through one
+// when missing.
+Ref<Material> RiverCurtain::foam_material(const Ref<Material> &p_override) {
+	if (p_override.is_valid()) return p_override;
+	if (default_foam_mat.is_valid()) return default_foam_mat;
+	static const char *PATH = "res://addons/terrain3d_scatter/materials/river_fall_foam.tres";
+	if (ResourceLoader::get_singleton()->exists(PATH)) default_foam_mat = ResourceLoader::get_singleton()->load(PATH);
+	if (default_foam_mat.is_null()) {
+		Ref<StandardMaterial3D> s;
+		s.instantiate();
+		s->set_albedo(Color(0.92f, 0.94f, 0.95f, 0.5f));
+		s->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+		s->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true); // (its alpha: how strong the foam is there)
+		s->set_render_priority(1);
+		default_foam_mat = s;
+	}
+	return default_foam_mat;
+}
+
+void RiverCurtain::update(Node3D *p_owner, const Ref<ArrayMesh> &p_water, const std::vector<sc::FallSpec> &p_specs, const Ref<Material> &p_material,
+		const Ref<Material> &p_foam_material, bool p_shown) {
 	if (p_specs.empty() || p_water.is_null() || p_water->get_surface_count() == 0 || !p_owner || !p_owner->is_inside_tree()) {
 		clear();
 		built = false;
@@ -66,10 +87,11 @@ void RiverCurtain::update(Node3D *p_owner, const Ref<ArrayMesh> &p_water, const 
 	uint64_t key = mix(1469598103934665603ull, p_water->get_rid().get_id());
 	for (const sc::FallSpec &f : p_specs) {
 		key = mix(key, (uint64_t)f.id);
-		for (float v : { f.x, f.z, f.ux, f.uz, f.width, f.throw_dist, f.break_up, f.mist, f.volume, f.river_width, (float)f.core_sheets, (float)f.shell_sheets,
+		for (float v : { f.x, f.z, f.ux, f.uz, f.width, f.throw_dist, f.break_up, f.mist, f.thickness, f.river_width, (float)f.core_sheets, (float)f.shell_sheets,
 				 (float)f.strand_sheets }) key = mixf(key, v);
 	}
 	key = mix(key, p_material.is_valid() ? p_material->get_instance_id() : 0);
+	key = mix(key, p_foam_material.is_valid() ? p_foam_material->get_instance_id() : 0);
 	if (!built || key != built_key) { // the waterfalls: once per water mesh and settings
 		clear();
 		built = true;
@@ -92,42 +114,53 @@ void RiverCurtain::update(Node3D *p_owner, const Ref<ArrayMesh> &p_water, const 
 					if (sc::make_fall_curtain(f, G, C)) curtains.push_back(C);
 				}
 			if (!curtains.empty()) {
-				// the waterfall mesh
-				const sc::CurtainMesh M = sc::build_curtain_mesh(curtains, &G);
-				const int n = M.vertex_count();
-				PackedVector3Array verts, norms;
-				PackedVector2Array uv, uv2;
-				PackedColorArray col;
-				verts.resize(n);
-				norms.resize(n);
-				uv.resize(n);
-				uv2.resize(n);
-				col.resize(n);
-				for (int i = 0; i < n; i++) {
-					verts.set(i, Vector3(M.vert[i * 3], M.vert[i * 3 + 1], M.vert[i * 3 + 2]));
-					norms.set(i, Vector3(M.normal[i * 3], M.normal[i * 3 + 1], M.normal[i * 3 + 2]));
-					uv.set(i, Vector2(M.uv[i * 2], M.uv[i * 2 + 1]));
-					uv2.set(i, Vector2(M.uv2[i * 2], M.uv2[i * 2 + 1]));
-					col.set(i, Color(M.color[i * 4], M.color[i * 4 + 1], M.color[i * 4 + 2], M.color[i * 4 + 3]));
-				}
-				PackedInt32Array idx;
-				idx.resize((int64_t)M.index.size());
-				memcpy(idx.ptrw(), M.index.data(), M.index.size() * sizeof(int));
-				Array arr;
-				arr.resize(Mesh::ARRAY_MAX);
-				arr[Mesh::ARRAY_VERTEX] = verts;
-				arr[Mesh::ARRAY_NORMAL] = norms;
-				arr[Mesh::ARRAY_TANGENT] = to_packed(M.tangent);
-				arr[Mesh::ARRAY_TEX_UV] = uv;
-				arr[Mesh::ARRAY_TEX_UV2] = uv2;
-				arr[Mesh::ARRAY_COLOR] = col;
-				arr[Mesh::ARRAY_CUSTOM0] = to_packed(M.custom0);
-				arr[Mesh::ARRAY_INDEX] = idx;
+				// the waterfall mesh: its sheets (surface 0) and the churned foam where it lands (surface 1, after them as
+				// it always was: each with its own material)
+				sc::CurtainMesh F;
+				const sc::CurtainMesh M = sc::build_curtain_mesh(curtains, &G, sc::CurtainParams(), &F);
 				mesh.instantiate();
-				mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), Dictionary(),
-						(BitField<Mesh::ArrayFormat>)(Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT));
-				mesh->surface_set_material(0, material(p_material));
-				triangles = (int)M.index.size() / 3;
+				triangles = 0;
+				auto add = [&](const sc::CurtainMesh &S, const Ref<Material> &p_mat) {
+					const int n = S.vertex_count();
+					if (n == 0 || S.index.empty()) return;
+					PackedVector3Array verts, norms;
+					PackedVector2Array uv, uv2;
+					PackedColorArray col;
+					verts.resize(n);
+					norms.resize(n);
+					uv.resize(n);
+					uv2.resize(n);
+					col.resize(n);
+					for (int i = 0; i < n; i++) {
+						verts.set(i, Vector3(S.vert[i * 3], S.vert[i * 3 + 1], S.vert[i * 3 + 2]));
+						norms.set(i, Vector3(S.normal[i * 3], S.normal[i * 3 + 1], S.normal[i * 3 + 2]));
+						uv.set(i, Vector2(S.uv[i * 2], S.uv[i * 2 + 1]));
+						uv2.set(i, Vector2(S.uv2[i * 2], S.uv2[i * 2 + 1]));
+						col.set(i, Color(S.color[i * 4], S.color[i * 4 + 1], S.color[i * 4 + 2], S.color[i * 4 + 3]));
+					}
+					PackedInt32Array idx;
+					idx.resize((int64_t)S.index.size());
+					memcpy(idx.ptrw(), S.index.data(), S.index.size() * sizeof(int));
+					Array arr;
+					arr.resize(Mesh::ARRAY_MAX);
+					arr[Mesh::ARRAY_VERTEX] = verts;
+					arr[Mesh::ARRAY_NORMAL] = norms;
+					arr[Mesh::ARRAY_TANGENT] = to_packed(S.tangent);
+					arr[Mesh::ARRAY_TEX_UV] = uv;
+					arr[Mesh::ARRAY_TEX_UV2] = uv2;
+					arr[Mesh::ARRAY_COLOR] = col;
+					arr[Mesh::ARRAY_CUSTOM0] = to_packed(S.custom0);
+					arr[Mesh::ARRAY_INDEX] = idx;
+					mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), Dictionary(),
+							(BitField<Mesh::ArrayFormat>)(Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT));
+					mesh->surface_set_material(mesh->get_surface_count() - 1, p_mat);
+					triangles += (int)S.index.size() / 3;
+				};
+				add(M, material(p_material));
+				sheet_surface = M.index.empty() ? -1 : 0;
+				foam_surface = F.index.empty() ? -1 : mesh->get_surface_count();
+				add(F, foam_material(p_foam_material));
+				if (mesh->get_surface_count() == 0) mesh.unref();
 			}
 		}
 		if (mesh.is_valid() && !instance.is_valid()) {

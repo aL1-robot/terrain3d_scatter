@@ -31,6 +31,7 @@ struct SprayEmitter {
 	float radius = 0.5f; // m: the area it rises from
 	float weight = 0.f; // m2 of spraying water (potential x area)
 	float strength = 0.f; // 0..1, from the weight
+	bool fall = false; // where a Waterfall point's fall lands (river_curtain.h curtain_spray): its own scene when set
 };
 
 struct SprayParams {

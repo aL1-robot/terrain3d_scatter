@@ -264,6 +264,16 @@ struct LiveRock {
 	}
 };
 
+// A waterfall landing here (core/river_curtain.h): its water hits the pool all along a line, every moment somewhere
+// else, like heavy rain. Each hit kicks the water down where it lands and up in a ring around it (a crater and its rim:
+// no water made or lost), and the waves (step 3) carry it out as rings, which cross and add up, as around a real fall.
+struct LiveFall {
+	float x = 0.f, z = 0.f; // the landing line's middle (m)
+	float ax = 1.f, az = 0.f; // along it (unit)
+	float half_w = 1.f; // half its length (m)
+	float kick = 1.f; // how hard each hit pushes the surface down (m/s at its middle)
+};
+
 // A mesh on the move: its shape and how far from there it was and is.
 struct LiveMover {
 	const LiveRock *rock = nullptr;
@@ -295,6 +305,8 @@ struct RiverLive {
 	};
 	std::vector<Block> blocks;
 	std::vector<int> active; // slots of the blocks worked on in the last step
+	std::vector<LiveFall> falls; // where waterfalls land (set before run)
+	static constexpr float FALL_HITS = 8.f; // hits per second per metre of a fall's width
 	float energy = 0.f; // of the last step: 0 when all is calm
 	float strength = 1.f;
 	float eye_x = 0.f, eye_z = 0.f; // small waves far from here rest sooner
@@ -358,6 +370,7 @@ struct RiverLive {
 			advect();
 			time += DT;
 			push_rocks();
+			add_falls();
 			for (const LiveShape &b : p_shapes) add_body(b, (float)s / p_steps, (float)(s + 1) / p_steps);
 			if (p_movers)
 				for (const LiveMover &m : *p_movers) add_mover(m, (float)s / p_steps, (float)(s + 1) / p_steps);
@@ -730,6 +743,45 @@ private:
 			}
 	}
 
+	uint32_t fall_seed = 0x9E3779B9u;
+	float fall_rnd() { // 0..1
+		fall_seed = fall_seed * 1664525u + 1013904223u;
+		return (float)(fall_seed >> 8) * (1.f / 16777216.f);
+	}
+	void add_falls() {
+		for (const LiveFall &f : falls) {
+			const float e = f.half_w + 1.f;
+			if (f.kick <= 0.f || strength <= 0.f || !in_reach(f.x - e, f.z - e, f.x + e, f.z + e)) continue;
+			const int n = (int)std::floor(FALL_HITS * 2.f * f.half_w * DT + fall_rnd());
+			for (int c = 0; c < n; c++) {
+				const float s = (2.f * fall_rnd() - 1.f) * f.half_w, o = (fall_rnd() - 0.5f) * 0.4f, r = DX * (1.2f + 0.8f * fall_rnd()); // (wider than a cell: it adds up to no water)
+				const float x = f.x + f.ax * s - f.az * o, z = f.z + f.az * s + f.ax * o, kick = f.kick * strength * (0.6f + 0.8f * fall_rnd());
+				last_bx = INT32_MIN;
+				const float R = 3.f * r;
+				const int i0 = (int)std::floor((x - R) / DX), i1 = (int)std::ceil((x + R) / DX);
+				const int j0 = (int)std::floor((z - R) / DX), j1 = (int)std::ceil((z + R) / DX);
+				// down in the middle, up around it, the rim scaled so the two add up to nothing over the cells there are
+				// (no water made or lost, also at a bank)
+				float down = 0.f, up = 0.f;
+				for (int pass = 0; pass < 2; pass++)
+					for (int j = j0; j <= j1; j++)
+						for (int i = i0; i <= i1; i++) {
+							const int k = cell(i, j);
+							if (k < 0) continue;
+							const float dx = x_of(i) - x, dz = x_of(j) - z, q = (dx * dx + dz * dz) / (r * r);
+							const float a = std::exp(-q), b = std::exp(-0.5f * q);
+							if (pass == 0) {
+								down += a, up += b;
+								continue;
+							}
+							const float w = a - (up > 0.f ? down / up : 0.f) * b;
+							if (std::fabs(w) < 1e-4f) continue;
+							add(k, 0.f, -kick * w, 0.f);
+							touch(i, j);
+						}
+			}
+		}
+	}
 	void add_body(const LiveShape &p_shape, float p_t0, float p_t1) {
 		last_bx = INT32_MIN;
 		// the poses at the start and end of this step

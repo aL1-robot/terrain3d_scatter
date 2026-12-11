@@ -41,6 +41,7 @@
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include "core/river_live.h"
+#include "river_curtain.h"
 #include "terrain_path.h"
 
 using namespace godot;
@@ -168,6 +169,7 @@ struct State {
 	float strength = 0.f;
 	float radius = 25.f, distance = 60.f; // the largest of the rivers'
 	std::vector<sc::LiveShape> shapes;
+	std::vector<sc::LiveFall> falls; // where the rivers' waterfalls land
 	float focus_x = 0.f, focus_z = 0.f; // the middle of what is in reach
 	float eye_x = 0.f, eye_z = 0.f;
 	int steps = 1;
@@ -222,6 +224,7 @@ void work() {
 	s.live->eye_z = s.eye_z;
 	s.live->follow(s.focus_x, s.focus_z, s.map, s.map_changed || s.rocks_changed, &s.rocks);
 	s.map_changed = s.rocks_changed = false;
+	s.live->falls = s.falls;
 	s.live->run(s.shapes, s.steps, &movers);
 }
 
@@ -687,6 +690,22 @@ void tick(TerrainPath *p_path, double p_delta) {
 		}
 	}
 	for (auto it = s.bodies.begin(); it != s.bodies.end();) it = it->second.seen == s.time ? std::next(it) : s.bodies.erase(it);
+	// the waterfalls: their water hits the pool all along where they land and sends out rings (sc::LiveFall)
+	std::vector<sc::LiveFall> falls;
+	for (TerrainPath *p : s.paths) {
+		if (!is_live(p) || !p->get_curtain() || p->get_live_fall_strength() <= 0.f) continue;
+		for (const sc::Curtain &C : p->get_curtain()->get_curtains()) {
+			if (C.width <= 0.f) continue;
+			sc::LiveFall f;
+			f.x = C.cx + C.ux * C.throw_used, f.z = C.cz + C.uz * C.throw_used;
+			f.ax = -C.uz, f.az = C.ux, f.half_w = 0.5f * C.width;
+			// harder the more water falls and the further (its energy: discharge x height), within reason
+			f.kick = 8.f * std::clamp(std::sqrt(std::max(0.f, C.q * C.drop)), 0.5f, 1.5f) * p->get_live_fall_strength();
+			falls.push_back(f);
+			places.push_back({ Vector3(f.x, C.pool_y, f.z), f.half_w + 4.f });
+			any = true;
+		}
+	}
 	s.behind -= steps * sc::RiverLive::DT;
 	gather_movers(s.time);
 	if (s.time >= s.rock_next || s.parts_changed) {
@@ -732,6 +751,7 @@ void tick(TerrainPath *p_path, double p_delta) {
 		return;
 	}
 	s.shapes = std::move(shapes);
+	s.falls = std::move(falls);
 	s.steps = steps;
 	s.task = WorkerThreadPool::get_singleton()->add_task(callable_mp_static(&work), true, "River interaction");
 }

@@ -26,8 +26,9 @@ public:
 	// Finds the places again only when the mesh or the spacing changed, makes the copies again only when they or the scene did.
 	// p_curtains: the waterfall curtains (RiverCurtain): their spray lands where the water lands, and the places found on
 	// their faces give way to it.
+	// p_fall_scene: the copies where waterfalls land (null: p_scene, as everywhere else)
 	void update(Node *p_parent, const Ref<ArrayMesh> &p_mesh, const Ref<PackedScene> &p_scene, float p_spacing, bool p_shown,
-			const std::vector<sc::Curtain> &p_curtains);
+			const std::vector<sc::Curtain> &p_curtains, const Ref<PackedScene> &p_fall_scene = Ref<PackedScene>());
 	int get_instance_count() const { return (int)nodes.size(); }
 	const std::vector<sc::SprayEmitter> &get_emitters() const { return emitters; }
 
@@ -38,6 +39,7 @@ private:
 	float found_spacing = -1.f;
 	uint64_t found_curtains = 0; // a checksum of the curtains the places were found with
 	Ref<PackedScene> built_scene; // the scene the copies were made from
+	Ref<PackedScene> built_fall_scene; // and the one where waterfalls land
 	bool built = false, warned = false;
 
 	void clear();

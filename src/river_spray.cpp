@@ -32,7 +32,7 @@ void RiverSpray::clear() {
 }
 
 void RiverSpray::update(Node *p_parent, const Ref<ArrayMesh> &p_mesh, const Ref<PackedScene> &p_scene, float p_spacing, bool p_shown,
-		const std::vector<sc::Curtain> &p_curtains) {
+		const std::vector<sc::Curtain> &p_curtains, const Ref<PackedScene> &p_fall_scene) {
 	if (p_scene.is_null() || p_mesh.is_null() || p_mesh->get_surface_count() == 0 || !p_parent || !p_parent->is_inside_tree()) {
 		clear();
 		return;
@@ -79,20 +79,22 @@ void RiverSpray::update(Node *p_parent, const Ref<ArrayMesh> &p_mesh, const Ref<
 		}
 		if (!p_curtains.empty()) emitters = sc::merge_curtain_spray(emitters, sc::curtain_spray(p_curtains, std::max(0.5f, p_spacing)), p_curtains, std::max(0.5f, p_spacing));
 	}
-	if (!built || p_scene != built_scene) {
+	if (!built || p_scene != built_scene || p_fall_scene != built_fall_scene) {
 		clear();
 		built_scene = p_scene;
+		built_fall_scene = p_fall_scene;
 		built = true;
 		for (size_t e = 0; e < emitters.size(); e++) {
 			const sc::SprayEmitter &m = emitters[e];
-			Node *n = p_scene->instantiate();
-			if (!n) break;
+			const Ref<PackedScene> &scene = m.fall && p_fall_scene.is_valid() ? p_fall_scene : p_scene;
+			Node *n = scene->instantiate();
+			if (!n) continue;
 			Node3D *n3 = Object::cast_to<Node3D>(n);
 			if (!n3) { // the copies are placed in 3D: a scene whose root isn't a Node3D can't be
-				if (!warned) UtilityFunctions::push_warning("TerrainPath ", p_parent->get_name(), ": water_spray_scene needs a 3D scene (its root a Node3D, e.g. GPUParticles3D); none placed.");
+				if (!warned) UtilityFunctions::push_warning("TerrainPath ", p_parent->get_name(), ": water_spray_scene and water_fall_mist_scene need a 3D scene (its root a Node3D, e.g. GPUParticles3D); none placed from it.");
 				warned = true;
 				memdelete(n);
-				break;
+				continue;
 			}
 			n3->set_name(String("Spray") + String::num_int64((int64_t)e));
 			n3->set_as_top_level(true); // world space: the path's own transform doesn't move them
