@@ -214,6 +214,22 @@ std::vector<ScatterWarning> scatter_layer_warnings(const ScatterLayer *p_layer, 
 		check_tex(pt, "ground_paint");
 	}
 
+	// 1.1 a layer of a TerrainPath's own profile is placed along that path
+	bool on_path = false;
+	if (prof && prof->owner_scatter_id != 0) {
+		if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id(prof->owner_scatter_id))) {
+			for (TerrainPath *pth : ts->find_paths()) on_path = on_path || pth->get_profile().ptr() == prof;
+		}
+	}
+	if (on_path) {
+		if (p_layer->get_path_facing() != 0 && p_layer->get_yaw_random() >= 0.99f) {
+			w.push_back({ "path_facing", "yaw_random is 1, so the rotation is fully random and path_facing has no effect. Lower yaw_random (0 = exactly as path_facing, 0.05 = about 9 degrees either way)." });
+		}
+		if (p_layer->get_min_spacing() > 0.f && p_layer->get_min_spacing() > p_layer->get_path_spacing()) {
+			w.push_back({ "min_spacing", "min_spacing is larger than path_spacing, so some of the spots along the path are dropped. Lower min_spacing to keep every spot." });
+		}
+	}
+
 	// noise
 	if (p_layer->get_noise_enabled() && p_layer->get_noise_threshold() - p_layer->get_noise_softness() >= 1.f) {
 		w.push_back({ "noise_threshold", "noise_threshold is so high that the noise mask hides the whole layer." });

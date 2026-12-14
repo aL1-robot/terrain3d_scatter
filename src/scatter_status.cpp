@@ -279,9 +279,10 @@ void ScatterStatusPanel::refresh_areas(TerrainScatter *p_ts) {
 		return "Hole";
 	};
 	auto profile_name = [&](TerrainArea *v) -> String {
-		if (!(v->is_scatter() || v->is_patch()) || Object::cast_to<TerrainPath>(v)) return String();
+		const bool path = Object::cast_to<TerrainPath>(v) != nullptr;
+		if (!(v->is_scatter() || v->is_patch() || path)) return String();
 		Ref<ScatterProfile> p = v->get_profile();
-		if (p.is_null()) return "no profile";
+		if (p.is_null()) return path ? String() : String("no profile"); // 1.1: a path's profile is optional
 		String n = p->get_name();
 		if (n.is_empty() && !p->get_path().is_empty() && !p->get_path().contains("::")) n = p->get_path().get_file();
 		if (n.is_empty()) n = String("profile #") + String::num_uint64(p->get_instance_id() % 10000);

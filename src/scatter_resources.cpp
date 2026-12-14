@@ -433,6 +433,15 @@ void ScatterLayer::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "path_rule", PROPERTY_HINT_ENUM, "Avoid paths,Ignore paths,Only on paths,Near paths"), "set_path_rule", "get_path_rule");
 	SC_BIND_RANGE(ScatterLayer, path_distance, Variant::FLOAT, "0,100,0.1,or_greater,suffix:m")
 
+	ADD_GROUP("Along path", ""); // 1.1: used when the layer is in a TerrainPath's profile
+	SC_BIND_RANGE(ScatterLayer, path_spacing, Variant::FLOAT, "0.1,100,0.1,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, path_offset, Variant::FLOAT, "-20,50,0.05,or_less,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, path_offset_random, Variant::FLOAT, "0,20,0.05,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, path_jitter, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_ENUM(ScatterLayer, path_sides, "Both sides,Left,Right,Centre line")
+	SC_BIND_ENUM(ScatterLayer, path_facing, "Random,Along the path,Toward the path,Away from the path")
+	SC_BIND_RANGE(ScatterLayer, path_yaw_offset_degrees, Variant::FLOAT, "-180,180,1,suffix:deg")
+
 	ADD_GROUP("Terrain", "");
 	ClassDB::bind_method(D_METHOD("set_terrain_influence", "value"), &ScatterLayer::set_terrain_influence);
 	ClassDB::bind_method(D_METHOD("get_terrain_influence"), &ScatterLayer::get_terrain_influence);

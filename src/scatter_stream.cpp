@@ -71,7 +71,7 @@ bool TerrainScatter::has_stream_layers() const {
 		return false;
 	};
 	if (check(profile)) return true;
-	for (TerrainArea *v : find_volumes())
+	for (TerrainArea *v : find_shapes()) // 1.1: paths have profiles too
 		if (v->get_enabled() && check(v->get_profile())) return true;
 	return false;
 }

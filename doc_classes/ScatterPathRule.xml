@@ -4,7 +4,7 @@
 		What a [TerrainPath] does to one scatter layer around it: keep it away, grow it near, only on the path, or ignore it.
 	</brief_description>
 	<description>
-		Used in [member TerrainPath.layer_rules]. It overrides the layer's own [member ScatterLayer.path_rule] for this path only. Distances are measured from the path's edge (for a river, the edge of its channel).
+		Used in [member TerrainPath.layer_rules]. It overrides the layer's own [member ScatterLayer.path_rule] for this path only. Distances are measured from the path's edge (for a river, the edge of its channel). Layers in another path's own profile (placed along that path) follow [b]Keep away[/b] and [b]Ignore[/b] where they come near this path; otherwise they only stay off its bed.
 	</description>
 	<tutorials>
 	</tutorials>

@@ -611,7 +611,7 @@ std::vector<int> TerrainScatter::raw_owned_ids() const {
 	std::vector<int> ids;
 	collect_owned_ids(profile, ids);
 	if (is_inside_tree()) {
-		for (TerrainArea *v : find_volumes()) collect_owned_ids(v->get_profile(), ids);
+		for (TerrainArea *v : find_shapes()) collect_owned_ids(v->get_profile(), ids); // 1.1: paths have profiles too
 	}
 	return ids;
 }
@@ -699,7 +699,7 @@ bool TerrainScatter::is_on_path(const Vector3 &p_pos) const {
 
 bool TerrainScatter::uses_profile(const ScatterProfile *p_profile) const {
 	if (profile.ptr() == p_profile) return true;
-	for (TerrainArea *v : find_volumes())
+	for (TerrainArea *v : find_shapes())
 		if (v->get_profile().ptr() == p_profile) return true;
 	return false;
 }
@@ -709,8 +709,8 @@ PackedStringArray TerrainScatter::get_layer_choices(bool p_other_nodes) const {
 	auto add_node = [&](const TerrainScatter *p_ts, const String &p_prefix) {
 		std::vector<Ref<ScatterProfile>> profs;
 		if (p_ts->profile.is_valid()) profs.push_back(p_ts->profile);
-		for (TerrainArea *v : p_ts->find_volumes())
-			if (v->is_scatter() && v->get_profile().is_valid()) profs.push_back(v->get_profile());
+		for (TerrainArea *v : p_ts->find_shapes())
+			if ((v->is_scatter() || Object::cast_to<TerrainPath>(v)) && v->get_profile().is_valid()) profs.push_back(v->get_profile()); // 1.1
 		for (const Ref<ScatterProfile> &p : profs) {
 			std::vector<Ref<ScatterLayer>> ls;
 			const Array a = p->get_layers();
@@ -978,7 +978,7 @@ PackedStringArray TerrainScatter::get_isolated_layer_names() const {
 	};
 	add(profile);
 	if (is_inside_tree()) {
-		for (TerrainArea *v : find_volumes()) add(v->get_profile());
+		for (TerrainArea *v : find_shapes()) add(v->get_profile());
 	}
 	return out;
 }
@@ -1044,7 +1044,7 @@ void TerrainScatter::resync_watchers() {
 		}
 	};
 	add_profile(profile);
-	for (TerrainArea *v : find_volumes()) add_profile(v->get_profile());
+	for (TerrainArea *v : find_shapes()) add_profile(v->get_profile()); // 1.1: paths have profiles too
 }
 
 // Any profile / layer / avoid-rule / whole-terrain change lands here. Layers or rules may have been added or
@@ -1209,6 +1209,7 @@ void TerrainScatter::track_volumes() {
 		rec.bounds = (ob.size == Vector3()) ? nb : ((nb.size == Vector3()) ? ob : nb.merge(ob));
 		if (v->is_scatter()) collect_owned_ids(v->get_profile().is_valid() ? v->get_profile() : profile, rec.mesh_ids);
 		else if (v->is_patch()) collect_owned_ids(v->get_profile(), rec.mesh_ids);
+		else if (Object::cast_to<TerrainPath>(v)) collect_owned_ids(v->get_profile(), rec.mesh_ids); // 1.1
 		rec.mode = v->get_mode();
 		if (removed_shape_ids.erase(id)) mark_removed_cells(cells_of(rec.bounds.grow(ground_reach)), "a removed area came back"); // N1 (undo)
 		if (volume_records.find(id) == volume_records.end() && volumes_initialized) {
@@ -1526,6 +1527,13 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.see_paint = L.see_ground_paint && terrain_changes_active();
 		p.path_rule = L.path_rule; // D3
 		p.path_distance = std::max(0.f, L.path_distance);
+		p.path_spacing = std::max(0.1f, L.path_spacing); // 1.1 Along paths
+		p.path_offset = L.path_offset;
+		p.path_offset_random = std::max(0.f, L.path_offset_random);
+		p.path_jitter = std::min(1.f, std::max(0.f, L.path_jitter));
+		p.path_sides = L.path_sides;
+		p.path_facing = L.path_facing;
+		p.path_yaw_offset = (float)Math::deg_to_rad((double)L.path_yaw_offset_degrees);
 		// F1 / D2: the outline of each variant (mesh_ids order), when a mound or paint follows the object
 		if (assets && ((p.influence.enabled && p.influence.shape == 1) || (p.paint.enabled && p.paint.shape == 1))) {
 			const float slice = ti.is_valid() ? ti->get_outline_height() : 0.3f;
@@ -2137,7 +2145,8 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	}
 	if (terrain_changes_active()) snap->protect = collect_protect_masks(terrain, &snap->protect_all, &snap->layer_protect); // D5: from every node on the terrain
 
-	auto add_scene = [&](const Ref<ScatterProfile> &prof, std::shared_ptr<const sc::Mask> region, int p_patch, TerrainArea *p_area) {
+	auto add_scene = [&](const Ref<ScatterProfile> &prof, std::shared_ptr<const sc::Mask> region, int p_patch, TerrainArea *p_area,
+							 std::shared_ptr<const sc::PathDef> p_along = nullptr) {
 		if (prof.is_null()) {
 			if (!quiet_build) UtilityFunctions::push_error("TerrainScatter: no ScatterProfile assigned (on the node or on the volume).");
 			return;
@@ -2151,6 +2160,15 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 			if (p_patch < pc.second) vs->scene.holes.push_back(pc.first);
 		vs->scene.protect = snap->protect_all;
 		if (build_layers(*snap, assets, prof, *vs, p_area)) {
+			if (p_along) { // 1.1: a path's own profile: every layer along that path, in a strip around it
+				float reach = 0.f;
+				for (sc::LayerParams &L : vs->scene.layers) {
+					L.along = p_along;
+					reach = std::max(reach, L.along_reach() + 0.5f * L.path_jitter * L.path_spacing);
+				}
+				vs->scene.region = sc::build_corridor_mask(*p_along, reach + 1.f);
+				if (!vs->scene.region) return;
+			}
 			if (stream_build) { // S1: only scenes that draw something
 				bool any = false;
 				for (const sc::LayerParams &L : vs->scene.layers) any = any || L.emit;
@@ -2181,6 +2199,17 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		if (prof.is_null()) continue; // no profile: only cuts (the area's warning says so)
 		auto m = mask_from_volume(v, v->get_edge_falloff(), true);
 		if (m) add_scene(prof, m, k, v);
+	}
+
+	// 1.1: every enabled path with a profile places its layers along itself
+	for (TerrainPath *pth : find_paths()) {
+		if (!pth->get_enabled()) continue;
+		const Ref<ScatterProfile> prof = pth->get_profile();
+		if (prof.is_null()) continue;
+		auto def = std::make_shared<sc::PathDef>();
+		if (!build_path_def(pth, nullptr, *def)) continue;
+		def->update_arc();
+		add_scene(prof, nullptr, -1, pth, def);
 	}
 
 	// A4: every mesh id this node can own goes into the snapshot even when no volume scene is valid (disabled volume,
@@ -2386,7 +2415,7 @@ bool TerrainScatter::settings_change_is_stream_only() {
 		profiles_now[p_prof->get_instance_id()] = ph.h;
 	};
 	take(profile);
-	for (TerrainArea *v : find_volumes()) take(v->get_profile());
+	for (TerrainArea *v : find_shapes()) take(v->get_profile());
 	const bool known = settings_known;
 	const std::map<uint64_t, LayerState> layers_before = std::move(settings_layers);
 	const std::map<uint64_t, uint64_t> profiles_before = std::move(settings_profiles);
@@ -2423,7 +2452,7 @@ bool TerrainScatter::settings_change_is_stream_only() {
 	}
 	for (TerrainScatter *ts : nodes_on_terrain(get_terrain(), this)) { // D7: later nodes may point at this node's layers
 		std::vector<Ref<ScatterProfile>> profs{ ts->get_profile() };
-		for (TerrainArea *v : ts->find_volumes()) profs.push_back(v->get_profile());
+		for (TerrainArea *v : ts->find_shapes()) profs.push_back(v->get_profile());
 		for (const Ref<ScatterProfile> &p : profs) {
 			if (p.is_null()) continue;
 			const Array ls = p->get_layers();
@@ -3832,7 +3861,7 @@ void TerrainScatter::on_shape_exit(TerrainArea *p_shape) {
 		std::vector<int> ids;
 		collect_owned_ids(p_shape->get_profile().is_valid() ? p_shape->get_profile() : profile, ids);
 		for (int id : ids) extra_clear_ids.insert(id);
-	} else if (p_shape->is_patch()) {
+	} else if (p_shape->is_patch() || Object::cast_to<TerrainPath>(p_shape)) { // 1.1: a path's own profile
 		std::vector<int> ids;
 		collect_owned_ids(p_shape->get_profile(), ids);
 		for (int id : ids) extra_clear_ids.insert(id);
@@ -3930,8 +3959,8 @@ void TerrainScatter::reconcile_instances() {
 	std::vector<TerrainScatter *> nodes = nodes_on_terrain(terrain, this);
 	nodes.push_back(this);
 	for (TerrainScatter *n : nodes) {
-		for (TerrainArea *v : n->find_volumes()) { // as build_snapshot picks them
-			if (v->is_sculpt() || !v->get_enabled() || !(v->is_scatter() || v->is_patch())) continue;
+		for (TerrainArea *v : n->find_shapes()) { // as build_snapshot picks them (1.1: paths with a profile too)
+			if (v->is_sculpt() || !v->get_enabled() || !(v->is_scatter() || v->is_patch() || Object::cast_to<TerrainPath>(v))) continue;
 			const Ref<ScatterProfile> prof = v->get_profile();
 			const AABB b = v->get_bounds();
 			if (prof.is_null() || b.size == Vector3()) continue;

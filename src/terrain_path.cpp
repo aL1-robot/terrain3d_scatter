@@ -149,7 +149,16 @@ float TerrainPath::get_bounds_margin() const {
 	}
 	float po = 0.f;
 	for (int i = 0; i < point_width_offsets.size(); i++) po = std::max(po, (float)point_width_offsets[i]);
-	return 0.5f * (width * m + po) + curl_reach() + std::max(shoulder_width + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach(), rules_reach()) + 1.f;
+	float along = 0.f; // 1.1: how far this path's own profile places objects beyond its edge
+	const Ref<ScatterProfile> prof = get_profile();
+	if (prof.is_valid()) {
+		const Array ls = prof->get_layers();
+		for (int i = 0; i < ls.size(); i++) {
+			Ref<ScatterLayer> l = ls[i];
+			if (l.is_valid()) along = std::max(along, std::fabs(l->get_path_offset()) + l->get_path_offset_random() + 0.5f * l->get_path_jitter() * l->get_path_spacing() + 2.f);
+		}
+	}
+	return 0.5f * (width * m + po) + curl_reach() + std::max({ shoulder_width + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach(), rules_reach(), along }) + 1.f;
 }
 
 float TerrainPath::get_slope_reach() const {
@@ -3957,7 +3966,7 @@ PackedStringArray TerrainPath::_get_configuration_warnings() const {
 // Volume settings that mean nothing for a path are hidden (and not saved).
 void TerrainPath::_validate_property(PropertyInfo &p_property) const {
 	const StringName n = p_property.name;
-	if (n == StringName("mode") || n == StringName("edge_falloff") || n == StringName("profile") || n == StringName("feather") ||
+	if (n == StringName("mode") || n == StringName("edge_falloff") || n == StringName("feather") || // 1.1: profile is shown (layers along the path)
 			n == StringName("also_block_scatter") || n == StringName("affect_all_layers") || n == StringName("affected_layers") || n == StringName("shape_radius") || n == StringName("reset_shape_now")) {
 		p_property.usage = PROPERTY_USAGE_NONE;
 		return;

@@ -158,6 +158,27 @@
 		<member name="path_distance" type="float" setter="set_path_distance" getter="get_path_distance" default="3.0">
 			Near paths only: metres from the edge of the path's flat part.
 		</member>
+		<member name="path_facing" type="int" setter="set_path_facing" getter="get_path_facing" default="1">
+			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): which way each instance turns (its local +Z axis). [b]Random[/b] (0): as [member yaw_random] says. [b]Along the path[/b] (1): in the path's direction (fence panels, benches along a road). [b]Toward the path[/b] (2) and [b]Away from the path[/b] (3): facing the path or turned away from it (signs, lamp posts, houses along a street). [member yaw_random] spreads around this direction (0 = exact, 0.05 = about 9 degrees either way), so lower it from its default of 1. Turn models whose front is not +Z with [member path_yaw_offset_degrees].
+		</member>
+		<member name="path_jitter" type="float" setter="set_path_jitter" getter="get_path_jitter" default="0.0">
+			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): how far each instance may move along the path from its regular spot, as a share of [member path_spacing]. 0 = evenly spaced (fence posts), 0.5 = loosely spaced (trees along a lane).
+		</member>
+		<member name="path_offset" type="float" setter="set_path_offset" getter="get_path_offset" default="0.5">
+			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): metres from the edge of the path's flat part to each instance (on the centre line: not used). Negative values move the instances onto the path's edge.
+		</member>
+		<member name="path_offset_random" type="float" setter="set_path_offset_random" getter="get_path_offset_random" default="0.0">
+			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): each instance moves up to this many metres closer to or further from the path, so a row of trees is not ruler-straight.
+		</member>
+		<member name="path_sides" type="int" setter="set_path_sides" getter="get_path_sides" default="0">
+			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): [b]Both sides[/b] (0), [b]Left[/b] (1) or [b]Right[/b] (2) of the path, seen in its direction from its first point to its last, or on the [b]Centre line[/b] (3).
+		</member>
+		<member name="path_spacing" type="float" setter="set_path_spacing" getter="get_path_spacing" default="4.0">
+			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): metres between instances, measured along the path's centre line. In tight bends the instances on the inner side stand a little closer and those on the outer side a little further apart.
+		</member>
+		<member name="path_yaw_offset_degrees" type="float" setter="set_path_yaw_offset_degrees" getter="get_path_yaw_offset_degrees" default="0.0">
+			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): extra turn added to [member path_facing], for models whose front is not their +Z axis (90 for a fence panel modelled along X).
+		</member>
 		<member name="ground_paint" type="ScatterGroundPaint" setter="set_ground_paint" getter="get_ground_paint">
 			Ground textures around each instance: leaf litter under trees, dirt around rocks. Empty = none. Kept apart from your own painting like terrain changes, so it goes away with the layer. See [ScatterGroundPaint].
 		</member>

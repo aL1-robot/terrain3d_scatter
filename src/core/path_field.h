@@ -97,6 +97,38 @@ struct PathDef {
 	float wet_reach = 0.f; // m beyond hw it may reach (the largest PathSample::wr)
 	uint64_t seed = 0;
 	std::vector<PathLayerRule> layer_rules; // per layer (PathLayerRule)
+	// 1.1: distance along the centre line at each sample (m) and the widest half width; filled by PathField::build
+	std::vector<float> arc;
+	float max_hw = 0.f;
+	float length() const { return arc.empty() ? 0.f : arc.back(); }
+	void update_arc() {
+		arc.assign(s.size(), 0.f);
+		max_hw = 0.f;
+		for (size_t i = 0; i < s.size(); i++) {
+			if (i > 0) arc[i] = arc[i - 1] + std::hypot(s[i].x - s[i - 1].x, s[i].z - s[i - 1].z);
+			max_hw = std::max(max_hw, s[i].hw);
+		}
+	}
+	// The centre line at distance p_s along it: position, half width and unit direction (of its segment).
+	void at_arc(float p_s, float &r_x, float &r_z, float &r_hw, float &r_dx, float &r_dz) const {
+		if (s.size() < 2 || arc.size() != s.size()) {
+			r_x = s.empty() ? 0.f : s[0].x;
+			r_z = s.empty() ? 0.f : s[0].z;
+			r_hw = s.empty() ? 0.f : s[0].hw;
+			r_dx = 0.f;
+			r_dz = 1.f;
+			return;
+		}
+		const int i = std::max(0, std::min((int)s.size() - 2, (int)(std::upper_bound(arc.begin(), arc.end(), p_s) - arc.begin()) - 1));
+		const PathSample &a = s[i], &b = s[i + 1];
+		const float len = arc[i + 1] - arc[i];
+		const float u = len > 1e-6f ? std::min(1.f, std::max(0.f, (p_s - arc[i]) / len)) : 0.f;
+		r_x = a.x + (b.x - a.x) * u;
+		r_z = a.z + (b.z - a.z) * u;
+		r_hw = a.hw + (b.hw - a.hw) * u;
+		r_dx = len > 1e-6f ? (b.x - a.x) / len : 0.f;
+		r_dz = len > 1e-6f ? (b.z - a.z) / len : 1.f;
+	}
 
 	float rules_reach() const {
 		float m = 0.f;
@@ -423,6 +455,7 @@ struct PathField {
 		grid.clear();
 		for (int p = 0; p < (int)paths.size(); p++) {
 			paths[p].update_wall();
+			paths[p].update_arc(); // 1.1
 			const PathDef &P = paths[p];
 			float hw = 0.f;
 			for (const PathSample &q : P.s) hw = std::max(hw, q.hw);

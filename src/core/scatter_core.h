@@ -257,6 +257,44 @@ inline std::shared_ptr<Mask> build_mask(const std::vector<std::pair<float, float
 	return m;
 }
 
+// 1.1: the strip within p_reach metres of a path's centre line (its own profile scatters only there).
+inline std::shared_ptr<Mask> build_corridor_mask(const PathDef &P, float p_reach, float min_res = 0.5f) {
+	if (P.s.size() < 2) return nullptr;
+	float minx = 1e30f, maxx = -1e30f, minz = 1e30f, maxz = -1e30f;
+	for (const PathSample &q : P.s) {
+		minx = std::min(minx, q.x); maxx = std::max(maxx, q.x);
+		minz = std::min(minz, q.z); maxz = std::max(maxz, q.z);
+	}
+	auto m = std::make_shared<Mask>();
+	m->res = std::max(min_res, (std::max(maxx - minx, maxz - minz) + 2.f * p_reach) / 2048.f);
+	const float R = p_reach + m->res; // a texel counts when any of it can hold a spot
+	m->x0 = minx - R - m->res;
+	m->z0 = minz - R - m->res;
+	m->w = (int)std::ceil((maxx - minx + 2.f * R) / m->res) + 3;
+	m->h = (int)std::ceil((maxz - minz + 2.f * R) / m->res) + 3;
+	m->v.assign((size_t)m->w * m->h, 0);
+	const float R2 = R * R;
+	for (size_t k = 0; k + 1 < P.s.size(); k++) {
+		const PathSample &a = P.s[k], &b = P.s[k + 1];
+		const float vx = b.x - a.x, vz = b.z - a.z, len2 = vx * vx + vz * vz;
+		const int i0 = std::max(0, (int)std::floor((std::min(a.x, b.x) - R - m->x0) / m->res));
+		const int i1 = std::min(m->w - 1, (int)std::floor((std::max(a.x, b.x) + R - m->x0) / m->res));
+		const int j0 = std::max(0, (int)std::floor((std::min(a.z, b.z) - R - m->z0) / m->res));
+		const int j1 = std::min(m->h - 1, (int)std::floor((std::max(a.z, b.z) + R - m->z0) / m->res));
+		for (int j = j0; j <= j1; j++)
+			for (int i = i0; i <= i1; i++) {
+				uint8_t &t = m->v[(size_t)j * m->w + i];
+				if (t) continue;
+				const float x = m->x0 + (i + 0.5f) * m->res, z = m->z0 + (j + 0.5f) * m->res;
+				float u = len2 > 1e-12f ? ((x - a.x) * vx + (z - a.z) * vz) / len2 : 0.f;
+				u = std::min(1.f, std::max(0.f, u));
+				const float dx = x - (a.x + vx * u), dz = z - (a.z + vz * u);
+				if (dx * dx + dz * dz <= R2) t = 255;
+			}
+	}
+	return m;
+}
+
 // P1: Godot's ease(): c 1 = linear, > 1 starts slowly, 0..1 starts quickly, < 0 in-out.
 inline float ease_curve(float x, float c) {
 	x = std::min(1.f, std::max(0.f, x));
@@ -478,6 +516,20 @@ struct LayerParams {
 	bool see_paint = false; // D2: this layer's texture filters see the paint of layers placed before it (same node)
 	int path_rule = 0; // D3: 0 avoid paths (thin and shrink toward them), 1 ignore, 2 only on paths, 3 only near paths
 	float path_distance = 3.f; // D3 "near": metres from the path's edge
+	// 1.1 a layer of a TerrainPath's own profile: one spot every path_spacing metres of that path's centre line,
+	// path_offset metres beyond its edge (fences, tree rows, lamp posts) instead of the density grid. Sides: 0 both,
+	// 1 left, 2 right (of the path's direction, first point to last), 3 on the centre line. Facing: 0 random, 1 along
+	// the path (local +Z), 2 toward the path, 3 away from it; yaw_random spreads around it, path_yaw_offset turns it
+	// (radians). `along` is the path (null: an ordinary layer).
+	std::shared_ptr<const PathDef> along;
+	float path_spacing = 4.f, path_offset = 0.5f, path_offset_random = 0.f, path_jitter = 0.f, path_yaw_offset = 0.f;
+	int path_sides = 0, path_facing = 1;
+	bool along_paths() const { return (bool)along; }
+	// how far from the path's centre line a spot can stand (m)
+	float along_reach() const {
+		if (!along) return 0.f;
+		return path_sides == 3 ? 0.f : along->max_hw + std::fabs(path_offset) + std::fabs(path_offset_random);
+	}
 	std::vector<std::shared_ptr<const Footprint>> footprints; // F1: ground outline per mesh slot (null = circle)
 	float outline_extent = 0.f; // mesh units: furthest outline point of any footprint (0 = no outline)
 	// Phase 4 A3: the whole mesh seen from above per mesh slot (ground paint shape Crown; null = circle), and its reach
@@ -572,6 +624,7 @@ struct LayerParams {
 	// acceptance probability brings them back down (far from targets: exactly `density` again).
 	float grid_multiplier() const {
 		float g = 1.f;
+		if (along_paths()) return g; // 1.1: spots come from the paths, not from a denser grid
 		for (const AttractRule &a : attract) g = std::max(g, a.strength);
 		return g;
 	}
@@ -1148,6 +1201,13 @@ inline uint64_t hash_layer(const LayerParams &L) {
 	for (int v : { (int)L.noise_enabled, L.noise_octaves, (int)L.ignore_soft_rules, (int)L.use_raster, (int)L.emit, (int)L.has_own_masks,
 				 (int)L.see_paint, L.path_rule, L.light, L.aspect, L.moisture, L.edge, L.slope_orient })
 		r.i(v);
+	if (L.along_paths()) { // 1.1: only for layers along a path, so every other layer keeps its key
+		for (float v : { L.path_spacing, L.path_offset, L.path_offset_random, L.path_jitter, L.path_yaw_offset }) r.f(v);
+		r.i(L.path_sides);
+		r.i(L.path_facing);
+		r.vec(L.along->s); // the path's centre line (PathSample is plain floats)
+		r.word(L.along->seed);
+	}
 	if (L.wind_on) { // W1: only when on, so the keys of every layer without wind stay as they were
 		r.i(1);
 		r.f(L.wind_a); // the table slots only: the wind's values are read live from the table
@@ -1428,6 +1488,69 @@ private:
 		}
 	}
 
+	// 1.1: spots of a layer along its path (LayerParams::along) in [x0,x1) x [z0,z1). Spot k sits at k * spacing along the
+	// centre line (moved by jitter), on each chosen side, path_offset beyond the edge. A spot belongs to the segment its
+	// unjittered distance falls in, so every spot is visited once and neighbouring cells agree.
+	// fn(x, z, hash, has_yaw, yaw).
+	template <typename F>
+	void for_each_path_spot(const LayerParams &L, float x0, float z0, float x1, float z1, F &&fn) {
+		if (!L.along) return;
+		const PathDef &P = *L.along;
+		if (P.s.size() < 2 || P.arc.size() != P.s.size()) return;
+		const float sp = std::max(0.1f, L.path_spacing);
+		const float jit = std::min(1.f, std::max(0.f, L.path_jitter));
+		const float lat = L.along_reach() + 0.5f * jit * sp + 1.f; // furthest a spot can lie from its segment
+		const bool centre = L.path_sides == 3;
+		const uint64_t base = hash_i(L.seed, (int64_t)(P.seed >> 1), 0, 0xA1);
+		for (int i = 0; i + 1 < (int)P.s.size(); i++) {
+			const PathSample &a = P.s[i], &b = P.s[i + 1];
+			if (std::max(a.x, b.x) + lat < x0 || std::min(a.x, b.x) - lat >= x1 || std::max(a.z, b.z) + lat < z0 || std::min(a.z, b.z) - lat >= z1) continue;
+			const bool last = i + 2 == (int)P.arc.size();
+			const float sa = P.arc[i], sb = P.arc[i + 1];
+			for (long long k = (long long)std::ceil(sa / sp - 1e-6f);; k++) {
+				const float s0 = (float)k * sp;
+				if (last ? s0 > sb + 1e-4f : s0 >= sb) break;
+				const uint64_t hk = hash_i(base, k, 0);
+				const float s = std::min(P.length(), std::max(0.f, s0 + (u01(hk, 20) - 0.5f) * jit * sp));
+				float cx, cz, hw, dx, dz;
+				P.at_arc(s, cx, cz, hw, dx, dz);
+				const float nx = dz, nz = -dx; // left of the direction (Y up)
+				for (int side = 0; side < 2; side++) {
+					float sgn; // +1 left, -1 right, 0 on the centre line
+					if (centre) {
+						if (side) break;
+						sgn = 0.f;
+					} else if (L.path_sides == 1) {
+						if (side) break;
+						sgn = 1.f;
+					} else if (L.path_sides == 2) {
+						if (side) break;
+						sgn = -1.f;
+					} else sgn = side ? -1.f : 1.f;
+					const uint64_t h = hash_i(base, k, side + 1);
+					const float d = sgn == 0.f ? 0.f : hw + L.path_offset + L.path_offset_random * (u01(h, 21) * 2.f - 1.f);
+					const float x = cx + nx * sgn * d, z = cz + nz * sgn * d;
+					if (x < x0 || x >= x1 || z < z0 || z >= z1) continue;
+					float fx = dx, fz = dz; // the way local +Z should point
+					if (L.path_facing == 2 && sgn != 0.f) { fx = -nx * sgn; fz = -nz * sgn; }
+					else if (L.path_facing == 3 && sgn != 0.f) { fx = nx * sgn; fz = nz * sgn; }
+					fn(x, z, h, L.path_facing != 0, std::atan2(-fx, fz) + L.path_yaw_offset); // yaw 0 = local +Z along world +Z (finalize)
+				}
+			}
+		}
+	}
+
+	// Candidates of the layer in the rect: from the density grid, or (1.1) along its path.
+	// fn(x, z, hash, clump scale multiplier, has_yaw, yaw).
+	template <typename F>
+	void for_each_source(const LayerParams &L, float x0, float z0, float x1, float z1, F &&fn) {
+		if (L.along_paths()) {
+			for_each_path_spot(L, x0, z0, x1, z1, [&](float x, float z, uint64_t h, bool hy, float yaw) { fn(x, z, h, 1.f, hy, yaw); });
+			return;
+		}
+		for_each_candidate(L, x0, z0, x1, z1, [&](float x, float z, uint64_t h, float cm) { fn(x, z, h, cm, false, 0.f); });
+	}
+
 	struct Infl {
 		const Instance *o;
 		const LayerParams *L;
@@ -1487,8 +1610,29 @@ private:
 	}
 	bool path_ok(const LayerParams &L, float x, float z, uint64_t h, float &r_scale) {
 		const LayerPaths &lp = layer_paths(L);
-		if (L.path_rule == 1 && !lp.any_rule) return true;
+		if (L.path_rule == 1 && !lp.any_rule && !L.along_paths()) return true;
 		scene.paths->query(x, z, path_tmp);
+		if (L.along_paths()) { // 1.1: a spot may stand on its own path; other paths it crosses keep it off their bed
+			float dens = 1.f;
+			for (const PathHit &e : path_tmp) {
+				const PathDef &Q = scene.paths->paths[e.path];
+				if (Q.seed == L.along->seed && !Q.s.empty() && !L.along->s.empty() && std::fabs(Q.s[0].x - L.along->s[0].x) < 0.01f &&
+						std::fabs(Q.s[0].z - L.along->s[0].z) < 0.01f)
+					continue; // its own path (same name, same start)
+				const PathDef &P = scene.paths->paths[e.path];
+				const float edge = e.d - e.hw;
+				const int k = e.path < (int)lp.rule.size() ? lp.rule[e.path] : -1;
+				const int m = k >= 0 ? P.layer_rules[k].mode : -1;
+				if (m == PATH_IGNORE) continue;
+				if (m == PATH_KEEP_AWAY) {
+					const PathLayerRule &R = P.layer_rules[k];
+					const float a = std::max(0.f, R.range), t = smoothstep(a, a + std::max(0.f, R.falloff), edge);
+					if (edge < 0.f || t <= 0.f) return false;
+					dens = std::min(dens, t);
+				} else if (edge < 0.f) return false;
+			}
+			return dens >= 1.f || u01(h, 14) < dens;
+		}
 		float dens = 1.f, want = 0.f; // want: the most any path wants a restricted layer here
 		for (const PathHit &e : path_tmp) {
 			const PathDef &P = scene.paths->paths[e.path];
@@ -1765,15 +1909,18 @@ private:
 
 		// 1) own candidates (+ neighbours within min_spacing for blue-noise ranking)
 		std::vector<Cand> own;
-		for_each_candidate(L, x0, z0, x1, z1, [&](float x, float z, uint64_t h, float cm) {
+		for_each_source(L, x0, z0, x1, z1, [&](float x, float z, uint64_t h, float cm, bool hy, float yaw) {
 			Cand c;
-			if (candidate(x, z, h, cm, c)) own.push_back(c);
+			if (!candidate(x, z, h, cm, c)) return;
+			c.has_yaw = hy; // 1.1: facing along / toward / away from the path
+			c.yaw = yaw;
+			own.push_back(c);
 		});
 
 		if (L.min_spacing > 0.f && !own.empty()) {
 			std::vector<Cand> near_;
 			const float m = L.min_spacing;
-			for_each_candidate(L, x0 - m, z0 - m, x1 + m, z1 + m, [&](float x, float z, uint64_t h, float cm) {
+			for_each_source(L, x0 - m, z0 - m, x1 + m, z1 + m, [&](float x, float z, uint64_t h, float cm, bool, float) {
 				Cand c;
 				if (candidate(x, z, h, cm, c)) near_.push_back(c);
 			});

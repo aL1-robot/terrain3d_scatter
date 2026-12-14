@@ -1268,6 +1268,79 @@ int main() {
 				"layer rules: grow near: full up to range, thinning over falloff, nothing beyond");
 		CHECK(other.size() == av.size() && ign.size() == ig.size(), "layer rules: another layer's rule changes nothing, ignore = the layer ignoring paths");
 		CHECK(count(far, 6.f, 10.f) > 0 && count(far, 10.f, 1e9f) == 0, "layer rules: a range beyond the path's own reach still applies (grow near on an ignoring layer)");
+		// 1.1 a path's own profile: one instance every path_spacing metres along that path, path_offset beyond its edge
+		{
+			// pf: the paths the layers react to (crossings); along: the path the layer follows; region: optional strip
+			auto run_along = [&](const LayerParams &L, const PathField &pf, std::vector<Instance> &out, std::shared_ptr<const Mask> region = nullptr) {
+				Scene s2 = sp;
+				s2.paths = std::make_shared<PathField>(pf);
+				s2.region = region;
+				s2.layers = { L };
+				CellGenerator gen(s2);
+				for (int cz = 3; cz < 5; cz++) for (int cx = 1; cx < 6; cx++) { auto r = gen.generate(cx, cz); out.insert(out.end(), r.per_layer[0].begin(), r.per_layer[0].end()); }
+			};
+			LayerParams A = g; A.along = std::make_shared<PathDef>(f2.paths[0]); A.path_spacing = 4.f; A.path_offset = 0.5f; A.yaw_random = 0.f; A.path_facing = 1;
+			std::vector<Instance> both, left, centre, toward, strip;
+			run_along(A, f2, both);
+			bool spots_ok = true;
+			std::set<std::pair<long, long>> uniq;
+			for (auto &in : both) {
+				const float k = in.gx / 4.f;
+				if (std::fabs(std::fabs(in.gz - 128.f) - 3.5f) > 1e-3f || std::fabs(k - std::round(k)) > 1e-3f) spots_ok = false;
+				uniq.insert({ std::lround(in.gx * 10.f), std::lround(in.gz * 10.f) });
+			}
+			// cells x 32..192: spots at x = 32, 36, ... 188 on both sides = 2 x 40, each once across the cell borders
+			bool along_ok = !both.empty();
+			for (auto &in : both) if (std::fabs(in.b[6] - 1.f) > 1e-3f || std::fabs(in.b[8]) > 1e-3f) along_ok = false; // local +Z along the path (+X)
+			A.path_sides = 1;
+			run_along(A, f2, left);
+			bool left_ok = left.size() == 40;
+			for (auto &in : left) if (in.gz > 128.f) left_ok = false; // left of +X (seen from above, Y up) is -Z
+			A.path_sides = 3;
+			run_along(A, f2, centre);
+			bool centre_ok = centre.size() == 40;
+			for (auto &in : centre) if (std::fabs(in.gz - 128.f) > 1e-3f) centre_ok = false;
+			A.path_sides = 1; A.path_facing = 2;
+			run_along(A, f2, toward);
+			bool toward_ok = !toward.empty();
+			for (auto &in : toward) if (std::fabs(in.b[8] - 1.f) > 1e-3f) toward_ok = false; // from z 124.5 toward the path: +Z
+			A.path_sides = 0; A.path_facing = 1;
+			run_along(A, f2, strip, build_corridor_mask(*A.along, A.along_reach() + 1.f)); // as TerrainScatter builds the path's scene
+			printf("      along a path: both sides %zu (%zu unique), left %zu, centre %zu, toward %zu, in its strip %zu\n", both.size(), uniq.size(), left.size(), centre.size(),
+					toward.size(), strip.size());
+			CHECK(both.size() == 80 && uniq.size() == 80 && spots_ok, "1.1 along a path: every 4 m on both sides, 0.5 m beyond the edge, each spot once across cells");
+			CHECK(along_ok && toward_ok, "1.1 along a path: facing along the path and toward it");
+			CHECK(left_ok && centre_ok, "1.1 along a path: one side only (left of the path's direction), or on the centre line");
+			CHECK(strip.size() == both.size(), "1.1 along a path: the strip around the path holds every spot");
+			// a road crossing: nothing on its bed, and only the layer's own path gets spots
+			std::vector<Instance> cross, kept;
+			PathField fc = f2; fc.paths.push_back(line(100.f, 0.f, 100.f, 256.f, 0.f, 2.f, 1.f)); fc.paths[1].seed = 77; fc.build();
+			run_along(A, fc, cross);
+			bool cross_ok = true;
+			for (auto &in : cross) if (std::fabs(in.gz - 128.f) < 3.f || std::fabs(in.gx - 100.f) < 2.f || std::fabs(std::fabs(in.gz - 128.f) - 3.5f) > 1e-3f) cross_ok = false;
+			CHECK(cross_ok && cross.size() + 2 == both.size(), "1.1 along a path: kept off the bed of a crossing path (2 spots), nothing along the other path");
+			// the crossing road keeps this layer 6 m away from its edge (its layer_rules)
+			PathField fr = fc; fr.paths[1].layer_rules = { rule("g", PATH_KEEP_AWAY, 6.f, 0.f) }; fr.build();
+			run_along(A, fr, kept);
+			bool kept_ok = !kept.empty();
+			for (auto &in : kept) if (std::fabs(in.gx - 100.f) - 2.f < 6.f) kept_ok = false;
+			CHECK(kept_ok, "1.1 along a path: another path's Keep away rule for the layer applies");
+			// jitter and offset_random move the spots, but stay within their limits
+			LayerParams J = A; J.path_jitter = 0.5f; J.path_offset_random = 0.4f;
+			std::vector<Instance> jit;
+			run_along(J, f2, jit);
+			bool jit_ok = !jit.empty(), moved = false;
+			for (auto &in : jit) {
+				const float e = std::fabs(in.gz - 128.f) - 3.f;
+				if (e < 0.1f - 1e-3f || e > 0.9f + 1e-3f) jit_ok = false;
+				if (std::fabs(in.gx / 4.f - std::round(in.gx / 4.f)) > 0.01f) moved = true;
+			}
+			CHECK(jit_ok && moved, "1.1 along a path: jitter and offset_random vary the spots within their limits");
+			// layers not along a path keep their cache key whatever the new settings say; moving the path changes the key
+			LayerParams h1 = g, h2 = g; h2.path_spacing = 9.f; h2.path_offset = 2.f; h2.path_facing = 3;
+			LayerParams a1 = A, a2 = A; auto moved_path = std::make_shared<PathDef>(*A.along); moved_path->s[3].z += 1.f; a2.along = moved_path;
+			CHECK(hash_layer(h1) == hash_layer(h2) && hash_layer(a1) != hash_layer(a2), "1.1 along a path: other layers' cache keys unchanged; moving the path changes its layers' key");
+		}
 		std::vector<float> hy = { 0, 10, 0, 10, 0, 10, 0, 10, 0 };
 		smooth_heights(hy, 2);
 		std::vector<float> dh = { 5, 6, 4, 4.5f, 3, 3.5f };
