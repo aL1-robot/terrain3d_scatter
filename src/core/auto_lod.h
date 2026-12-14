@@ -196,28 +196,34 @@ struct LodLevel {
 	int indices = 0;
 };
 
-// Up to p_levels levels below the full mesh, each about half the triangles of the one before (per surface: the most
-// simplified step that keeps at least that share). A level that saves less than a fifth over the previous one ends
-// the chain. p_full: index count of each surface; p_steps: its simplified lists, from least to most simplified.
+// Up to p_levels levels below the full mesh, by error: for each error bound (every step's error, from the smallest),
+// every surface takes its most simplified step within it; a bound whose level saves at least a fifth over the level
+// before becomes the next level. So each level is the fewest triangles for its error, and the surfaces that are cheap
+// to reduce go first: L3 a tree's leaves are thinned while the trunk, whose first step loses branches, stays whole.
+// p_full: index count of each surface; p_steps: its simplified lists, from least to most simplified.
 inline std::vector<LodLevel> pick_lod_levels(const std::vector<int> &p_full, const std::vector<std::vector<LodStep>> &p_steps, int p_levels) {
 	std::vector<LodLevel> out;
+	const size_t n = p_full.size();
 	int prev = 0;
-	for (int n : p_full) prev += n;
-	for (int k = 1; k <= p_levels; k++) {
-		const float share = std::pow(0.5f, (float)k);
+	for (int c : p_full) prev += c;
+	std::vector<float> bounds;
+	for (size_t s = 0; s < n && s < p_steps.size(); s++)
+		for (const LodStep &st : p_steps[s]) bounds.push_back(st.error);
+	std::sort(bounds.begin(), bounds.end());
+	bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
+	for (float e : bounds) {
+		if ((int)out.size() >= p_levels) break;
 		LodLevel L;
-		for (size_t s = 0; s < p_full.size(); s++) {
+		for (size_t s = 0; s < n; s++) { // its most simplified step whose steps up to it are all within e
 			int pick = -1;
 			const std::vector<LodStep> &st = s < p_steps.size() ? p_steps[s] : std::vector<LodStep>();
-			for (int i = 0; i < (int)st.size(); i++)
-				if (st[i].indices >= share * p_full[s] || pick < 0) pick = i; // the last one that still keeps the share
-				else break;
+			while (pick + 1 < (int)st.size() && st[pick + 1].error <= e) pick++;
 			if (pick >= 0 && st[pick].indices >= p_full[s]) pick = -1;
 			L.pick.push_back(pick);
 			L.indices += pick < 0 ? p_full[s] : st[pick].indices;
 			L.error = std::max(L.error, pick < 0 ? 0.f : st[pick].error);
 		}
-		if (L.indices > 0.8f * prev) break;
+		if (L.indices > 0.8f * prev) continue;
 		prev = L.indices;
 		out.push_back(L);
 	}

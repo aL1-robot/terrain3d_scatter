@@ -41,6 +41,8 @@
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include "core/auto_lod.h"
+#include "core/leaf_reduce.h"
+#include "core/voxel_shell.h"
 #include "scatter_inspector.h"
 #include "scatter_resources.h"
 #include "scatter_wind.h"
@@ -52,6 +54,9 @@ static const char *META = "scatter_lod_original"; // on the Terrain3D mesh asset
 // impostor.gdshader, which stays as it was
 static const char *SHADER_PATH = "res://addons/terrain3d_scatter/materials/impostor_v2.gdshader";
 static const char *SHADER_HASH_PATH = "res://addons/terrain3d_scatter/materials/impostor_v2_hash.gdshader";
+// L2 voxel shell (its "impostor" prefix keeps it out of the wind materials, see scatter_wind.cpp)
+static const char *SHELL_PATH = "res://addons/terrain3d_scatter/materials/impostor_shell.gdshader";
+static const char *SHELL_HASH_PATH = "res://addons/terrain3d_scatter/materials/impostor_shell_hash.gdshader";
 
 namespace {
 
@@ -153,10 +158,21 @@ struct Level {
 	Ref<ArrayMesh> mesh;
 	float error = 0.f; // m, unscaled
 	int triangles = 0;
+	bool fewer_leaves = false; // L3: a leaf surface has fewer, larger cards
 };
 
-// The simplified levels of p_mesh (not the full mesh itself).
-std::vector<Level> simplify(const Ref<Mesh> &p_mesh, int p_levels, int &r_full_triangles) {
+// Cut-out transparency (or alpha hash): leaves.
+bool is_cutout(const Ref<Material> &p_mat) {
+	if (BaseMaterial3D *b = Object::cast_to<BaseMaterial3D>(p_mat.ptr())) return b->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED;
+	if (ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(p_mat.ptr())) return sm->get_shader().is_valid() && sm->get_shader()->get_code().contains("ALPHA");
+	return false;
+}
+
+// The simplified levels of p_mesh (not the full mesh itself). L3 p_leaves: surfaces of leaf cards (cut-out material,
+// many small separate pieces, which the simplifier can't reduce) keep fewer, larger cards instead (sc::reduce_leaves).
+// Their error (how far a grown card's edge moves) counts p_leaf_scale times (lod_pixel_error / lod_leaf_pixel_error):
+// thinning leaves keeps the crown's look (same coverage, same leaves), so it may move edges further than a simplifier.
+std::vector<Level> simplify(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, bool p_leaves, float p_leaf_scale, int p_levels, int &r_full_triangles) {
 	r_full_triangles = 0;
 	std::vector<Level> out;
 	Ref<ImporterMesh> im;
@@ -187,14 +203,41 @@ std::vector<Level> simplify(const Ref<Mesh> &p_mesh, int p_levels, int &r_full_t
 	for (int s = 0; s < (int)full.size(); s++)
 		for (int l = 0; l < im->get_surface_lod_count(s); l++)
 			steps[s].push_back({ 2.f * im->get_surface_lod_size(s, l), (int)im->get_surface_lod_indices(s, l).size() }); // 2x: the measured error is up to twice the reported size
+	std::vector<std::vector<sc::LeafLevel>> leaves(full.size());
+	for (int s = 0; s < (int)full.size() && p_leaves; s++) {
+		if (!is_cutout(p_override.is_valid() ? p_override : im->get_surface_material(s))) continue;
+		const Array arr = im->get_surface_arrays(s);
+		const PackedVector3Array v = arr[Mesh::ARRAY_VERTEX];
+		const PackedInt32Array ix = arr[Mesh::ARRAY_INDEX];
+		std::vector<sc::V3> pos((size_t)v.size());
+		for (int64_t i = 0; i < v.size(); i++) pos[(size_t)i] = to_v3(v[i]);
+		const std::vector<int> idx(ix.ptr(), ix.ptr() + ix.size());
+		const sc::LeafCards cards = sc::find_cards(pos, idx);
+		if (!sc::is_leaf_cards(cards, (int)idx.size() / 3)) continue;
+		leaves[s] = sc::reduce_leaves(pos, idx, cards, { 0.5f, 0.25f, 0.125f });
+		steps[s].clear();
+		for (const sc::LeafLevel &L : leaves[s]) steps[s].push_back({ L.error * p_leaf_scale, (int)L.idx.size() });
+	}
 	for (const sc::LodLevel &L : sc::pick_lod_levels(full, steps, p_levels)) {
 		Level lv;
 		lv.mesh.instantiate();
 		lv.error = L.error;
 		lv.triangles = L.indices / 3;
 		for (int s = 0; s < (int)full.size(); s++) {
-			const Array arr = im->get_surface_arrays(s);
-			const PackedInt32Array idx = L.pick[s] < 0 ? PackedInt32Array(arr[Mesh::ARRAY_INDEX]) : im->get_surface_lod_indices(s, L.pick[s]);
+			Array arr = im->get_surface_arrays(s);
+			PackedInt32Array idx = L.pick[s] < 0 ? PackedInt32Array(arr[Mesh::ARRAY_INDEX]) : PackedInt32Array();
+			if (L.pick[s] >= 0 && !leaves[s].empty()) { // fewer cards, grown
+				const sc::LeafLevel &lf = leaves[s][L.pick[s]];
+				PackedVector3Array v;
+				v.resize((int64_t)lf.pos.size());
+				for (size_t i = 0; i < lf.pos.size(); i++) v.set((int64_t)i, to_vec(lf.pos[i]));
+				arr = arr.duplicate();
+				arr[Mesh::ARRAY_VERTEX] = v;
+				idx.resize((int64_t)lf.idx.size());
+				for (size_t i = 0; i < lf.idx.size(); i++) idx.set((int64_t)i, lf.idx[i]);
+				lv.fewer_leaves = true;
+			} else if (L.pick[s] >= 0)
+				idx = im->get_surface_lod_indices(s, L.pick[s]);
 			const uint64_t flags = am ? (am->surface_get_format(surf[s]) & ~(uint64_t)((1 << Mesh::ARRAY_MAX) - 1)) : 0;
 			lv.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, compact_surface(arr, idx), Array(), Dictionary(), flags);
 			lv.mesh->surface_set_material(s, im->get_surface_material(s));
@@ -210,6 +253,9 @@ struct Impostor {
 	Vector3 center;
 	float radius = 1.f;
 	bool depth = false; // I1: the normal atlas' alpha holds each view's depth
+	// L2 for the voxel shell only (not saved): per atlas texel, the depth of the nearest surface any of its supersamples
+	// shows (-2: none). The atlas' depth is their average, which lies behind a sparse leaf in front of others.
+	std::vector<float> nearest;
 };
 
 // p_inner_shade 0..1: the albedo darkens by up to this much deep inside the silhouette (a crown shades itself; a flat
@@ -400,6 +446,19 @@ String bake_impostor(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, i
 						depth_mid += p[0] > 0.002f && p[0] < 0.998f;
 					}
 				}
+				if (pass == 2) { // L2: the nearest covered supersample of each texel
+					if (r.nearest.empty()) r.nearest.assign((size_t)W * W, -2.f);
+					for (int py = 0; py < F; py++)
+						for (int qx = 0; qx < F; qx++) {
+							float zn = -2.f;
+							for (int sy = 0; sy < S; sy++)
+								for (int sx = 0; sx < S; sx++) {
+									const int q = (py * S + sy) * H + qx * S + sx;
+									if (cov[q] >= 128) zn = std::max(zn, hi[(size_t)q * 4]);
+								}
+							r.nearest[((size_t)(j * F + py) * W) + i * F + qx] = zn;
+						}
+				}
 				sc::downsample_view(hi.data(), F, S, lo.data());
 				const sc::V3 d = sc::view_direction(i, j, N, p_hemi);
 				sc::V3 x, y;
@@ -442,6 +501,7 @@ String bake_impostor(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, i
 	// covered one. Only when the fog came through (a renderer without depth fog leaves it black: no depth then).
 	r.depth = depth_covered > 0 && depth_mid > 0.9f * depth_covered;
 	if (!r.depth) {
+		r.nearest.clear();
 		UtilityFunctions::push_warning("Terrain3D Scatter: the impostor's depth could not be baked (", depth_mid, " of ", depth_covered, " texels): it blends its views without depth correction.");
 		return String();
 	}
@@ -605,6 +665,112 @@ Ref<ArrayMesh> impostor_mesh(const Impostor &p_imp, const Ref<Texture2D> &p_albe
 	return m;
 }
 
+// L2 the voxel shell's geometry (sc::carve_voxels, sc::surface_nets), simplified by Godot's simplifier (a closed surface
+// simplifies well, unlike leaf cards), see below. Reads the impostor's atlases as baked (before finish_texture changes
+// them); the shader paints it with them.
+struct Shell {
+	Ref<ArrayMesh> mesh;
+	float voxel = 0.f; // m
+	float grown = 0.f; // m: how far it was pushed out (the simplification's error)
+	int triangles = 0;
+};
+Shell shell_geometry(const Impostor &p_imp, int p_views, int p_res, bool p_hemi, int p_grid) {
+	Shell out;
+	const PackedByteArray alb = p_imp.albedo->get_data(), nrm = p_imp.normal->get_data();
+	sc::BakedViews b;
+	b.n = p_views;
+	b.f = p_res;
+	b.hemi = p_hemi;
+	b.depth = p_imp.depth;
+	b.center = to_v3(p_imp.center);
+	b.radius = p_imp.radius;
+	b.albedo = alb.ptr();
+	b.normal = nrm.ptr();
+	b.nearest = p_imp.nearest.empty() ? nullptr : p_imp.nearest.data();
+	b.prepare();
+	const int g = std::min(128, std::max(16, p_grid));
+	const float h = 2.f * p_imp.radius / g;
+	const std::vector<uint8_t> occ = sc::carve_voxels(b, g, 0.25f); // (without the supersamples) a quarter covered: thin twigs keep their voxels
+	const sc::V3 origin = sc::vsub(b.center, sc::V3{ b.radius, b.radius, b.radius });
+	const sc::ShellMesh m = sc::surface_nets(occ, g, origin, h, 3);
+	if (m.tri.empty()) return out;
+	PackedVector3Array v, n;
+	PackedInt32Array idx;
+	v.resize((int64_t)m.pos.size());
+	n.resize((int64_t)m.pos.size());
+	for (size_t i = 0; i < m.pos.size(); i++) {
+		v.set((int64_t)i, to_vec(m.pos[i]));
+		n.set((int64_t)i, to_vec(m.nrm[i]));
+	}
+	idx.resize((int64_t)m.tri.size());
+	for (size_t t = 0; t + 2 < m.tri.size(); t += 3) { // Godot's front faces are clockwise
+		idx.set((int64_t)t, m.tri[t]);
+		idx.set((int64_t)t + 1, m.tri[t + 2]);
+		idx.set((int64_t)t + 2, m.tri[t + 1]);
+	}
+	Array arr;
+	arr.resize(Mesh::ARRAY_MAX);
+	arr[Mesh::ARRAY_VERTEX] = v;
+	arr[Mesh::ARRAY_NORMAL] = n;
+	arr[Mesh::ARRAY_INDEX] = idx;
+	Ref<ImporterMesh> im;
+	im.instantiate();
+	im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr);
+	im->generate_lods(25.f, 60.f, Array());
+	// the most simplified level that stays within 2 voxels of the full shell (measured: Godot's own estimate counts
+	// the normals too and rejects even the first halving), then grown by that much: it still wraps the object, so the
+	// outline, cut from the views' coverage, is complete; lying a little in front of the real surface only shifts the
+	// colours by a few per cent of that (the three views used are a few degrees from the camera)
+	const Array full = im->get_surface_arrays(0);
+	const PackedVector3Array fv = full[Mesh::ARRAY_VERTEX];
+	const PackedInt32Array fi = full[Mesh::ARRAY_INDEX];
+	std::vector<sc::V3> fpos((size_t)fv.size());
+	for (int64_t i = 0; i < fv.size(); i++) fpos[(size_t)i] = to_v3(fv[i]);
+	PackedInt32Array pick = fi;
+	float dev = 0.f;
+	for (int l = im->get_surface_lod_count(0) - 1; l >= 0; l--) {
+		const PackedInt32Array li = im->get_surface_lod_indices(0, l);
+		std::vector<int> tri(li.ptr(), li.ptr() + li.size());
+		const float d = sc::max_deviation(fpos, fpos, tri, 2.f * h);
+		if (d <= 2.f * h) {
+			pick = li;
+			dev = d;
+			break;
+		}
+	}
+	const Array small = compact_surface(full, pick);
+	const PackedVector3Array sv = small[Mesh::ARRAY_VERTEX], sn = small[Mesh::ARRAY_NORMAL];
+	PackedVector3Array grown = sv;
+	for (int64_t i = 0; i < sv.size(); i++) grown.set(i, sv[i] + sn[i].normalized() * dev);
+	Array fin = small;
+	fin[Mesh::ARRAY_VERTEX] = grown;
+	out.mesh.instantiate();
+	out.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, fin);
+	out.voxel = h;
+	out.grown = dev;
+	out.triangles = (int)(pick.size() / 3);
+	return out;
+}
+
+void shell_material(const Shell &p_shell, const Impostor &p_imp, const Ref<Texture2D> &p_albedo, const Ref<Texture2D> &p_normal, int p_views, bool p_hemi, const ImpostorLook &p_look) {
+	Ref<ShaderMaterial> mat;
+	mat.instantiate();
+	mat->set_shader(ResourceLoader::get_singleton()->load(p_look.alpha_hash ? SHELL_HASH_PATH : SHELL_PATH));
+	mat->set_shader_parameter("albedo_atlas", p_albedo);
+	mat->set_shader_parameter("normal_atlas", p_normal);
+	mat->set_shader_parameter("views", (float)p_views);
+	mat->set_shader_parameter("hemisphere", p_hemi);
+	mat->set_shader_parameter("center", p_imp.center);
+	mat->set_shader_parameter("radius", p_imp.radius);
+	mat->set_shader_parameter("use_depth", p_imp.depth);
+	mat->set_shader_parameter("depth_tolerance", (1.5f * p_shell.voxel + p_shell.grown) / p_imp.radius + 2.f / 255.f);
+	mat->set_shader_parameter("specular_value", p_look.specular);
+	mat->set_shader_parameter("roughness_value", p_look.roughness);
+	mat->set_shader_parameter("backlight_color", p_look.backlight_color);
+	mat->set_shader_parameter("backlight", p_look.backlight);
+	p_shell.mesh->surface_set_material(0, mat);
+}
+
 // Collision shapes of the original scene, placed relative to its drawn mesh, under one StaticBody3D (TerrainCollider's
 // "From scene" reads them from the asset's scene).
 void copy_collision(Node *p_src_root, Node3D *p_dst_root) {
@@ -689,16 +855,20 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 	int full_tris = 0;
 	const float scale = std::max(0.01f, p_layer->get_scale_max()); // a bigger instance shows its error further away
 	const float px = std::max(0.1f, p_layer->get_lod_pixel_error());
-	std::vector<Level> levels = simplify(mesh, std::min(8, std::max(0, p_layer->get_lod_mesh_levels())), full_tris);
+	const float leaf_scale = px / std::max(px, p_layer->get_lod_leaf_pixel_error()); // never stricter than the mesh levels
+	std::vector<Level> levels = simplify(mesh, p_asset->call("get_material_override"), p_layer->get_lod_leaf_reduction(), leaf_scale, std::min(8, std::max(0, p_layer->get_lod_mesh_levels())), full_tris);
 
 	Ref<Material> override_mat = p_asset->call("get_material_override");
 	const bool want_imp = p_layer->get_lod_impostor() && override_mat.is_null();
+	// L2 the voxel shell is painted with the impostor's views: they are baked (and saved) for it even when the impostor
+	// itself is off, and the shell is then the last level
+	const bool want_voxel = p_layer->get_lod_voxel() && override_mat.is_null();
 	const int views = std::min(32, std::max(4, p_layer->get_lod_impostor_views()));
 	const int res_px = std::min(1024, std::max(16, p_layer->get_lod_impostor_resolution()));
 	const bool hemi = p_layer->get_lod_impostor_hemisphere();
 	Impostor imp;
 	float imp_dist = 1e30f;
-	if (want_imp) {
+	if (want_imp || want_voxel) {
 		String err = bake_impostor(mesh, override_mat, views, res_px, hemi, imp);
 		if (err.is_empty() && materials_use(mesh, override_mat, 1)) // foliage only: a solid object doesn't shade its own inside
 			inner_shade(imp.albedo, views, res_px, std::min(1.f, std::max(0.f, p_layer->get_lod_impostor_inner_shade())));
@@ -712,9 +882,35 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 		// (I1: with the depth baked the views line up, so only the texel is left)
 		const float half_step = 0.5f * (hemi ? 1.5707963f : 3.1415927f) / views;
 		const float flat = imp.depth ? 0.f : imp.radius * half_step * half_step;
-		imp_dist = sc::lod_switch_distance((2.f * imp.radius / res_px + flat) * scale, px);
-		if (p_layer->get_lod_impostor_distance() > 0.f) imp_dist = p_layer->get_lod_impostor_distance(); // set by hand
+		if (want_imp) {
+			imp_dist = sc::lod_switch_distance((2.f * imp.radius / res_px + flat) * scale, px);
+			if (p_layer->get_lod_impostor_distance() > 0.f) imp_dist = p_layer->get_lod_impostor_distance(); // set by hand
+		}
 	}
+	// L2 the voxel shell, before the impostor: its outline and colours come from the impostor's views, so its error is
+	// one baked texel, as the impostor's; it is real geometry around the object, so it switches in where the impostor
+	// would have, and the impostor waits until the object is half as large on screen (or, when the impostor's distance
+	// is set by hand, the shell starts at most at half of it). Without the impostor it just starts there.
+	Shell shell;
+	float shell_dist = 1e30f;
+	String shell_note;
+	if (p_layer->get_lod_voxel() && !want_voxel) shell_note = "no voxel shell: the asset has a material override";
+	if (want_voxel) {
+		shell = shell_geometry(imp, views, res_px, hemi, p_layer->get_lod_voxel_resolution());
+		if (shell.mesh.is_null()) shell_note = "no voxel shell: nothing was carved";
+		else {
+			shell_dist = sc::lod_switch_distance(2.f * imp.radius / res_px * scale, px);
+			const bool imp_by_hand = want_imp && p_layer->get_lod_impostor_distance() > 0.f;
+			if (p_layer->get_lod_voxel_distance() > 0.f) shell_dist = p_layer->get_lod_voxel_distance();
+			else if (imp_by_hand) shell_dist = std::min(shell_dist, 0.5f * imp_dist);
+			if (want_imp && !imp_by_hand) imp_dist = std::max(imp_dist, 2.f * shell_dist);
+			if (want_imp && shell_dist >= imp_dist) {
+				shell.mesh.unref();
+				shell_note = "no voxel shell: lod_voxel_distance is beyond the impostor's";
+			}
+		}
+	}
+	const float mesh_end = std::min(imp_dist, shell_dist); // mesh levels only up to the first stand-in
 
 	// switch distances: a mesh level as soon as its error is below the pixel limit, the impostor likewise; mesh levels
 	// that the impostor would already replace are dropped, nothing beyond the asset's own view distance
@@ -725,14 +921,16 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 	parts.push_back(String::num_int64(full_tris));
 	for (const Level &lv : levels) {
 		const float d = sc::lod_switch_distance(lv.error * scale, px);
-		if (d >= imp_dist || d >= view_end || (!starts.empty() && d <= starts.back())) continue;
+		if (d >= mesh_end || d >= view_end || (!starts.empty() && d <= starts.back())) continue;
 		starts.push_back(d);
 		chain.push_back(lv.mesh);
-		parts.push_back(String::num_int64(lv.triangles) + String(" (") + String::num(d, 0) + " m)");
+		parts.push_back(String::num_int64(lv.triangles) + String(" (") + String::num(d, 0) + (lv.fewer_leaves ? " m, fewer leaves)" : " m)"));
 	}
 	Ref<Texture2D> at, nt;
-	if (want_imp && imp_dist < view_end && chain.size() < 10) {
-		if (!starts.empty() && imp_dist <= starts.back()) imp_dist = starts.back() + 1.f;
+	const bool add_shell = shell.mesh.is_valid() && shell_dist < view_end && chain.size() < 9;
+	const bool add_imp = want_imp && imp_dist < view_end && chain.size() + (add_shell ? 1 : 0) < 10;
+	if (shell.mesh.is_valid() && !add_shell) shell_note = String("no voxel shell: the asset is only drawn to ") + String::num(view_end, 0) + " m";
+	if (add_shell || add_imp) { // the impostor's textures: the shell is painted with them too
 		const String folder = lod_folder(scene);
 		DirAccess::make_dir_recursive_absolute(folder);
 		const String base = folder.path_join(name.validate_filename());
@@ -743,15 +941,32 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 		at->take_over_path(base + String("_impostor_albedo.res"));
 		ResourceSaver::get_singleton()->save(nt, base + String("_impostor_normal.res"));
 		nt->take_over_path(base + String("_impostor_normal.res"));
+		if (add_shell) {
+			if (!starts.empty() && shell_dist <= starts.back()) shell_dist = starts.back() + 1.f;
+			shell_material(shell, imp, at, nt, views, hemi, look);
+			starts.push_back(shell_dist);
+			chain.push_back(shell.mesh);
+			parts.push_back(String("voxel shell ") + String::num_int64(shell.triangles) + String(" (") + String::num(shell_dist, 0) + " m)");
+		}
+	}
+	if (add_imp) {
+		if (!starts.empty() && imp_dist <= starts.back()) imp_dist = starts.back() + 1.f;
+		const ImpostorLook look = impostor_look(mesh, override_mat);
 		starts.push_back(imp_dist);
 		chain.push_back(impostor_mesh(imp, at, nt, views, hemi, look));
 		parts.push_back(String("impostor (") + String::num(imp_dist, 0) + " m)");
 	} else if (want_imp) {
 		parts.push_back(String("no impostor: the asset is only drawn to ") + String::num(view_end, 0) + " m");
 	}
+	if (!shell_note.is_empty()) parts.push_back(shell_note);
 	if (chain.size() < 2) {
 		memdelete(src);
-		res["error"] = name + String(": nothing to add (too few triangles to simplify, and no impostor within its view distance of ") + String::num(view_end, 0) + " m)";
+		// say what was missing: the mesh levels, and the stand-ins that were off or didn't fit
+		String why = name + String(": nothing to add (too few triangles to simplify");
+		if (!want_imp && !want_voxel) why += override_mat.is_valid() ? ", and no impostor or voxel shell for an asset with a material override" : ", and Lod Impostor and Lod Voxel are off";
+		else why += String(", and no ") + (want_imp && want_voxel ? "impostor or voxel shell" : want_imp ? "impostor" : "voxel shell") + " within its view distance of " + String::num(view_end, 0) + " m";
+		if (!shell_note.is_empty() && !shell_note.contains("view distance") && !shell_note.contains("only drawn")) why += String("; ") + shell_note;
+		res["error"] = why + ")";
 		return res;
 	}
 
@@ -809,6 +1024,10 @@ Dictionary scatter_generate_lods(ScatterLayer *p_layer, Object *p_assets) {
 	}
 	if (!ResourceLoader::get_singleton()->exists(SHADER_PATH) || !ResourceLoader::get_singleton()->exists(SHADER_HASH_PATH)) {
 		out["error"] = String("the impostor shaders are missing: ") + SHADER_PATH + ", " + SHADER_HASH_PATH;
+		return out;
+	}
+	if (p_layer->get_lod_voxel() && (!ResourceLoader::get_singleton()->exists(SHELL_PATH) || !ResourceLoader::get_singleton()->exists(SHELL_HASH_PATH))) {
+		out["error"] = String("the voxel shell shaders are missing: ") + SHELL_PATH + ", " + SHELL_HASH_PATH;
 		return out;
 	}
 	const PackedInt32Array ids = p_layer->get_mesh_ids();
@@ -907,7 +1126,7 @@ static void lod_run(uint64_t p_layer_id, bool p_remove) {
 ScatterLodTools::ScatterLodTools() {
 	generate = memnew(Button);
 	generate->set_text("Generate LODs");
-	generate->set_tooltip_text("For every mesh of this layer: simplified LOD levels and an impostor (a baked picture of the object from many directions) as the last level, with switch distances worked out from lod_pixel_error.\nSaved as <mesh's scene folder>/<scene>_lods/. The Terrain3D mesh asset then uses them; its own scene and LOD settings are kept and come back with Remove.\nRun it again after changing the settings or the model.");
+	generate->set_tooltip_text("For every mesh of this layer: simplified LOD levels, a voxel shell when lod_voxel is on (a 3D surface wrapped around the object, painted from the impostor) and an impostor (a baked picture of the object from many directions) as the last level, with switch distances worked out from lod_pixel_error.\nSaved as <mesh's scene folder>/<scene>_lods/. The Terrain3D mesh asset then uses them; its own scene and LOD settings are kept and come back with Remove.\nRun it again after changing the settings or the model.");
 	add_child(generate);
 	generate->connect("pressed", callable_mp(this, &ScatterLodTools::on_generate));
 	remove = memnew(Button);

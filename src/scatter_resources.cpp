@@ -485,6 +485,8 @@ void ScatterLayer::_bind_methods() {
 
 	ADD_GROUP("LOD", "lod_"); // L1: settings of the Generate LODs button (an editor tool; not used while scattering)
 	SC_BIND_RANGE(ScatterLayer, lod_mesh_levels, Variant::INT, "0,8,1")
+	SC_BIND(ScatterLayer, lod_leaf_reduction, Variant::BOOL)
+	SC_BIND_RANGE(ScatterLayer, lod_leaf_pixel_error, Variant::FLOAT, "1,32,0.5,or_greater,suffix:px")
 	SC_BIND_RANGE(ScatterLayer, lod_pixel_error, Variant::FLOAT, "0.25,20,0.05,or_greater,suffix:px")
 	SC_BIND(ScatterLayer, lod_impostor, Variant::BOOL)
 	SC_BIND_RANGE(ScatterLayer, lod_impostor_distance, Variant::FLOAT, "0,2000,1,or_greater,suffix:m")
@@ -492,6 +494,9 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND_RANGE(ScatterLayer, lod_impostor_resolution, Variant::INT, "32,512,16,suffix:px")
 	SC_BIND(ScatterLayer, lod_impostor_hemisphere, Variant::BOOL)
 	SC_BIND_RANGE(ScatterLayer, lod_impostor_inner_shade, Variant::FLOAT, "0,1,0.01")
+	SC_BIND(ScatterLayer, lod_voxel, Variant::BOOL)
+	SC_BIND_RANGE(ScatterLayer, lod_voxel_resolution, Variant::INT, "16,128,1")
+	SC_BIND_RANGE(ScatterLayer, lod_voxel_distance, Variant::FLOAT, "0,2000,1,or_greater,suffix:m")
 	SC_BIND(ScatterLayer, lod_compress_textures, Variant::BOOL)
 	ClassDB::bind_method(D_METHOD("generate_lods", "terrain_assets"), &ScatterLayer::generate_lods, DEFVAL(Variant()));
 	ClassDB::bind_method(D_METHOD("remove_generated_lods", "terrain_assets"), &ScatterLayer::remove_generated_lods, DEFVAL(Variant()));

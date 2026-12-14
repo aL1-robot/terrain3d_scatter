@@ -2,6 +2,8 @@
 #include "../src/core/scatter_core.h"
 #include "../src/core/mesh_slice.h"
 #include "../src/core/auto_lod.h"
+#include "../src/core/voxel_shell.h"
+#include "../src/core/leaf_reduce.h"
 #include "../src/core/scatter_record.h"
 #include "../src/core/collision_stream.h"
 #include "../src/core/outline_edit.h"
@@ -18,6 +20,7 @@
 #include "../src/core/river_curtain.h"
 #include "../src/core/terrain_displacement_math.h"
 #include <array>
+#include <map>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -3128,9 +3131,20 @@ int main() {
 		printf("      levels:");
 		for (const LodLevel &l : lv) printf(" %d idx (err %.2f)", l.indices, l.error);
 		printf("\n");
-		CHECK(lv.size() >= 3 && lv[0].indices == 5000 + 1000 && lv[1].indices == 2500 + 500 && lv[2].indices == 1250 + 500 && lv[1].error > lv[0].error,
-				"auto LOD: levels about halve, each surface simplified as far as its own chain goes");
+		CHECK(lv.size() >= 3 && lv[0].indices == 5000 + 1000 && lv[1].indices == 2500 + 1000 && lv[2].indices == 1250 + 500 && lv[1].error > lv[0].error,
+				"auto LOD: each level is the fewest triangles within its error (L3: by error bound; each saves at least a fifth)");
 		CHECK(pick_lod_levels({ 300 }, { {} }, 4).empty(), "auto LOD: no levels when nothing can be simplified");
+		{ // L3 a tree: leaves (most triangles, a small error per step) and a trunk whose first step loses branches
+			const std::vector<LodLevel> t = pick_lod_levels({ 16000, 2000 }, { { { 0.1f, 8000 }, { 0.25f, 4000 }, { 0.5f, 2000 } }, { { 1.5f, 1000 }, { 2.5f, 500 } } }, 3);
+			printf("      tree:");
+			for (const LodLevel &l : t) printf(" %d idx (err %.2f, trunk step %d)", l.indices, l.error, l.pick[1]);
+			printf("\n");
+			CHECK(t.size() >= 3 && t[0].pick[1] < 0 && t[0].indices == 10000 && t[0].error < 0.2f && t[1].pick[1] < 0 && t[1].indices == 6000 && t[2].pick[1] < 0 && t[2].indices == 4000,
+					"auto LOD: the leaves are reduced first, the trunk stays whole while the leaves alone save enough");
+			// a pine: bark (half the triangles, a medium error) and needles: the first level thins the needles only
+			const std::vector<LodLevel> pn = pick_lod_levels({ 6873 * 3, 6096 * 3 }, { { { 0.2f, 3385 * 3 }, { 0.4f, 1594 * 3 } }, { { 0.04f, 3056 * 3 }, { 0.09f, 1530 * 3 }, { 0.17f, 770 * 3 } } }, 3);
+			CHECK(!pn.empty() && pn[0].pick[0] < 0 && pn[0].pick[1] == 0 && pn[0].error < 0.05f, "auto LOD: a level of fewer needles alone comes first, even when it saves less than half");
+		}
 	}
 
 	{
@@ -4028,6 +4042,164 @@ int main() {
 		none = true;
 		for (size_t k = 0; k < rows.size(); k++) none = none && rows[k].from < 0 && std::fabs(rows[k].y - (11.f - 0.2f * al[k])) < 1e-4f;
 		CHECK(none && rows.size() == al.size(), "fixed water: a 20 % slope keeps its rows and levels (as before)");
+	}
+
+
+	{ // L2 voxel shell: synthetic baked views of known shapes (ray-marched like the GPU bake: coverage, depth, colour)
+		auto bake = [](BakedViews &b, std::vector<uint8_t> &alb, std::vector<uint8_t> &nrm, auto inside) {
+			b.prepare();
+			const int W = b.n * b.f;
+			alb.assign((size_t)W * W * 4, 0);
+			nrm.assign((size_t)W * W * 4, 0);
+			for (int k = 0; k < b.n * b.n; k++)
+				for (int y = 0; y < b.f; y++)
+					for (int x = 0; x < b.f; x++) {
+						const float ox = ((x + 0.5f) / b.f - 0.5f) * 2.f * b.radius, oy = (0.5f - (y + 0.5f) / b.f) * 2.f * b.radius;
+						const V3 o = vadd(vadd(b.center, vadd(vmul(b.bx[k], ox), vmul(b.by[k], oy))), vmul(b.dir[k], b.radius));
+						for (float t = 0.f; t < 2.f * b.radius; t += 0.004f) { // from the camera's side inward
+							const V3 p = vsub(o, vmul(b.dir[k], t));
+							if (!inside(p)) continue;
+							uint8_t *a = const_cast<uint8_t *>(b.at(alb.data(), k, x, y)), *n = const_cast<uint8_t *>(b.at(nrm.data(), k, x, y));
+							a[0] = p.y > 0.f ? 255 : 0; // upper half red, lower half blue
+							a[2] = p.y > 0.f ? 0 : 255;
+							a[3] = 255;
+							n[3] = (uint8_t)std::lround((dot(vsub(p, b.center), b.dir[k]) / b.radius * 0.5f + 0.5f) * 255.f);
+							break;
+						}
+					}
+			b.albedo = alb.data();
+			b.normal = nrm.data();
+		};
+		BakedViews b;
+		b.n = 8;
+		b.f = 48;
+		b.hemi = false;
+		b.radius = 1.f;
+		std::vector<uint8_t> alb, nrm;
+		const float r = 0.6f;
+		bake(b, alb, nrm, [&](const V3 &p) { return dot(p, p) < r * r; });
+		const int g = 32;
+		const float h = 2.f / g;
+		const std::vector<uint8_t> occ = carve_voxels(b, g, 0.5f);
+		const ShellMesh m = surface_nets(occ, g, V3{ -1.f, -1.f, -1.f }, h, 3);
+		std::map<std::pair<int, int>, int> edges; // every directed edge once, and its reverse once: closed and consistent
+		for (size_t t = 0; t < m.tri.size(); t += 3)
+			for (int e = 0; e < 3; e++) edges[{ m.tri[t + e], m.tri[t + (e + 1) % 3] }]++;
+		bool closed = !m.tri.empty();
+		for (const auto &e : edges) closed = closed && e.second == 1 && edges.count({ e.first.second, e.first.first }) == 1;
+		float vol = 0.f, worst = 0.f;
+		for (size_t t = 0; t < m.tri.size(); t += 3) vol += dot(m.pos[m.tri[t]], cross(m.pos[m.tri[t + 1]], m.pos[m.tri[t + 2]])) / 6.f;
+		for (const V3 &p : m.pos) worst = std::max(worst, std::fabs(std::sqrt(dot(p, p)) - r));
+		const float want = 4.f / 3.f * 3.1415927f * r * r * r;
+		printf("      voxel shell of a ball: %d triangles, volume %.3f (ball %.3f), surface at most %.3f m off (voxel %.3f m)\n", (int)m.tri.size() / 3, vol, want, worst, h);
+		CHECK(closed, "voxel shell: the surface is closed and every triangle turns the same way");
+		CHECK(vol > 0.85f * want && vol < 1.25f * want, "voxel shell: it faces out and holds the ball's volume (conservative: a little more, not less)");
+		CHECK(worst <= 1.2f * h, "voxel shell: no vertex further than about a voxel from the real surface");
+		// a box with a square pit in its top: no silhouette shows the pit, only the depth seen from above does
+		auto box = [](const V3 &p) { return std::fabs(p.x) < 0.6f && std::fabs(p.z) < 0.6f && std::fabs(p.y) < 0.4f && !(std::fabs(p.x) < 0.3f && std::fabs(p.z) < 0.3f && p.y > 0.f); };
+		BakedViews bb = b;
+		bake(bb, alb, nrm, box);
+		auto kept = [&](const std::vector<uint8_t> &o, float x, float y, float z) {
+			const int i = (int)((x + 1.f) / h), j = (int)((y + 1.f) / h), k = (int)((z + 1.f) / h);
+			return o[((size_t)k * g + j) * g + i] != 0;
+		};
+		const std::vector<uint8_t> occ2 = carve_voxels(bb, g, 0.5f);
+		bb.depth = false;
+		const std::vector<uint8_t> hull = carve_voxels(bb, g, 0.5f);
+		CHECK(!kept(occ2, 0.03f, 0.25f, 0.03f) && kept(occ2, 0.45f, 0.25f, 0.03f) && kept(occ2, 0.03f, -0.2f, 0.03f), "voxel shell: the baked depth carves the pit (its rim and the box under it stay)");
+		CHECK(kept(hull, 0.03f, 0.25f, 0.03f), "voxel shell: (without depth the silhouettes alone fill the pit, as before I1)");
+		{ // a texel half covered by a leaf in front (z 0.5) and half by one behind (z -0.1): the average depth (0.2) lies
+			// behind the front leaf and carves it away; the nearest depth keeps it
+			BakedViews one = b;
+			one.n = 1;
+			one.f = 1;
+			one.hemi = true;
+			one.prepare();
+			const uint8_t al[4] = { 0, 0, 0, 255 }, nr[4] = { 0, 0, 0, (uint8_t)std::lround((0.2f * 0.5f + 0.5f) * 255.f) };
+			const float nearest1 = 0.5f;
+			one.albedo = al;
+			one.normal = nr;
+			const int g1 = 8;
+			const float h1 = 2.f / g1;
+			auto at_leaf = [&](const std::vector<uint8_t> &o) { // the voxel at 0.5 radii toward the view (straight up)
+				const int i = (int)((0.f + 1.f) / h1), j = (int)((0.5f + 1.f) / h1);
+				return o[((size_t)i * g1 + j) * g1 + i] != 0;
+			};
+			const bool avg = at_leaf(carve_voxels(one, g1, 0.5f));
+			one.nearest = &nearest1;
+			CHECK(!avg && at_leaf(carve_voxels(one, g1, 0.5f)), "voxel shell: carving by each texel's nearest depth keeps a sparse leaf in front (the average depth strips it)");
+		}
+		std::vector<uint8_t> lone((size_t)g * g * g, 0);
+		lone[((size_t)10 * g + 10) * g + 10] = 1;
+		CHECK(surface_nets(lone, g, V3{ -1.f, -1.f, -1.f }, h, 3).pos.empty() && !surface_nets(lone, g, V3{ -1.f, -1.f, -1.f }, h, 0).tri.empty(), "voxel shell: a lone voxel that the smoothing pulls to a point leaves no triangles (none left for the simplifier to trip on)");
+		std::vector<int> half(m.tri.begin(), m.tri.begin() + (m.tri.size() / 6) * 3); // half the ball's triangles: the rest is far off
+		CHECK(max_deviation(m.pos, m.pos, m.tri, h) == 0.f && max_deviation(m.pos, m.pos, half, h) > h, "voxel shell: the measured deviation is 0 against itself and finds what a simplification lost");
+	}
+
+
+	{ // L3 leaf card reduction: 2000 leaf quads (2 triangles, 0.2 m) scattered through a 3 m crown, plus a trunk
+		std::vector<V3> pos;
+		std::vector<int> idx;
+		uint32_t r = 12345;
+		auto rnd = [&]() { r = r * 1664525u + 1013904223u; return (r >> 8) / 16777216.f; };
+		for (int k = 0; k < 2000; k++) {
+			V3 c;
+			do c = { rnd() * 2.f - 1.f, rnd() * 2.f - 1.f, rnd() * 2.f - 1.f };
+			while (dot(c, c) > 1.f);
+			c = vmul(c, 3.f);
+			const int b = (int)pos.size();
+			const V3 u = normalized({ rnd() - 0.5f, rnd() - 0.5f, rnd() - 0.5f }), w = normalized(cross(u, { 0.3f, 1.f, 0.2f }));
+			for (int q = 0; q < 4; q++) pos.push_back(vadd(c, vadd(vmul(u, (q & 1 ? 0.1f : -0.1f)), vmul(w, (q & 2 ? 0.1f : -0.1f)))));
+			idx.insert(idx.end(), { b, b + 1, b + 3, b, b + 3, b + 2 });
+		}
+		const LeafCards cards = find_cards(pos, idx);
+		CHECK(cards.count == 2000 && is_leaf_cards(cards, (int)idx.size() / 3), "leaf reduction: each separate quad is one card, and the surface counts as leaf cards");
+		std::vector<V3> tpos;
+		std::vector<int> tidx; // a trunk: one connected strip of 64 quads
+		for (int i = 0; i <= 64; i++) {
+			tpos.push_back({ 0.f, i * 0.1f, 0.f });
+			tpos.push_back({ 0.2f, i * 0.1f, 0.f });
+		}
+		for (int i = 0; i < 64; i++) tidx.insert(tidx.end(), { 2 * i, 2 * i + 1, 2 * i + 3, 2 * i, 2 * i + 3, 2 * i + 2 });
+		CHECK(!is_leaf_cards(find_cards(tpos, tidx), (int)tidx.size() / 3), "leaf reduction: one connected mesh (a trunk) is not leaf cards");
+		const std::vector<LeafLevel> lv = reduce_leaves(pos, idx, cards, { 0.5f, 0.25f, 0.125f });
+		bool shares = true, areas = true, nested = true;
+		float total = 0.f;
+		for (size_t t = 0; t < idx.size(); t += 3) total += tri_area(pos[idx[t]], pos[idx[t + 1]], pos[idx[t + 2]]);
+		std::vector<uint8_t> prev(2000, 1);
+		const float want[3] = { 0.5f, 0.25f, 0.125f };
+		for (int l = 0; l < 3; l++) {
+			const float got = (float)lv[l].idx.size() / idx.size();
+			shares = shares && std::fabs(got - want[l]) < 0.01f;
+			float a = 0.f;
+			std::vector<uint8_t> in(2000, 0);
+			for (size_t t = 0; t < lv[l].idx.size(); t += 3) {
+				a += tri_area(lv[l].pos[lv[l].idx[t]], lv[l].pos[lv[l].idx[t + 1]], lv[l].pos[lv[l].idx[t + 2]]);
+				in[cards.card_of_vertex[lv[l].idx[t]]] = 1;
+			}
+			areas = areas && std::fabs(a / total - 1.f) < 0.02f;
+			for (int k = 0; k < 2000; k++) nested = nested && (!in[k] || prev[k]);
+			prev = in;
+			printf("      leaves kept %.1f %%: grown %.2fx, error %.3f m\n", 100.f * got, lv[l].grow, lv[l].error);
+		}
+		CHECK(shares, "leaf reduction: each level keeps its share of the triangles (50, 25, 12.5 %)");
+		CHECK(areas, "leaf reduction: the kept cards grow so the total leaf area stays the same (within 2 %)");
+		CHECK(nested, "leaf reduction: a card kept at a coarser level is kept at every finer one (no flicker between leaves)");
+		CHECK(lv[0].error < lv[1].error && lv[1].error < lv[2].error, "leaf reduction: fewer cards, larger error (later switch)");
+		float all = 0.f, kept = 0.f;
+		int nk = 0;
+		for (int k = 0; k < 2000; k++) all += std::sqrt(dot(cards.centre[k], cards.centre[k])) / 2000.f;
+		for (size_t t = 0; t < lv[2].idx.size(); t += 6) {
+			kept += std::sqrt(dot(cards.centre[cards.card_of_vertex[lv[2].idx[t]]], cards.centre[cards.card_of_vertex[lv[2].idx[t]]]));
+			nk++;
+		}
+		printf("      mean distance from the crown's centre: all cards %.2f m, kept at 12.5 %% %.2f m\n", all, kept / nk);
+		CHECK(kept / nk > all * 1.05f, "leaf reduction: inner cards go first, the outline's cards stay longest");
+		const int v0 = lv[2].idx[0], v1 = lv[2].idx[1];
+		const float before = std::sqrt(dot(vsub(pos[v1], pos[v0]), vsub(pos[v1], pos[v0]))), after = std::sqrt(dot(vsub(lv[2].pos[v1], lv[2].pos[v0]), vsub(lv[2].pos[v1], lv[2].pos[v0])));
+		CHECK(std::fabs(after / before - lv[2].grow) < 1e-3f, "leaf reduction: a kept card keeps its shape, grown about its centre");
+		const std::vector<LeafLevel> again = reduce_leaves(pos, idx, cards, { 0.125f });
+		CHECK(again[0].idx == lv[2].idx, "leaf reduction: generating again keeps the same leaves");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

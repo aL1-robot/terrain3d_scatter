@@ -288,7 +288,13 @@
 			Instances near the area's outline lean outward, toward the open side and the light, by up to this angle at the outline, fading to upright over [member edge_band]. 0 = off.
 		</member>
 		<member name="lod_mesh_levels" type="int" setter="set_lod_mesh_levels" getter="get_lod_mesh_levels" default="3">
-			[b]Generate LODs[/b]: how many simplified versions of each mesh to make (each about half the triangles of the one before). Levels the impostor would already replace are left out. 0 = only the impostor.
+			[b]Generate LODs[/b]: how many simplified versions of each mesh to make (each about half the triangles of the one before; leaf cards: see [member lod_leaf_reduction]). Levels the impostor would already replace are left out. 0 = only the impostor.
+		</member>
+		<member name="lod_leaf_reduction" type="bool" setter="set_lod_leaf_reduction" getter="get_lod_leaf_reduction" default="true">
+			[b]Generate LODs[/b]: foliage made of many separate leaf cards (a material with transparency, in small separate pieces) can't be simplified: the mesh levels would stop at the full mesh. With this on, each level keeps half the leaf cards of the one before (50, 25, 12.5 %) and makes them larger so the crown stays as full; leaves inside the crown go first, those of its outline last, and a leaf kept at one level is kept at every closer one. The leaves keep their own material and texture (and wind materials), so the levels look like the mesh up close. Trunks and other connected surfaces are simplified as before. Off: no levels for leaf cards, as before.
+		</member>
+		<member name="lod_leaf_pixel_error" type="float" setter="set_lod_leaf_pixel_error" getter="get_lod_leaf_pixel_error" default="8.0">
+			[b]Generate LODs[/b]: how many pixels the edge of a grown leaf card may move when a level with fewer leaves switches in (as [member lod_pixel_error], for the leaves). Thinning the leaves keeps the crown's density, coverage and leaf texture, so it is much harder to see than a simplified shape and may switch in sooner: 8 px brings the first level to about 35 to 50 m for trees with leaf clusters of 1.5 to 2 m. Lower = later (closer to the full mesh), higher = sooner (faster). Never stricter than [member lod_pixel_error].
 		</member>
 		<member name="lod_pixel_error" type="float" setter="set_lod_pixel_error" getter="get_lod_pixel_error" default="1.0">
 			[b]Generate LODs[/b]: how many pixels a lower level may be off (on a 1080 px high screen, 75 degree field of view) before the next one switches in. 1 = practically invisible; higher switches sooner (faster, coarser). The distances also grow with this layer's [member scale_max].
@@ -298,7 +304,7 @@
 			Since 0.9 each view also stores its depth, so the views blend without ghosting as you move, and the impostor takes over closer (fewer full meshes to draw). It is lit like the leaves: their material's specular, roughness and backlight, and where the leaves of a texel face many ways it is lit evenly, as the mesh's leaves average out, instead of in light and dark patches. Leaves with alpha hash give an impostor with alpha hash (partly see-through like the mesh, smooth with TAA or FSR 2). Impostors baked by older versions keep their look until you press [b]Generate LODs[/b] again.
 		</member>
 		<member name="lod_impostor_distance" type="float" setter="set_lod_impostor_distance" getter="get_lod_impostor_distance" default="0.0">
-			[b]Generate LODs[/b]: where the impostor takes over, in metres. 0 = automatic, from [member lod_pixel_error] and the size of one baked pixel (a 27 m tree at 128 px: about 200 m). Set it when the automatic distance is beyond the view distance (large trees at 1 px).
+			[b]Generate LODs[/b]: where the impostor takes over, in metres. 0 = automatic, from [member lod_pixel_error] and the size of one baked pixel (a 27 m tree at 128 px: about 200 m). Set it when the automatic distance is beyond the view distance (large trees at 1 px). With [member lod_voxel], the automatic distance is at least twice the voxel shell's.
 		</member>
 		<member name="lod_impostor_views" type="int" setter="set_lod_impostor_views" getter="get_lod_impostor_views" default="12">
 			[b]Generate LODs[/b]: the impostor is baked from views × views directions, and blends the three nearest. More = fewer parts that appear or hide between two views as you walk around it, but bigger textures (or fewer pixels per view).
@@ -311,6 +317,15 @@
 		</member>
 		<member name="lod_impostor_inner_shade" type="float" setter="set_lod_impostor_inner_shade" getter="get_lod_impostor_inner_shade" default="0.35">
 			[b]Generate LODs[/b]: foliage only (materials with transparency): the impostor's colour darkens by up to this much deep inside the silhouette, since a flat card can't shade its own crown. 0 = off.
+		</member>
+		<member name="lod_voxel" type="bool" setter="set_lod_voxel" getter="get_lod_voxel" default="false">
+			[b]Generate LODs[/b]: add a voxel shell as the level before the impostor: a closed 3D surface wrapped around the object (carved from the impostor's views, then smoothed and simplified: a few hundred to a thousand triangles at the default [member lod_voxel_resolution]) and painted with the impostor's textures, leaves cut out as on the impostor. Unlike the flat impostor its outline, shadow and contact with the ground are right from every side, so the impostor can take over further away (twice as far with the automatic distances). Costs more than the impostor where it is drawn (about 1.4 to 1.7 times its GPU time, measured with 400 trees), far less than the mesh, and no extra textures. With [member lod_impostor] off the views are still baked and saved (the shell is painted with them), and the shell is the last level, drawn to the asset's view distance. Not made when the Terrain3D mesh asset has a material_override (as the impostor).
+		</member>
+		<member name="lod_voxel_resolution" type="int" setter="set_lod_voxel_resolution" getter="get_lod_voxel_resolution" default="32">
+			[b]Generate LODs[/b]: voxels across the object for the voxel shell (32: a 27 m tree in about 1 m voxels, a few hundred to a thousand triangles; 64: about four times as many). Higher wraps the shape more tightly (more triangles); lower is rounder and cheaper. The colours and the leaves' outline come from the impostor's textures whatever this is, so this doesn't change where the shell takes over.
+		</member>
+		<member name="lod_voxel_distance" type="float" setter="set_lod_voxel_distance" getter="get_lod_voxel_distance" default="0.0">
+			[b]Generate LODs[/b]: where the voxel shell takes over from the mesh, in metres. 0 = automatic: where the impostor would take over without it (one baked pixel about [member lod_pixel_error] screen pixels, see [member lod_impostor_resolution]), and at most half the impostor's distance when that is set by hand.
 		</member>
 		<member name="lod_compress_textures" type="bool" setter="set_lod_compress_textures" getter="get_lod_compress_textures" default="true">
 			[b]Generate LODs[/b]: store the impostor textures compressed (BPTC or S3TC, desktop GPUs): a quarter of the video memory, slightly softer.

@@ -372,6 +372,8 @@ public:
 
 	// L1 LOD: settings of "Generate LODs" (nothing happens until it is pressed)
 	SC_PROP(int, lod_mesh_levels, 3)
+	SC_PROP(bool, lod_leaf_reduction, true) // L3: leaf cards: fewer, larger cards instead of the simplifier
+	SC_PROP(float, lod_leaf_pixel_error, 8.f)
 	SC_PROP(float, lod_pixel_error, 1.f)
 	SC_PROP(bool, lod_impostor, true)
 	SC_PROP(float, lod_impostor_distance, 0.f)
@@ -379,6 +381,10 @@ public:
 	SC_PROP(int, lod_impostor_resolution, 128)
 	SC_PROP(bool, lod_impostor_hemisphere, true)
 	SC_PROP(float, lod_impostor_inner_shade, 0.35f)
+	// L2 voxel shell: a closed 3D surface textured by the impostor's views, the level before the impostor (off: as before)
+	SC_PROP(bool, lod_voxel, false)
+	SC_PROP(int, lod_voxel_resolution, 32)
+	SC_PROP(float, lod_voxel_distance, 0.f)
 	SC_PROP(bool, lod_compress_textures, true)
 	Dictionary generate_lods(Object *p_assets);
 	Dictionary remove_generated_lods(Object *p_assets);

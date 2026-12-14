@@ -10,7 +10,8 @@ using namespace godot;
 
 class ScatterLayer;
 
-// L1 auto LOD. For every mesh of a layer: simplified LOD levels (Godot's mesh simplifier) and an octahedral impostor
+// L1 auto LOD. For every mesh of a layer: simplified LOD levels (Godot's mesh simplifier), optionally a voxel shell
+// (L2, lod_voxel: a closed surface carved from the impostor's views and painted with them) and an octahedral impostor
 // as the last level, saved next to the mesh's scene as <scene folder>/<scene name>_lods/<asset name>.scn (+ the
 // impostor's textures), with LOD switch distances worked out from screen error. The Terrain3D mesh asset is pointed at
 // that scene; its own scene, LOD distances, last LODs and fade margin are kept in its metadata, so
