@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an idea for Terrain3D Scatter, or something else that isn't a technical issue
+labels: ["enhancement"]
+body:
+
+- type: markdown
+  attributes:
+    value: |
+      Please check the [README](https://github.com/aL1-robot/terrain3d_scatter#readme) and the [open issues](https://github.com/aL1-robot/terrain3d_scatter/issues) first: the feature may already exist or be requested.
+- type: textarea
+  attributes:
+    label: Description
+    description: |
+      Please describe the feature you would like to see in Terrain3D Scatter, how it might work, and why it's helpful.
+      Include examples of other tools (Unreal PCG, Houdini, other scatter add-ons), GDC talks, papers, and links to blogs or code that will be good reference info.
+  validations:
+    required: true

@@ -1,0 +1,89 @@
+name: Report a technical issue
+description: Report a potential bug or technical issue in Terrain3D Scatter
+labels: ["bug"]
+body:
+
+- type: markdown
+  attributes:
+    value: |
+      Has your issue already been addressed in [Installation](https://github.com/aL1-robot/terrain3d_scatter#installation), [Updating](https://github.com/aL1-robot/terrain3d_scatter#updating) or [Upgrading from earlier builds](https://github.com/aL1-robot/terrain3d_scatter#upgrading-from-earlier-builds)?
+      After an update, close Godot completely and open it again: the plugin is not reloaded while the editor runs.
+
+- type: input
+  attributes:
+    label: Terrain3D Scatter version
+    description: >
+      Copy the line the Output panel prints at startup, e.g. `Terrain3D Scatter 0.10.0 (library built 2026-12-14 15:04:38, commit 3b0aae3)`.
+      For a build from source, include the commit.
+    placeholder: Terrain3D Scatter 0.10.0 (library built ..., commit ...)
+  validations:
+    required: true
+
+- type: input
+  attributes:
+    label: Terrain3D version
+    description: Release version, or the commit of a development build.
+    placeholder: v1.1.0
+  validations:
+    required: true
+
+- type: input
+  attributes:
+    label: System information
+    description: |
+      - Specify the version of Godot and your OS, GPU and rendering backend (Vulkan Forward+, Mobile, Compatibility).
+      - You can copy this information to your clipboard by using *Help > Copy System Info* at the top of the editor window.
+    placeholder: Godot v4.5.stable - Windows 11 - Vulkan (Forward+) - dedicated NVIDIA GeForce RTX 3070 Laptop GPU
+  validations:
+    required: true
+
+- type: dropdown
+  id: area
+  attributes:
+    label: Which part is affected?
+    options:
+      - ''
+      - Scattering (layers, rules, placement)
+      - Areas (holes, protect, paint, patch)
+      - Roads and rivers (paths, carving, water, river simulation)
+      - Terrain changes (mounds, ground paint, sculpt)
+      - Streaming, LODs, impostors, wind
+      - Editor UI (inspector, toolbar, outline editing)
+      - Saving, loading, data files
+      - Performance
+      - Other
+  validations:
+    required: true
+
+- type: dropdown
+  id: repro
+  attributes:
+    label: Is the issue reproducible in a new scene?
+    description: |
+      Try to isolate the problem: a new scene with a Terrain3D, a TerrainScatter and only the area, path or layer involved.
+    options:
+      - ''
+      - 'Yes'
+      - 'No'
+      - 'Not applicable'
+  validations:
+    required: true
+
+- type: textarea
+  attributes:
+    label: Issue description
+    description: |
+      Briefly describe the issue. What doesn't work, what are you expecting, and what have you done to troubleshoot it?
+      List the steps to reproduce it. You can paste or drag in screenshots, videos or a small project (zip).
+      Format code with <code>```</code> before and after on their own lines.
+  validations:
+    required: true
+
+- type: textarea
+  attributes:
+    label: Logs
+    description: |
+      Copy the errors and warnings from the Output panel (or the console). For more detail, turn on `debug_log` on the TerrainScatter node and reproduce the issue.
+      Format logs with <code>```</code> before and after on their own lines, or attach a text file.
+  validations:
+    required: false

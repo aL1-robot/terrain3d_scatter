@@ -1,0 +1,9 @@
+blank_issues_enabled: false
+
+contact_links:
+  - name: Documentation
+    url: https://github.com/aL1-robot/terrain3d_scatter#readme
+    about: Installation, updating, every feature and the settings are explained in the README. Many questions are answered there.
+  - name: Terrain3D issues
+    url: https://github.com/TokisanGames/Terrain3D/issues
+    about: Problems with the terrain itself (sculpting, textures, regions, the clipmap) that also happen without Terrain3D Scatter belong to Terrain3D.
