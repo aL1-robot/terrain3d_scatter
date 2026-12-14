@@ -69,6 +69,15 @@ body:
   validations:
     required: true
 
+- type: input
+  id: regression
+  attributes:
+    label: Did this work in an earlier version?
+    description: If it worked before, give the last version (or commit) where it did. Leave empty if you don't know or it never worked.
+    placeholder: Yes, in 0.9.0
+  validations:
+    required: false
+
 - type: textarea
   attributes:
     label: Issue description
