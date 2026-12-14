@@ -131,6 +131,9 @@ private:
 	float drag_height = 0.f; // metres raised so far
 	Vector3 drag_knob; // P2: where a path's tangent knob is being dragged to (world)
 	bool drag_snap_ground = false; // P2: Ctrl while dragging a path point (Follow curve): onto the ground
+	// a click on a handle moves nothing until the mouse has moved a few pixels (a hand never holds it quite still)
+	bool drag_waiting = false;
+	Vector2 drag_press_mouse;
 	int drag_old_height_mode = -1; // D3: the path's height_mode before a height drag (-1 = not a path)
 	// axis drag (an X / Y / Z arrow): which arrow (-1 = none), its screen direction and scale, metres moved so far
 	int drag_axis = -1;

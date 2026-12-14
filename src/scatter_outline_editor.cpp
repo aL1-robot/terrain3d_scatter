@@ -30,6 +30,7 @@
 using namespace godot;
 
 static constexpr float PICK_PX = 12.f; // handle pick radius in screen pixels
+static constexpr float DRAG_DEAD_PX = 4.f; // a click moves nothing until the mouse has moved this far
 static constexpr float HANDLE_PX = 7.f; // drawn handle radius (constant on screen, so it "scales with camera distance")
 static constexpr float WHEEL_STEP = 1.08f;
 static constexpr float MIN_RADIUS = 0.5f;
@@ -440,6 +441,7 @@ void ScatterOutlineEditor::begin_drag(HitKind p_kind, int p_index, const Vector3
 	drag_height = 0.f;
 	drag_old_height_mode = -1;
 	drag_snap_ground = false;
+	drag_waiting = false;
 	const Transform3D xf = v->get_global_transform();
 	drag_start_world.clear();
 	drag_start_in.clear();
@@ -506,7 +508,9 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 		Vector3 w = drag_start_world[i];
 		Vector3 hi = drag_start_in[i], ho = drag_start_out[i];
 		if (drag_kind == HIT_POINT && i == drag_index) {
-			w = Vector3(p_hit.x, 0.f, p_hit.z);
+			// moved by how far the mouse moved from where it grabbed the point (anywhere on its marker), not put under
+			// the cursor: that made a mere click jump it by the grab's offset (metres, above ground at an angle)
+			w = Vector3(w.x + p_hit.x - drag_start_hit.x, 0.f, w.z + p_hit.z - drag_start_hit.z);
 			// a branch's mouth (its last point) snaps onto its main river's centre line when dragged near it
 			if (const TerrainPath *bp = Object::cast_to<TerrainPath>(v)) {
 				Vector3 on;
@@ -1453,13 +1457,16 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 				update_path_tangent_drag(p_camera, mm->get_position(), mm->is_shift_pressed(), mm->is_command_or_control_pressed());
 				return STOP;
 			}
+			if (drag_waiting) {
+				if (mm->get_position().distance_to(drag_press_mouse) < DRAG_DEAD_PX) return STOP;
+				drag_waiting = false;
+			}
 			if (v->is_path() && drag_kind == HIT_POINT && keeps_heights()) {
-				// P2: Follow curve: the point slides on the plane at its own height (no jump onto a slope); Ctrl: ground
+				// P2: Follow curve: the point slides on the plane at its own height (no jump onto a slope), the same
+				// plane its grab was measured on; Ctrl: it sits on the ground there
 				drag_snap_ground = mm->is_command_or_control_pressed();
 				Vector3 hit;
-				const bool ok = drag_snap_ground ? ray_hit(p_camera, mm->get_position(), hit) :
-												   (drag_index >= 0 && drag_index < (int)drag_start_world.size() && ray_plane_y(p_camera, mm->get_position(), drag_start_world[drag_index].y, hit));
-				if (ok) update_drag(hit);
+				if (drag_index >= 0 && drag_index < (int)drag_start_world.size() && ray_plane_y(p_camera, mm->get_position(), drag_start_world[drag_index].y, hit)) update_drag(hit);
 				return STOP;
 			}
 			Vector3 hit;
@@ -1605,8 +1612,16 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 	}
 	Vector3 hit;
 	if (!ray_hit(p_camera, mp, hit)) return PASS;
-	if (k == HIT_POINT) selected = idx;
+	if (k == HIT_POINT) {
+		selected = idx;
+		// Follow curve: the grab is measured on the point's height plane, as the drag's motion is (else on the ground)
+		Vector3 on_plane;
+		const PackedVector3Array pts = v->get_curve_data().size() > 0 ? PackedVector3Array(v->get_curve_data()[0]) : PackedVector3Array();
+		if (v->is_path() && keeps_heights() && idx >= 0 && idx < pts.size() && ray_plane_y(p_camera, mp, v->get_global_transform().xform(pts[idx]).y, on_plane)) hit = on_plane;
+	}
 	begin_drag(k, idx, hit);
+	drag_waiting = dragging;
+	drag_press_mouse = mp;
 	redraw();
 	return STOP;
 }
