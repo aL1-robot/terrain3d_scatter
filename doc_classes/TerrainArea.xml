@@ -170,6 +170,9 @@
 		<member name="affected_layers" type="PackedStringArray" setter="set_affected_layers" getter="get_affected_layers" default="PackedStringArray()">
 			The layers this area affects when [member affect_all_layers] is off, by name. A Hole removes only these layers. Protect terrain holds back only the mounds, dips and ground paint of these layers, and with [member also_block_scatter] removes only these layers; paths (and paint areas with [member respect_protect]) are always held back. A Protect terrain area can also list layers of other TerrainScatter nodes on the terrain, as [code]&lt;node&gt;/&lt;layer&gt;[/code]. Renaming a layer in the layer list updates this; renaming a TerrainScatter does not.
 		</member>
+		<member name="layer_overrides" type="ScatterAreaRule[]" setter="set_layer_overrides" getter="get_layer_overrides" default="[]">
+			Hole, Protect terrain and Patch. Layers that get their own edge from this area, one [ScatterAreaRule] each (like [member TerrainPath.layer_rules]): a hole that clears trees well past its outline but lets grass grow up to it, a patch that cross-fades bushes softly and rocks hard, a protect area that holds back one layer's mounds only half. A rule set to Exempt leaves its layer alone. Layers without a rule follow the area's own settings. Costs nothing at runtime: it only changes where instances are placed when scattering.
+		</member>
 		<member name="negative" type="bool" setter="set_negative" getter="get_negative" default="false">
 			Deprecated, use [member mode]. [code]true[/code] = Hole. Scenes saved before [member mode] existed load with it, then save [member mode] instead.
 		</member>

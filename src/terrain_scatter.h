@@ -63,8 +63,12 @@ private:
 			std::shared_ptr<const sc::Mask> mask;
 			std::set<std::string> names;
 			int patch = -1; // a patch's cut: skips its own scene and later patches' scenes (-1: a hole, cuts all)
+			bool except = false; // names are the layers it does NOT apply to (an all-layers area with per-layer overrides)
+			bool applies_to(const std::string &p_layer) const { return names.count(p_layer) != (size_t)except; }
 		};
 		std::vector<LayerMask> layer_holes, layer_protect;
+		// protect areas for all layers, also those with per-layer overrides (for ground paint, which is no layer)
+		std::vector<std::shared_ptr<const sc::Mask>> protect_ground;
 		bool any_influence = false;
 		bool any_paint = false; // D2
 		// D3: this node's paths, carved into `terrain` already; per cell what they change (written with the cell)
@@ -372,7 +376,7 @@ private:
 	static AutoShade get_autoshade(Object *p_terrain);
 	// D5: masks of the enabled protect-terrain volumes of every node on this terrain.
 	// r_all / r_some (optional): the same areas split by affect_all_layers, r_some with the names of this node's layers.
-	std::vector<std::shared_ptr<const sc::Mask>> collect_protect_masks(Object *p_terrain, std::vector<std::shared_ptr<const sc::Mask>> *r_all = nullptr, std::vector<Snapshot::LayerMask> *r_some = nullptr) const;
+	std::vector<std::shared_ptr<const sc::Mask>> collect_protect_masks(Object *p_terrain, std::vector<std::shared_ptr<const sc::Mask>> *r_all = nullptr, std::vector<Snapshot::LayerMask> *r_some = nullptr, std::vector<std::shared_ptr<const sc::Mask>> *r_ground = nullptr) const;
 	// D5: a protect area changed: every other node on the terrain redoes those cells.
 	void dirty_other_nodes(const std::set<std::pair<int, int>> &p_cells, const char *p_reason);
 	std::set<std::pair<int, int>> cells_of(const AABB &p_area) const;

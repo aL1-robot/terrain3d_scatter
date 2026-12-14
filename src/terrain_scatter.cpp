@@ -1632,9 +1632,9 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		if (p.moisture != 0) maxavoid = std::max(maxavoid, 1.25f * p.moisture_range);
 		if (p.edge != 0 || p.edge_lean > 0.f) maxavoid = std::max(maxavoid, p.edge_band);
 		for (const Snapshot::LayerMask &m : snap.layer_holes)
-			if (m.names.count(p.name) && (m.patch < 0 || vs.patch < m.patch)) p.holes.push_back(m.mask);
+			if (m.applies_to(p.name) && (m.patch < 0 || vs.patch < m.patch)) p.holes.push_back(m.mask);
 		for (const Snapshot::LayerMask &m : snap.layer_protect)
-			if (m.names.count(p.name)) p.protect.push_back(m.mask);
+			if (m.applies_to(p.name)) p.protect.push_back(m.mask);
 		snap.dirty_margin = std::max(snap.dirty_margin, 2.f * (p.max_radius() + maxavoid + p.min_spacing) + snap.vertex_spacing);
 		// S1: a stream_near_camera layer is drawn by the streamer only. The normal scatter still places it where other
 		// layers avoid it, but never writes it (its stored cells get cleared); the stream snapshot writes only it.
@@ -1699,6 +1699,53 @@ static sc::EdgeShape edge_shape_of(const TerrainArea *v, bool p_hole) {
 		e.strength = v->get_protect_strength();
 	}
 	return e;
+}
+
+// A per-layer override's band (TerrainArea.layer_overrides): p_hole for what it cuts (hole, patch), else protect.
+static sc::EdgeShape edge_shape_of(const ScatterAreaRule *r, bool p_hole) {
+	sc::EdgeShape e;
+	e.width = r->get_falloff();
+	e.position = r->get_position();
+	e.curve = r->get_curve();
+	e.noise = r->get_noise();
+	e.noise_scale = r->get_noise_scale();
+	if (p_hole) {
+		e.cut = 1.f - r->get_inside_density();
+		e.scale_in = r->get_scale();
+	} else {
+		e.strength = r->get_strength();
+	}
+	return e;
+}
+
+// How an area reaches this node's layers: p_default (its own settings) for the layers it affects without an override,
+// and one mask per override that affects its layer. Without overrides: exactly as before (p_all for all layers).
+template <class LayerMask> // Snapshot::LayerMask (private to TerrainScatter)
+static void area_layer_masks(const TerrainArea *v, const std::shared_ptr<const sc::Mask> &p_default, const String &p_prefix, int p_patch, bool p_hole,
+		std::vector<std::shared_ptr<const sc::Mask>> *r_all, std::vector<LayerMask> *r_some) {
+	const std::map<std::string, Ref<ScatterAreaRule>> rules = v->overrides_for(p_prefix);
+	if (rules.empty()) {
+		if (v->get_affect_all_layers()) {
+			if (r_all) r_all->push_back(p_default);
+		} else if (r_some) {
+			r_some->push_back({ p_default, names_set(v->get_affected_layers(), p_prefix), p_patch });
+		}
+		return;
+	}
+	if (!r_some) return;
+	std::set<std::string> ruled;
+	for (const auto &kv : rules) ruled.insert(kv.first);
+	if (v->get_affect_all_layers()) r_some->push_back({ p_default, ruled, p_patch, true });
+	else {
+		std::set<std::string> names = names_set(v->get_affected_layers(), p_prefix);
+		for (const std::string &n : ruled) names.erase(n);
+		if (!names.empty()) r_some->push_back({ p_default, names, p_patch });
+	}
+	for (const auto &kv : rules) {
+		if (kv.second->get_rule() != 0) continue; // not affected
+		const sc::EdgeShape es = edge_shape_of(kv.second.ptr(), p_hole);
+		if (auto m = mask_from_volume(v, 0.f, false, &es)) r_some->push_back({ m, { kv.first }, p_patch });
+	}
 }
 
 // D3: a path's centre line as the core needs it. With p_terrain the target heights are worked out on it (the terrain
@@ -2131,8 +2178,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		const sc::EdgeShape es = edge_shape_of(v, true);
 		auto m = mask_from_volume(v, 0.f, false, &es);
 		if (!m) continue;
-		if (v->get_affect_all_layers()) holes.push_back(m);
-		else snap->layer_holes.push_back({ m, names_set(v->get_affected_layers(), String()) });
+		area_layer_masks(v, m, String(), -1, true, &holes, &snap->layer_holes);
 	}
 	// Patch: a hole over edge_falloff for what it replaces, the mirror of its own scene's fade-in, so the two cross-fade.
 	// It cuts every scene but its own and later patches' (index = tree order).
@@ -2140,10 +2186,11 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	for (int k = 0; k < (int)patches.size(); k++) {
 		auto m = mask_from_volume(patches[k], patches[k]->get_edge_falloff());
 		if (!m) continue;
-		if (patches[k]->get_affect_all_layers()) patch_cuts.push_back({ m, k });
-		else snap->layer_holes.push_back({ m, names_set(patches[k]->get_affected_layers(), String()), k });
+		std::vector<std::shared_ptr<const sc::Mask>> all;
+		area_layer_masks(patches[k], m, String(), k, true, &all, &snap->layer_holes);
+		for (auto &am : all) patch_cuts.push_back({ am, k });
 	}
-	if (terrain_changes_active()) snap->protect = collect_protect_masks(terrain, &snap->protect_all, &snap->layer_protect); // D5: from every node on the terrain
+	if (terrain_changes_active()) snap->protect = collect_protect_masks(terrain, &snap->protect_all, &snap->layer_protect, &snap->protect_ground); // D5: from every node on the terrain
 
 	auto add_scene = [&](const Ref<ScatterProfile> &prof, std::shared_ptr<const sc::Mask> region, int p_patch, TerrainArea *p_area,
 							 std::shared_ptr<const sc::PathDef> p_along = nullptr) {
@@ -2302,7 +2349,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		build_sculpt(*snap, sculpts, true, writable, writable_control, data);
 	}
 	snap->ground_scene.terrain = &snap->terrain;
-	snap->ground_scene.protect = snap->protect_all;
+	snap->ground_scene.protect = snap->protect_ground;
 	if (p_with_terrain) assign_cache_keys(*snap); // S2
 	return snap;
 }
@@ -4467,7 +4514,7 @@ void TerrainScatter::_set_paint_data(const PackedByteArray &p_data) {
 	}
 }
 
-std::vector<std::shared_ptr<const sc::Mask>> TerrainScatter::collect_protect_masks(Object *p_terrain, std::vector<std::shared_ptr<const sc::Mask>> *r_all, std::vector<Snapshot::LayerMask> *r_some) const {
+std::vector<std::shared_ptr<const sc::Mask>> TerrainScatter::collect_protect_masks(Object *p_terrain, std::vector<std::shared_ptr<const sc::Mask>> *r_all, std::vector<Snapshot::LayerMask> *r_some, std::vector<std::shared_ptr<const sc::Mask>> *r_ground) const {
 	std::vector<std::shared_ptr<const sc::Mask>> out;
 	std::vector<TerrainScatter *> nodes = nodes_on_terrain(p_terrain, nullptr);
 	if (std::find(nodes.begin(), nodes.end(), this) == nodes.end()) nodes.push_back(const_cast<TerrainScatter *>(this));
@@ -4479,11 +4526,8 @@ std::vector<std::shared_ptr<const sc::Mask>> TerrainScatter::collect_protect_mas
 			auto m = mask_from_volume(v, v->get_feather(), false, &es);
 			if (!m) continue;
 			out.push_back(m);
-			if (v->get_affect_all_layers()) {
-				if (r_all) r_all->push_back(m);
-			} else if (r_some) {
-				r_some->push_back({ m, names_set(v->get_affected_layers(), ts == this ? String() : String(get_name()) + "/") });
-			}
+			if (r_ground && v->get_affect_all_layers()) r_ground->push_back(m);
+			area_layer_masks(v, m, ts == this ? String() : String(get_name()) + "/", -1, false, r_all, r_some);
 		}
 	}
 	return out;

@@ -313,17 +313,23 @@ void ScatterLayer::_rename_in_areas(const String &p_old, const String &p_new) {
 	const TypedArray<Node> areas = tree->get_nodes_in_group(sc_groups::volumes);
 	for (int i = 0; i < areas.size(); i++) {
 		TerrainArea *a = Object::cast_to<TerrainArea>((Object *)areas[i]);
-		if (!a || a->get_affected_layers().is_empty()) continue;
+		if (!a) continue;
 		TerrainScatter *own = a->get_scatter();
-		const PackedStringArray old = a->get_affected_layers();
-		PackedStringArray names;
-		for (int k = 0; k < old.size(); k++) {
-			String n = old[k];
+		auto renamed = [&](String n) {
 			if (n == p_old && own && own->uses_profile(prof)) n = p_new;
 			for (int u = 0; u < users.size(); u++)
 				if (n == users[u] + String("/") + p_old) n = users[u] + String("/") + p_new;
-			names.push_back(n);
+			return n;
+		};
+		const Array rules = a->get_layer_overrides(); // per-layer overrides follow the rename too
+		for (int k = 0; k < rules.size(); k++) {
+			Ref<ScatterAreaRule> r = rules[k];
+			if (r.is_valid() && !r->get_layer_name().is_empty() && renamed(r->get_layer_name()) != r->get_layer_name()) r->set_layer_name(renamed(r->get_layer_name()));
 		}
+		if (a->get_affected_layers().is_empty()) continue;
+		const PackedStringArray old = a->get_affected_layers();
+		PackedStringArray names;
+		for (int k = 0; k < old.size(); k++) names.push_back(renamed(old[k]));
 		if (names != old) a->set_affected_layers(names);
 	}
 }

@@ -10,6 +10,8 @@
 #include <godot_cpp/variant/string.hpp>
 
 #include <algorithm>
+#include <map>
+#include <string>
 #include <memory>
 #include <vector>
 
@@ -48,6 +50,48 @@ public:
 
 protected:
 	static void _bind_methods();
+};
+
+// What a Hole, Patch or Protect terrain area does to one layer (TerrainArea.layer_overrides), like a path's layer rules:
+// add one per layer that should get its own edge, or none of the area. Layers without one follow the area's settings.
+// A new rule starts from the area's current settings (TerrainArea::set_layer_overrides).
+class ScatterAreaRule : public Resource {
+	GDCLASS(ScatterAreaRule, Resource);
+
+public:
+	String layer_name;
+	int rule = 0; // 0 Affect (with this rule's band), 1 Exempt (the area leaves the layer alone)
+	float falloff = 0.f; // m: the band (hole: perimeter_falloff, protect: feather, patch: edge_falloff)
+	int position = 0; // the band lies 0 inside the outline, 1 centred on it, 2 outside it
+	float curve = 1.f;
+	float inside_density = 0.f; // hole / patch: what stays of the layer inside
+	float scale = 1.f; // hole / patch: size of what still grows inside
+	float strength = 1.f; // protect: how much of the layer's terrain changes it blocks
+	float noise = 0.f, noise_scale = 8.f; // m
+	int64_t owner_area_id = 0; // weak link to the area holding it: layer_name becomes a dropdown, fields follow its mode
+
+	void set_layer_name(const String &v) { layer_name = v; emit_changed(); }
+	String get_layer_name() const { return layer_name; }
+	void set_rule(int v) { rule = v == 1 ? 1 : 0; emit_changed(); notify_property_list_changed(); }
+	int get_rule() const { return rule; }
+#define SAR_PROP(type, name, lo, hi) \
+	void set_##name(type v) { name = v < lo ? lo : (v > hi ? hi : v); emit_changed(); } \
+	type get_##name() const { return name; }
+	SAR_PROP(float, falloff, 0.f, 1e5f)
+	SAR_PROP(int, position, 0, 2)
+	SAR_PROP(float, curve, -1e3f, 1e3f)
+	SAR_PROP(float, inside_density, 0.f, 1.f)
+	SAR_PROP(float, scale, 0.f, 1.f)
+	SAR_PROP(float, strength, 0.f, 1.f)
+	SAR_PROP(float, noise, 0.f, 1e4f)
+	SAR_PROP(float, noise_scale, 0.1f, 1e5f)
+#undef SAR_PROP
+	// metres the band reaches past the outline
+	float reach() const { return rule != 0 ? 0.f : (position == 2 ? falloff : position == 1 ? 0.5f * falloff : 0.f) + noise; }
+
+protected:
+	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
 };
 
 // Scene-tree groups used so a volume works anywhere in the scene, not only as a child of the TerrainScatter node.
@@ -97,6 +141,8 @@ private:
 	// hole and protect: for every layer, or only for the ones in affected_layers (names, "<node>/<layer>" for other nodes)
 	bool affect_all_layers = true;
 	PackedStringArray affected_layers;
+	Array layer_overrides; // ScatterAreaRule per layer that gets its own edge (or is left alone); the rest follow the area
+	void on_override_changed() { notify_changed(); }
 	float edge_falloff = 3.f;
 	Ref<ScatterProfile> profile; // Scatter: what it scatters (Phase 4 A1: null = nothing). Patch: what replaces (null = nothing)
 	NodePath scatter_node; // D7: the TerrainScatter this volume belongs to (empty = nearest TerrainScatter ancestor)
@@ -195,9 +241,17 @@ public:
 	// D3: extra metres around the curve that its footprint covers (a path's width and shoulders)
 	// P1: how far a hole's or protect area's perimeter reaches past the outline (Outside / Centered band, noise)
 	float perimeter_reach() const {
-		if (mode != 1 && mode != 2) return 0.f;
-		const float w = std::max(is_hole() ? perimeter_falloff : 0.f, mode == 2 ? feather : 0.f);
-		return (perimeter_position == 2 ? w : perimeter_position == 1 ? 0.5f * w : 0.f) + perimeter_noise;
+		float r = 0.f;
+		if (mode == 1 || mode == 2) {
+			const float w = std::max(is_hole() ? perimeter_falloff : 0.f, mode == 2 ? feather : 0.f);
+			r = (perimeter_position == 2 ? w : perimeter_position == 1 ? 0.5f * w : 0.f) + perimeter_noise;
+		}
+		if (uses_layer_overrides())
+			for (int i = 0; i < layer_overrides.size(); i++) {
+				Ref<ScatterAreaRule> o = layer_overrides[i];
+				if (o.is_valid()) r = std::max(r, o->reach());
+			}
+		return r;
 	}
 	virtual float get_bounds_margin() const { return perimeter_reach(); }
 	// D3: whether the points follow the terrain (a path with "follow curve" heights keeps its own Y)
@@ -227,6 +281,12 @@ public:
 	PackedStringArray get_affected_layers() const { return affected_layers; }
 	bool picks_layers() const { return (mode == 1 || mode == 2 || mode == 4) && !path_node && !affect_all_layers; }
 	PackedStringArray get_layer_choices() const; // what affected_layers can hold
+	bool uses_layer_overrides() const { return (mode == 1 || mode == 2 || mode == 4) && !path_node; }
+	void set_layer_overrides(const Array &v);
+	Array get_layer_overrides() const { return layer_overrides; }
+	// The valid rules naming a layer that starts with p_prefix, by name without it (a later rule for a name wins).
+	// Empty unless uses_layer_overrides().
+	std::map<std::string, Ref<ScatterAreaRule>> overrides_for(const String &p_prefix) const;
 	// E1
 	std::shared_ptr<SculptCache> sculpt_cache;
 	sc::SculptRect sculpt_reserve; // vertices the field must also cover (a stroke being painted)

@@ -196,6 +196,17 @@ PackedStringArray TerrainArea::_get_configuration_warnings() const {
 			if (!missing.is_empty()) w.push_back(String("affected_layers has layers that do not exist any more: ") + String(", ").join(missing) + ".");
 		}
 	}
+	if (uses_layer_overrides() && ts && !layer_overrides.is_empty()) {
+		const PackedStringArray known = ts->get_layer_choices(true);
+		PackedStringArray missing;
+		for (int i = 0; i < layer_overrides.size(); i++) {
+			Ref<ScatterAreaRule> r = layer_overrides[i];
+			if (r.is_null()) continue;
+			if (r->get_layer_name().is_empty()) missing.push_back("(no layer picked)");
+			else if (!known.has(r->get_layer_name()) || (!is_protect() && r->get_layer_name().contains("/"))) missing.push_back(r->get_layer_name());
+		}
+		if (!missing.is_empty()) w.push_back(String("layer_overrides has rules for layers this area can't reach, so they do nothing: ") + String(", ").join(missing) + ".");
+	}
 	if (is_sculpt()) {
 		if (ts && !ts->get_terrain_changes()) w.push_back(String("'") + String(ts->get_name()) + "' has terrain_changes off, so this paint area has no effect.");
 		PackedStringArray missing;
@@ -573,6 +584,7 @@ void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 	}
 	else if (n == StringName("affect_all_layers")) hide = mode != 1 && mode != 2 && mode != 4;
 	else if (n == StringName("affected_layers")) hide = !picks_layers();
+	else if (n == StringName("layer_overrides")) hide = !uses_layer_overrides();
 	else if (n == StringName("paint_layers")) hide = mode != 3 || path_node;
 	else if (n == StringName("active_paint_layer")) {
 		hide = mode != 3 || path_node || paint_layers.is_empty();
@@ -648,6 +660,96 @@ void TerrainArea::pop_stroke() {
 	parsed_hash.pop_back();
 	rebuild_effective();
 	notify_changed();
+}
+
+// ------------------------------------------------------------------ per-layer overrides
+void ScatterAreaRule::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_layer_name", "value"), &ScatterAreaRule::set_layer_name);
+	ClassDB::bind_method(D_METHOD("get_layer_name"), &ScatterAreaRule::get_layer_name);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "layer_name"), "set_layer_name", "get_layer_name");
+	ClassDB::bind_method(D_METHOD("set_rule", "value"), &ScatterAreaRule::set_rule);
+	ClassDB::bind_method(D_METHOD("get_rule"), &ScatterAreaRule::get_rule);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "rule", PROPERTY_HINT_ENUM, "Affect,Exempt"), "set_rule", "get_rule");
+#define SAR_BIND(name, type, hint, hint_string) \
+	ClassDB::bind_method(D_METHOD("set_" #name, "value"), &ScatterAreaRule::set_##name); \
+	ClassDB::bind_method(D_METHOD("get_" #name), &ScatterAreaRule::get_##name); \
+	ADD_PROPERTY(PropertyInfo(type, #name, hint, hint_string), "set_" #name, "get_" #name);
+	SAR_BIND(falloff, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m")
+	SAR_BIND(position, Variant::INT, PROPERTY_HINT_ENUM, "Inside,Centered,Outside")
+	SAR_BIND(curve, Variant::FLOAT, PROPERTY_HINT_EXP_EASING, "")
+	SAR_BIND(inside_density, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,1,0.01")
+	SAR_BIND(scale, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,1,0.01")
+	SAR_BIND(strength, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,1,0.01")
+	SAR_BIND(noise, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,10,0.05,or_greater,suffix:m")
+	SAR_BIND(noise_scale, Variant::FLOAT, PROPERTY_HINT_RANGE, "0.5,100,0.5,or_greater,suffix:m")
+#undef SAR_BIND
+}
+
+// layer_name as a dropdown of the layers the area can affect (another name can still be typed); the rule's names and
+// fields follow the area's mode (hidden values stay in the file)
+void ScatterAreaRule::_validate_property(PropertyInfo &p_property) const {
+	const TerrainArea *a = owner_area_id ? Object::cast_to<TerrainArea>(UtilityFunctions::instance_from_id(owner_area_id)) : nullptr;
+	const StringName n = p_property.name;
+	const int mode = a ? a->get_mode() : -1;
+	const bool cuts = !a || a->is_hole() || a->is_patch(); // the band thins the layer out
+	if (n == StringName("layer_name")) {
+		if (a) {
+			p_property.hint = PROPERTY_HINT_ENUM_SUGGESTION;
+			p_property.hint_string = String(",").join(a->get_layer_choices());
+		}
+		return;
+	}
+	if (n == StringName("rule")) {
+		if (mode == 1) p_property.hint_string = "Cut,Exempt";
+		else if (mode == 2) p_property.hint_string = a->is_hole() ? "Protect and cut,Exempt" : "Protect,Exempt";
+		else if (mode == 4) p_property.hint_string = "Replace,Exempt";
+		return;
+	}
+	bool hide = rule != 0;
+	if (n == StringName("inside_density") || n == StringName("scale")) hide = hide || !cuts;
+	else if (n == StringName("strength")) hide = hide || (a && !a->is_protect());
+	if (hide) p_property.usage = PROPERTY_USAGE_STORAGE;
+}
+
+void TerrainArea::set_layer_overrides(const Array &v) {
+	const Callable cb = callable_mp(this, &TerrainArea::on_override_changed);
+	for (int i = 0; i < layer_overrides.size(); i++) {
+		Ref<ScatterAreaRule> r = layer_overrides[i];
+		if (r.is_valid() && r->is_connected("changed", cb)) r->disconnect("changed", cb);
+	}
+	layer_overrides = v;
+	for (int i = 0; i < layer_overrides.size(); i++) {
+		Ref<ScatterAreaRule> r = layer_overrides[i];
+		if (r.is_null()) continue;
+		if (r->owner_area_id == 0 && r->layer_name.is_empty()) { // just added: start from what the area does now
+			if (mode == 4) r->falloff = edge_falloff;
+			else {
+				r->falloff = mode == 2 ? feather : perimeter_falloff;
+				r->position = perimeter_position;
+				r->curve = perimeter_curve;
+				r->noise = perimeter_noise;
+				r->noise_scale = perimeter_noise_scale;
+				r->inside_density = perimeter_inside_density;
+				r->scale = perimeter_scale;
+				r->strength = protect_strength;
+			}
+		}
+		r->owner_area_id = (int64_t)get_instance_id();
+		if (!r->is_connected("changed", cb)) r->connect("changed", cb);
+	}
+	notify_changed();
+}
+
+std::map<std::string, Ref<ScatterAreaRule>> TerrainArea::overrides_for(const String &p_prefix) const {
+	std::map<std::string, Ref<ScatterAreaRule>> out;
+	if (!uses_layer_overrides()) return out;
+	for (int i = 0; i < layer_overrides.size(); i++) {
+		Ref<ScatterAreaRule> r = layer_overrides[i];
+		if (r.is_null() || r->layer_name.is_empty()) continue;
+		if (!p_prefix.is_empty() && !r->layer_name.begins_with(p_prefix)) continue;
+		out[std::string(r->layer_name.substr(p_prefix.length()).utf8().get_data())] = r;
+	}
+	return out;
 }
 
 // ------------------------------------------------------------------ paint layers
@@ -1146,6 +1248,9 @@ void TerrainArea::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_layer_choices"), &TerrainArea::get_layer_choices);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "affect_all_layers"), "set_affect_all_layers", "get_affect_all_layers");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_STRING_ARRAY, "affected_layers"), "set_affected_layers", "get_affected_layers");
+	ClassDB::bind_method(D_METHOD("set_layer_overrides", "rules"), &TerrainArea::set_layer_overrides);
+	ClassDB::bind_method(D_METHOD("get_layer_overrides"), &TerrainArea::get_layer_overrides);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "layer_overrides", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterAreaRule"), "set_layer_overrides", "get_layer_overrides");
 	ClassDB::bind_method(D_METHOD("set_amount", "value"), &TerrainArea::set_amount);
 	ClassDB::bind_method(D_METHOD("get_amount"), &TerrainArea::get_amount);
 	ClassDB::bind_method(D_METHOD("set_apply_order", "value"), &TerrainArea::set_apply_order);

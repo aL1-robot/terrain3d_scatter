@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterAreaRule" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		What a Hole, Patch or Protect terrain [TerrainArea] does to one scatter layer: its own edge for that layer, or leave the layer alone.
+	</brief_description>
+	<description>
+		Used in [member TerrainArea.layer_overrides], like [ScatterPathRule] on a path. It replaces the area's own settings for this one layer: for example a hole that clears trees 6 m beyond its outline but lets grass grow right up to it, or a patch that replaces the bushes with a soft 8 m cross-fade and the rocks with a hard edge. Layers without a rule follow the area ([member TerrainArea.affect_all_layers], [member TerrainArea.affected_layers] and the Perimeter settings). A rule for a layer counts even when that layer isn't ticked in [member TerrainArea.affected_layers].
+		A new rule starts with the area's current settings. The inspector shows only the settings that apply to the area's mode.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="curve" type="float" setter="set_curve" getter="get_curve" default="1.0">
+			How the effect rises across the band (like [member TerrainArea.perimeter_curve]): 1 = even, above 1 = slow start, below 1 = fast start.
+		</member>
+		<member name="falloff" type="float" setter="set_falloff" getter="get_falloff" default="0.0">
+			Metres over which the area's effect on this layer fades in. Hole: like [member TerrainArea.perimeter_falloff]. Protect terrain: like [member TerrainArea.feather]. Patch: like [member TerrainArea.edge_falloff], the cross-fade from this layer to the patch's own profile. 0 = a hard edge.
+		</member>
+		<member name="inside_density" type="float" setter="set_inside_density" getter="get_inside_density" default="0.0">
+			Hole, Patch and Protect terrain with [member TerrainArea.also_block_scatter]: how much of this layer still grows inside (0 = none, 0.3 = 30 %), like [member TerrainArea.perimeter_inside_density].
+		</member>
+		<member name="layer_name" type="String" setter="set_layer_name" getter="get_layer_name" default="&quot;&quot;">
+			The layer this rule is for, from the area's [TerrainScatter]. A Protect terrain area can also name a layer of another TerrainScatter on the terrain as [code]"node/layer"[/code]. The inspector lists them. Renaming a layer in the layer list updates this.
+		</member>
+		<member name="noise" type="float" setter="set_noise" getter="get_noise" default="0.0">
+			Metres the band wobbles in and out, so the edge for this layer isn't the outline's exact shape, like [member TerrainArea.perimeter_noise].
+		</member>
+		<member name="noise_scale" type="float" setter="set_noise_scale" getter="get_noise_scale" default="8.0">
+			Size of the wobbles of [member noise], in metres.
+		</member>
+		<member name="position" type="int" setter="set_position" getter="get_position" default="0">
+			Where the [member falloff] band lies: [b]Inside[/b] (0) the outline, [b]Centered[/b] (1) on it, or [b]Outside[/b] (2) it (the area then reaches past its outline for this layer).
+		</member>
+		<member name="rule" type="int" setter="set_rule" getter="get_rule" default="0">
+			[b]Affect[/b] (0): the area affects this layer with this rule's settings (shown as Cut for a hole, Protect for a protect area, Replace for a patch).
+			[b]Exempt[/b] (1): the area leaves this layer alone: a hole doesn't cut it, a patch doesn't replace it, a protect area doesn't hold back its terrain changes. This applies even when [member TerrainArea.affect_all_layers] is on.
+		</member>
+		<member name="scale" type="float" setter="set_scale" getter="get_scale" default="1.0">
+			Hole, Patch and Protect terrain with [member TerrainArea.also_block_scatter]: size of what of this layer still grows inside the band (1 = full size), like [member TerrainArea.perimeter_scale].
+		</member>
+		<member name="strength" type="float" setter="set_strength" getter="get_strength" default="1.0">
+			Protect terrain: how much of this layer's mounds, dips and ground paint the area holds back (1 = all), like [member TerrainArea.protect_strength].
+		</member>
+	</members>
+</class>
