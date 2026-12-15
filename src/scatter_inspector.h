@@ -50,6 +50,7 @@ public:
 
 private:
 	int kind = KIND_MESH;
+	bool single = false; // an int property: one id, or -1 for none (ScatterTextureRule.texture)
 	VBoxContainer *box = nullptr;
 	Label *info = nullptr;
 	HFlowContainer *flow = nullptr;
@@ -73,6 +74,7 @@ protected:
 
 public:
 	void set_kind(int p_kind);
+	void set_single(bool p_single) { single = p_single; }
 	void _update_property() override;
 
 	ScatterAssetPicker();

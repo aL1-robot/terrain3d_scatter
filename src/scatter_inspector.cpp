@@ -332,11 +332,18 @@ void ScatterAssetPicker::set_kind(int p_kind) {
 PackedInt32Array ScatterAssetPicker::current_value() {
 	Object *o = get_edited_object();
 	if (!o) return PackedInt32Array();
+	if (single) {
+		PackedInt32Array v;
+		const int id = (int)(int64_t)o->get(get_edited_property());
+		if (id >= 0) v.push_back(id);
+		return v;
+	}
 	return o->get(get_edited_property());
 }
 
 void ScatterAssetPicker::apply(const PackedInt32Array &p_value) {
-	emit_changed(get_edited_property(), p_value);
+	if (single) emit_changed(get_edited_property(), p_value.is_empty() ? -1 : p_value[p_value.size() - 1]);
+	else emit_changed(get_edited_property(), p_value);
 }
 
 // Selected look: a thick border and a tint in the editor's accent colour; unselected buttons are dimmed.
@@ -421,7 +428,8 @@ void ScatterAssetPicker::refresh(bool p_force_rebuild) {
 	} else if (count == 0) {
 		info->set_text(mesh ? "Terrain3D has no meshes yet. Add them in the Terrain3D asset dock, then pick them here." : "Terrain3D has no textures yet. Add them in the Terrain3D asset dock, then pick them here.");
 	} else if (value.is_empty()) {
-		info->set_text(mesh ? "Click the meshes this layer places (several = random variants)." : "Click textures to select them. None selected = no texture limit.");
+		if (single) info->set_text("Click the texture this rule puts on the ground.");
+		else info->set_text(mesh ? "Click the meshes this layer places (several = random variants)." : "Click textures to select them. None selected = no texture limit.");
 	} else {
 		info->set_text(String());
 	}
@@ -452,6 +460,14 @@ void ScatterAssetPicker::_notification(int p_what) {
 void ScatterAssetPicker::on_toggled(bool p_pressed, int p_id) {
 	show_selected(p_id, p_pressed); // immediate feedback; the inspector confirms it on its next update
 	PackedInt32Array v = current_value();
+	if (single) { // one texture: picking another replaces it
+		for (int id = 0; id < (int)buttons.size(); id++)
+			if (id != p_id) show_selected(id, false);
+		v.clear();
+		if (p_pressed) v.push_back(p_id);
+		apply(v);
+		return;
+	}
 	if (p_pressed) {
 		if (!v.has(p_id)) v.push_back(p_id);
 	} else {
@@ -483,7 +499,7 @@ void ScatterAssetPicker::on_ids_focus_exited() {
 
 // ------------------------------------------------------------------ inspector plugin
 bool ScatterInspectorPlugin::_can_handle(Object *p_object) const {
-	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterRule>(p_object) || Object::cast_to<ScatterGroundPaint>(p_object) || Object::cast_to<TerrainArea>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
+	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterRule>(p_object) || Object::cast_to<ScatterGroundPaint>(p_object) || Object::cast_to<ScatterTextureRule>(p_object) || Object::cast_to<TerrainArea>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
 			Object::cast_to<TerrainScatter>(p_object);
 }
 
@@ -534,6 +550,14 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		if (p_type != Variant::PACKED_INT32_ARRAY || p_name != "textures") return false;
 		ScatterAssetPicker *picker = memnew(ScatterAssetPicker);
 		picker->set_kind(ScatterAssetPicker::KIND_TEXTURE);
+		add_property_editor(p_name, picker);
+		return true;
+	}
+	if (Object::cast_to<ScatterTextureRule>(p_object)) { // texture rules: the rule's texture from thumbnails
+		if (p_type != Variant::INT || p_name != "texture") return false;
+		ScatterAssetPicker *picker = memnew(ScatterAssetPicker);
+		picker->set_kind(ScatterAssetPicker::KIND_TEXTURE);
+		picker->set_single(true);
 		add_property_editor(p_name, picker);
 		return true;
 	}

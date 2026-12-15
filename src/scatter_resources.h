@@ -191,6 +191,44 @@ protected:
 	static void _bind_methods();
 };
 
+// Texture rules (TerrainScatter.texture_rules): one rule of the stack that replaces Terrain3D's two-texture autoshader.
+// Where its conditions hold (height, slope, facing, hollows / ridges, near paths, noise) its texture covers the rules
+// before it. Written into the terrain's control map at scatter time, only where the terrain is autoshaded.
+class ScatterTextureRule : public Resource {
+	GDCLASS(ScatterTextureRule, Resource);
+
+public:
+	SC_PROP(bool, enabled, true)
+	SC_PROP(int, texture, -1) // Terrain3D texture id (-1 = none picked yet: the rule does nothing)
+	SC_PROP(float, strength, 1.f)
+	SC_PROP(float, height_min, -10000.f)
+	SC_PROP(float, height_max, 10000.f)
+	SC_PROP(float, height_falloff, 5.f)
+	SC_PROP(float, slope_min, 0.f)
+	SC_PROP(float, slope_max, 90.f)
+	SC_PROP(float, slope_falloff, 5.f)
+	SC_PROP(float, facing_amount, 0.f)
+	SC_PROP(float, facing_direction, 0.f)
+	int ground_shape = 0; // 0 Any, 1 Hollows, 2 Ridges
+	void set_ground_shape(int v) { ground_shape = v; emit_changed(); notify_property_list_changed(); }
+	int get_ground_shape() const { return ground_shape; }
+	SC_PROP(float, shape_depth, 0.5f)
+	SC_PROP(float, shape_radius, 8.f)
+	int near_paths = 0; // 0 Anywhere, 1 Near paths, 2 Away from paths
+	void set_near_paths(int v) { near_paths = v; emit_changed(); notify_property_list_changed(); }
+	int get_near_paths() const { return near_paths; }
+	SC_PROP(int, path_kind, 0) // 0 Roads and rivers, 1 Roads, 2 Rivers
+	SC_PROP(float, path_distance, 3.f)
+	SC_PROP(float, path_falloff, 2.f)
+	SC_PROP(float, noise_amount, 0.f)
+	SC_PROP(float, noise_scale, 20.f)
+	SC_PROP(int, seed, 0)
+
+protected:
+	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
+};
+
 class ScatterProfile;
 
 class ScatterLayer : public Resource {

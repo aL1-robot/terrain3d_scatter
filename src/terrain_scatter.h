@@ -22,6 +22,7 @@
 
 #include "core/scatter_core.h"
 #include "core/scatter_record.h"
+#include "core/texture_rules.h"
 #include "scatter_resources.h"
 #include "terrain_path.h"
 #include "terrain_area.h"
@@ -94,6 +95,8 @@ private:
 		bool own_paths = false; // this node has paths (cells without a PathCell then get none)
 		std::shared_ptr<const sc::PathField> scatter_paths; // paths the layers react to (this and earlier nodes)
 		std::shared_ptr<const sc::PathField> wet_paths; // this node's paths, when one of them wets its banks
+		// texture rules: per region, the rule word of every pixel (ctl::RULE_NONE = none). Empty = no rules.
+		std::map<std::pair<int, int>, std::shared_ptr<const std::vector<uint16_t>>> rule_words;
 		sc::Scene ground_scene; // terrain + protect only: finishes the ground of a cell when no volume scene exists
 		float ground_scene_protect_factor(float x, float z) const {
 			float p = 0.f;
@@ -114,6 +117,7 @@ private:
 		std::vector<uint8_t> color_on; // E1: their colour map pixels (empty = none)
 		std::vector<uint32_t> color;
 		std::vector<uint8_t> wet; // river wetness over the colour map, 0..255 (empty = none)
+		std::vector<uint16_t> rule; // texture rules: the rule word per pixel (empty = none)
 	};
 	struct Batch {
 		std::shared_ptr<Snapshot> snap;
@@ -197,6 +201,8 @@ private:
 		std::vector<uint32_t> pixels;
 		bool had = false;
 		sc::PaintCell cell;
+		bool had_rule = false; // texture rules
+		sc::RuleCell rule;
 	};
 	using PaintCells = std::map<std::pair<int, int>, PaintUndo>;
 	struct UndoSnapshot {
@@ -309,12 +315,39 @@ private:
 		std::vector<int> tex;
 		std::vector<float> blend;
 		std::vector<uint32_t> mask, bits; // E1
+		std::vector<uint16_t> rule; // texture rules
 	};
 	std::map<std::pair<int, int>, std::vector<PaintJob>> paint_jobs; // region -> cells waiting to be painted
 	String get_paint_path() const;
 	void load_paint();
 	void save_paint();
-	void queue_paint_cell(int p_cx, int p_cz, const int *p_tex, const float *p_blend, int p_region_size, const std::vector<uint32_t> *p_mask = nullptr, const std::vector<uint32_t> *p_bits = nullptr);
+	void queue_paint_cell(int p_cx, int p_cz, const int *p_tex, const float *p_blend, int p_region_size, const std::vector<uint32_t> *p_mask = nullptr, const std::vector<uint32_t> *p_bits = nullptr,
+			const std::vector<uint16_t> *p_rule = nullptr);
+	// Texture rules (TerrainScatter.texture_rules): a stack of ScatterTextureRule that replaces Terrain3D's two-texture
+	// autoshader where the terrain is autoshaded. Worked out per region (cached by content) when a snapshot is built,
+	// written with the paint (the rule record lives in `paint`, its file is scatter_terrain_rules_<uid>.dat).
+	Array texture_rules;
+	std::vector<Ref<Resource>> rule_watched;
+	struct RuleRegion {
+		uint64_t key = 0;
+		std::shared_ptr<const std::vector<uint16_t>> words;
+	};
+	std::map<std::pair<int, int>, RuleRegion> rule_regions; // cache, by region
+	uint64_t autoshade_hash = 0; // the terrain material's autoshader settings at the last check
+	float rules_poll = 0.f;
+	std::vector<std::pair<int, int>> rule_jobs; // regions being worked out (build_rule_words)
+	const sc::TextureRuleSet *rule_job_set = nullptr;
+	const Snapshot *rule_job_snap = nullptr;
+	std::vector<std::shared_ptr<std::vector<uint16_t>>> rule_job_out;
+	void run_rule_region(int p_index);
+	sc::TextureRuleSet build_rule_set(Object *p_terrain) const;
+	bool rules_active() const; // terrain changes on and at least one enabled rule with a texture
+	void build_rule_words(Snapshot &r_snap, Object *p_terrain);
+	void on_rules_changed();
+	void mark_rules_dirty(const char *p_reason);
+	void connect_rules();
+	int wanted_data_version() const;
+	String get_rules_path() const;
 	// E1: the colour map of sculpt areas (paint tools Color and Wetness), kept like the paint (scatter_terrain_color_<uid>.dat)
 	sc::PaintStore color;
 	bool color_loaded = false, color_dirty = false, color_warned = false;
@@ -580,6 +613,8 @@ public:
 	Ref<ScatterProfile> make_starter_profile(Object *p_terrain) const;
 	Ref<ScatterProfile> make_starter_profile_bound() const;
 	static void warn_starter_meshes(const Ref<ScatterProfile> &p_profile);
+	void set_texture_rules(const Array &p_rules);
+	Array get_texture_rules() const { return texture_rules; }
 	void set_auto_update(bool v) { auto_update = v; }
 	bool get_auto_update() const { return auto_update; }
 	void set_scatter_on_ready(bool v) { scatter_on_ready = v; }

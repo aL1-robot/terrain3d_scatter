@@ -152,6 +152,50 @@ void ScatterGroundPaint::_bind_methods() {
 	SC_BIND(ScatterGroundPaint, clear_other_paint, Variant::BOOL)
 }
 
+void ScatterTextureRule::_bind_methods() {
+	SC_BIND(ScatterTextureRule, enabled, Variant::BOOL)
+	SC_BIND(ScatterTextureRule, texture, Variant::INT)
+	SC_BIND_RANGE(ScatterTextureRule, strength, Variant::FLOAT, "0,1,0.01")
+	ADD_GROUP("Height", "height_");
+	SC_BIND_RANGE(ScatterTextureRule, height_min, Variant::FLOAT, "-1000,5000,0.1,or_less,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTextureRule, height_max, Variant::FLOAT, "-1000,5000,0.1,or_less,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTextureRule, height_falloff, Variant::FLOAT, "0,200,0.1,or_greater,suffix:m")
+	ADD_GROUP("Slope", "slope_");
+	SC_BIND_RANGE(ScatterTextureRule, slope_min, Variant::FLOAT, "0,90,0.1,suffix:deg")
+	SC_BIND_RANGE(ScatterTextureRule, slope_max, Variant::FLOAT, "0,90,0.1,suffix:deg")
+	SC_BIND_RANGE(ScatterTextureRule, slope_falloff, Variant::FLOAT, "0,45,0.1,suffix:deg")
+	ADD_GROUP("Facing", "facing_");
+	SC_BIND_RANGE(ScatterTextureRule, facing_amount, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterTextureRule, facing_direction, Variant::FLOAT, "0,360,1,suffix:deg")
+	ADD_GROUP("Ground shape", "");
+	ClassDB::bind_method(D_METHOD("set_ground_shape", "value"), &ScatterTextureRule::set_ground_shape);
+	ClassDB::bind_method(D_METHOD("get_ground_shape"), &ScatterTextureRule::get_ground_shape);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "ground_shape", PROPERTY_HINT_ENUM, "Any,Hollows,Ridges"), "set_ground_shape", "get_ground_shape");
+	SC_BIND_RANGE(ScatterTextureRule, shape_depth, Variant::FLOAT, "0.05,10,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTextureRule, shape_radius, Variant::FLOAT, "1,32,0.5,suffix:m")
+	ADD_GROUP("Paths", "");
+	ClassDB::bind_method(D_METHOD("set_near_paths", "value"), &ScatterTextureRule::set_near_paths);
+	ClassDB::bind_method(D_METHOD("get_near_paths"), &ScatterTextureRule::get_near_paths);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "near_paths", PROPERTY_HINT_ENUM, "Anywhere,Near paths,Away from paths"), "set_near_paths", "get_near_paths");
+	SC_BIND_ENUM(ScatterTextureRule, path_kind, "Roads and rivers,Roads,Rivers")
+	SC_BIND_RANGE(ScatterTextureRule, path_distance, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTextureRule, path_falloff, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
+	ADD_GROUP("Noise", "noise_");
+	SC_BIND_RANGE(ScatterTextureRule, noise_amount, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterTextureRule, noise_scale, Variant::FLOAT, "0.5,200,0.1,or_greater,suffix:m")
+	ADD_GROUP("", "");
+	SC_BIND(ScatterTextureRule, seed, Variant::INT)
+}
+
+// Ground shape and path settings show only when the rule uses them. Hidden values stay in the file.
+void ScatterTextureRule::_validate_property(PropertyInfo &p_property) const {
+	const StringName n = p_property.name;
+	bool hide = false;
+	if (n == StringName("shape_depth") || n == StringName("shape_radius")) hide = ground_shape == 0;
+	else if (n == StringName("path_kind") || n == StringName("path_distance") || n == StringName("path_falloff")) hide = near_paths == 0;
+	if (hide) p_property.usage = PROPERTY_USAGE_STORAGE;
+}
+
 void ScatterLayer::set_ground_paint(const Ref<ScatterGroundPaint> &v) {
 	const Callable cb = callable_mp(this, &ScatterLayer::on_curve_changed);
 	if (ground_paint.is_valid() && ground_paint->is_connected("changed", cb)) ground_paint->disconnect("changed", cb);

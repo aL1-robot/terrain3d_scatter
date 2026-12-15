@@ -19,6 +19,7 @@
 #include "../src/core/river_spray.h"
 #include "../src/core/river_curtain.h"
 #include "../src/core/terrain_displacement_math.h"
+#include "../src/core/texture_rules.h"
 #include <array>
 #include <map>
 #include <chrono>
@@ -4076,6 +4077,155 @@ int main() {
 		CHECK(std::fabs(after / before - lv[2].grow) < 1e-3f, "leaf reduction: a kept card keeps its shape, grown about its centre");
 		const std::vector<LeafLevel> again = reduce_leaves(pos, idx, cards, { 0.125f });
 		CHECK(again[0].idx == lv[2].idx, "leaf reduction: generating again keeps the same leaves");
+	}
+
+	// Texture rules: Terrain3D's autoshader with any number of textures, written into the control map
+	{
+		// encoding
+		bool enc = true;
+		for (int b = 0; b < 32; b++)
+			for (int o = 0; o < 32; o++)
+				for (int q = 0; q <= 63; q++) {
+					const uint16_t r = ctl::rule_encode(b, o, q / 63.f);
+					const uint32_t f = ctl::rule_fields(r);
+					enc = enc && r != ctl::RULE_NONE && (int)(f >> 27) == b && ctl::overlay(f) == o && !ctl::is_auto(f) && (b == o ? ctl::blend(f) == 0 : std::abs(ctl::blend(f) - q * 255 / 63) <= 1);
+				}
+		CHECK(enc, "texture rules: rule words round-trip base, overlay and blend (6 bits); never RULE_NONE; base == overlay gets blend 0");
+
+		// the stack
+		TextureRuleSet set;
+		set.auto_base = 2; set.auto_over = 1; set.auto_slope = 1.f; set.auto_reduction = 0.f;
+		auto at = [&](float ny, float h, float shape = 0.f) {
+			RuleInput in; in.ny = ny; in.h = h; in.shape = shape;
+			in.gx = std::sqrt(std::max(0.f, 1.f / (ny * ny) - 1.f)); // a slope that falls towards -X (faces west)
+			return texture_rules_eval(set, in);
+		};
+		auto base_of = [](uint16_t r) { return (int)(ctl::rule_fields(r) >> 27); };
+		auto over_of = [](uint16_t r) { return ctl::overlay(ctl::rule_fields(r)); };
+		auto blend_of = [](uint16_t r) { return ctl::blend(ctl::rule_fields(r)); };
+		CHECK(base_of(at(1.f, 0.f)) == 1 && blend_of(at(1.f, 0.f)) == 0 && base_of(at(0.5f, 0.f)) == 2, "texture rules: no rules = what the autoshader shows (overlay on flat ground, base on slopes)");
+		TextureRule rock; rock.texture = 5; rock.slope_min = 35.f; rock.slope_falloff = 5.f;
+		TextureRule snow; snow.texture = 7; snow.height_min = 800.f; snow.height_falloff = 50.f; snow.slope_max = 40.f;
+		set.rules = { rock, snow };
+		const float steep = std::cos(50.f * 3.14159265f / 180.f), flat = 1.f, mid = std::cos(20.f * 3.14159265f / 180.f);
+		CHECK(base_of(at(steep, 0.f)) == 5 && base_of(at(flat, 0.f)) == 1, "texture rules: a slope rule puts rock on steep ground only");
+		CHECK(base_of(at(flat, 1000.f)) == 7 && base_of(at(steep, 1000.f)) == 5 && base_of(at(flat, 500.f)) == 1, "texture rules: a height rule puts snow up high, but not on slopes past its slope_max (rock shows there)");
+		const uint16_t edge = at(flat, 800.f - 25.f); // halfway into snow's height falloff
+		CHECK((base_of(edge) == 7 || over_of(edge) == 7) && blend_of(edge) > 0, "texture rules: soft edges blend two textures");
+		set.rules = { snow, rock };
+		TextureRule snow_all = snow; snow_all.slope_max = 90.f;
+		set.rules = { rock, snow_all };
+		CHECK(base_of(at(steep, 1000.f)) == 7, "texture rules: later rules cover earlier ones (snow after rock covers the rock)");
+		set.rules = { snow_all, rock };
+		CHECK(base_of(at(steep, 1000.f)) == 5, "texture rules: ... and the other way round");
+		TextureRule dirt; dirt.texture = 9; dirt.ground_shape = 1; dirt.shape_depth = 0.5f;
+		set.rules = { dirt };
+		CHECK(base_of(at(flat, 0.f, 1.f)) == 9 && base_of(at(flat, 0.f, -1.f)) == 1, "texture rules: hollows (the ground below its surroundings) get dirt, ridges don't");
+		TextureRule west; west.texture = 11; west.facing_amount = 1.f; west.facing_direction = 270.f; // west = -X
+		TextureRule east = west; east.facing_direction = 90.f;
+		set.rules = { west };
+		const bool faces_w = base_of(at(mid, 0.f)) == 11;
+		set.rules = { east };
+		CHECK(faces_w && base_of(at(mid, 0.f)) != 11 && base_of(at(flat, 0.f)) == 11, "texture rules: facing keeps a rule on slopes that face its direction (flat ground faces every way)");
+		TextureRule patchy = rock; patchy.slope_min = 0.f; patchy.noise_amount = 0.6f; patchy.noise_scale = 10.f; patchy.seed = 3;
+		set.rules = { patchy };
+		int with = 0;
+		for (int k = 0; k < 400; k++) {
+			RuleInput in; in.x = (float)(k % 20) * 7.f; in.z = (float)(k / 20) * 7.f;
+			if (base_of(texture_rules_eval(set, in)) == 5) with++;
+		}
+		printf("      noise: rock on %d of 400 points\n", with);
+		CHECK(with > 40 && with < 360, "texture rules: noise breaks a rule up into patches");
+		TextureRule noisy_road = patchy; noisy_road.near_paths = 1; noisy_road.noise_amount = 1.f; // far from any path
+		TextureRule noisy_slope = patchy; noisy_slope.slope_min = 20.f; noisy_slope.slope_max = 30.f; noisy_slope.slope_falloff = 3.f; noisy_slope.noise_amount = 1.f;
+		set.rules = { noisy_road, noisy_slope };
+		int leaked = 0;
+		for (int k = 0; k < 400; k++) {
+			RuleInput in; in.x = (float)(k % 20) * 7.f; in.z = (float)(k / 20) * 7.f; // flat ground, no path near
+			if (base_of(texture_rules_eval(set, in)) == 5 || over_of(texture_rules_eval(set, in)) == 5) leaked++;
+		}
+		CHECK(leaked == 0, "texture rules: noise never puts a rule where its conditions don't hold (no road near, flat ground for a slope rule)");
+
+		// a whole region: a bowl with a steep rim, 64 x 64 at 1 m
+		const int R = 64;
+		std::vector<float> hb((size_t)R * R);
+		std::vector<uint32_t> cb((size_t)R * R, 1u);
+		for (int j = 0; j < R; j++)
+			for (int i = 0; i < R; i++) {
+				const float d = std::sqrt((float)((i - 32) * (i - 32) + (j - 32) * (j - 32)));
+				hb[(size_t)j * R + i] = d < 12.f ? 0.f : std::min(40.f, (d - 12.f) * 3.f); // flat floor, 72 deg walls, flat top
+			}
+		hb[5] = NAN; // no ground
+		TerrainView rv; rv.region_size = R; rv.vertex_spacing = 1.f; rv.add_region(0, 0, hb.data(), cb.data());
+		set.rules = { dirt, rock }; // dirt in hollows, rock on steep ground covers it
+		set.rules[0].shape_radius = 6.f;
+		std::vector<uint16_t> out((size_t)R * R);
+		texture_rules_region(rv, 0, 0, set, nullptr, {}, out.data());
+		const uint16_t floor_c = out[32 * R + 32], wall = out[32 * R + 32 + 16], top = out[32 * R + 63], toe = out[32 * R + 32 + 11];
+		printf("      bowl: floor %d/%d, toe %d/%d, wall %d/%d, top %d/%d\n", base_of(floor_c), over_of(floor_c), base_of(toe), over_of(toe), base_of(wall), over_of(wall), base_of(top), over_of(top));
+		CHECK(base_of(wall) == 5 && base_of(top) == 1 && base_of(toe) == 9 && out[5] == ctl::RULE_NONE, "texture rules: a region: rock on the walls, dirt at the foot of the walls (a hollow), nothing where there is no ground");
+		std::vector<std::shared_ptr<const Mask>> keep;
+		{
+			auto m = std::make_shared<Mask>(); m->x0 = 0.f; m->z0 = 0.f; m->res = 1.f; m->w = 16; m->h = 16; m->v.assign(256, 255);
+			keep.push_back(m);
+		}
+		texture_rules_region(rv, 0, 0, set, nullptr, keep, out.data());
+		CHECK(out[8 * R + 8] == ctl::RULE_NONE && out[32 * R + 48] != ctl::RULE_NONE, "texture rules: protect areas keep the ground as it is");
+		// near paths: a road along z = 10
+		PathField pf;
+		{
+			PathDef road;
+			for (int k = 0; k <= 8; k++) { PathSample q; q.x = k * 8.f; q.z = 10.f; q.y = 0.f; q.hw = 2.f; road.s.push_back(q); }
+			pf.paths.push_back(road);
+			pf.build();
+		}
+		TextureRule gravel; gravel.texture = 13; gravel.near_paths = 1; gravel.path_distance = 3.f; gravel.path_falloff = 1.f;
+		TextureRule wet = gravel; wet.texture = 14; wet.path_kind = 2; // rivers only: none here
+		set.rules = { gravel, wet };
+		texture_rules_region(rv, 0, 0, set, &pf, {}, out.data());
+		CHECK(base_of(out[13 * R + 20]) == 13 && base_of(out[20 * R + 20]) != 13 && base_of(out[10 * R + 20]) != 14, "texture rules: near paths: gravel within 3 m of the road's edge, nothing past it; a rivers-only rule ignores roads");
+
+		// the record in the control map
+		PaintStore ps;
+		std::vector<uint32_t> cur(1024, ctl::AUTO_BIT | (6u << 27)); // autoshaded (hidden fields: base 6)
+		cur[1] = (4u << 27) | (4u << 22); // painted by hand before the rules
+		cur[2] |= 1u << 2; // a hole flag on an autoshaded pixel
+		std::vector<uint16_t> rw(1024, ctl::rule_encode(3, 8, 0.4f));
+		const std::vector<uint32_t> before = cur;
+		ps.apply_cell(0, 0, cur.data(), nullptr, nullptr, nullptr, nullptr, nullptr, rw.data());
+		CHECK(!ctl::is_auto(cur[0]) && ctl::rule_holds(cur[0], rw[0]) && cur[1] == before[1] && (cur[2] & (1u << 2)) && ps.cells.empty() && ps.rule_cells.size() == 1,
+				"texture rules: written on autoshaded pixels only (hand-painted ones and other flags stay); no paint record for them");
+		std::vector<uint32_t> reg = cur;
+		ps.restore_into_region(0, 0, 32, reg.data());
+		CHECK(ctl::is_auto(reg[0]) && reg[1] == before[1] && (reg[2] & (1u << 2)), "texture rules: the start terrain (rules taken out) is autoshaded again");
+		cur[3] = (9u << 27) | (9u << 22); // you paint a rule pixel by hand
+		std::vector<uint16_t> rw2(1024, ctl::rule_encode(5, 8, 0.2f)); // the rules change
+		ps.apply_cell(0, 0, cur.data(), nullptr, nullptr, nullptr, nullptr, nullptr, rw2.data());
+		CHECK(ctl::rule_holds(cur[0], rw2[0]) && cur[3] == ((9u << 27) | (9u << 22)), "texture rules: changed rules rewrite their pixels; a rule pixel you painted by hand stays yours");
+		cur[3] |= ctl::AUTO_BIT; // ... until you paint the autoshader back on it
+		ps.apply_cell(0, 0, cur.data(), nullptr, nullptr, nullptr, nullptr, nullptr, rw2.data());
+		CHECK(ctl::rule_holds(cur[3], rw2[3]), "texture rules: the autoshader brush gives a pixel back to the rules");
+		// paint on top of a rule pixel, then taken away
+		std::vector<int> tx(1024, -1); std::vector<float> bl(1024, 0.f); tx[0] = 12; bl[0] = 1.f;
+		ps.apply_cell(0, 0, cur.data(), tx.data(), bl.data(), nullptr, nullptr, nullptr, rw2.data());
+		const bool on_top = ctl::overlay(cur[0]) == 12 && (cur[0] >> 27) == 5 && ctl::is_auto(ps.find(0, 0)->orig[0]);
+		ps.apply_cell(0, 0, cur.data(), nullptr, nullptr, nullptr, nullptr, nullptr, rw2.data());
+		CHECK(on_top && ctl::rule_holds(cur[0], rw2[0]) && ps.cells.empty(), "texture rules: paint goes on top of the rule texture; its original is your autoshaded word; removing the paint leaves the rule");
+		// the files
+		PaintStore back;
+		const bool okr = PaintStore::parse_rules(ps.serialize_rules(), back) && back.rule_cells.size() == 1 && back.rule_cells.begin()->second.w == ps.rule_cells.begin()->second.w;
+		std::vector<uint32_t> other(1024, 0u);
+		ps.apply_cell(1, 0, other.data(), tx.data(), bl.data());
+		PaintStore all;
+		const bool oka = PaintStore::parse_all(ps.serialize_all(), all) && all.cells.size() == 1 && all.rule_cells.size() == 1;
+		CHECK(okr && oka, "texture rules: rule record and paint + rules (undo of Bake) round trip");
+		// rules taken away: back to the autoshader
+		std::vector<uint32_t> c0 = cur;
+		ps.apply_cell(0, 0, c0.data(), nullptr, nullptr);
+		bool back_auto = true;
+		for (int k = 0; k < 1024; k++)
+			if (k != 1) back_auto = back_auto && ctl::is_auto(c0[k]);
+		CHECK(back_auto && c0[1] == before[1] && (c0[2] & (1u << 2)) && !ps.find_rule(0, 0), "texture rules: removing the rules gives every rule pixel back to the autoshader, and forgets them");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
