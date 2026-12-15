@@ -1500,9 +1500,9 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.edge_band = std::max(0.5f, L.edge_band);
 		p.edge_strength = L.edge_strength;
 		p.edge_lean = Math::deg_to_rad(std::max(0.f, L.edge_lean_degrees));
-		// F1: mound / dip around each instance (editor only, and only while terrain_changes is on)
+		// F1: mound / dip around each instance (while terrain_changes is on; a game works it out but never writes it)
 		Ref<ScatterTerrainInfluence> ti = L.terrain_influence;
-		if (terrain_changes_active() && !stream_build && ti.is_valid() && ti->get_enabled() && ti->get_height() > 0.f) {
+		if (terrain_changes_seen() && !stream_build && ti.is_valid() && ti->get_enabled() && ti->get_height() > 0.f) {
 			p.influence.enabled = true;
 			p.influence.type = ti->get_type();
 			p.influence.shape = ti->get_shape();
@@ -1520,7 +1520,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		}
 		// D2: ground paint
 		Ref<ScatterGroundPaint> gp = L.ground_paint;
-		if (terrain_changes_active() && !stream_build && gp.is_valid() && gp->get_enabled() && !gp->get_textures().is_empty() && gp->get_strength() > 0.f) {
+		if (terrain_changes_seen() && !stream_build && gp.is_valid() && gp->get_enabled() && !gp->get_textures().is_empty() && gp->get_strength() > 0.f) {
 			const PackedInt32Array tx = gp->get_textures();
 			const PackedFloat32Array tw = gp->get_texture_weights();
 			p.paint.enabled = true;
@@ -1541,7 +1541,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 			p.paint.add_up = gp->get_overlap() == 1; // Phase 4 A3
 			p.paint.seed = p.seed ^ 0x9A17Dull;
 		}
-		p.see_paint = L.see_ground_paint && terrain_changes_active();
+		p.see_paint = L.see_ground_paint && terrain_changes_seen();
 		p.path_rule = L.path_rule; // D3
 		p.path_distance = std::max(0.f, L.path_distance);
 		p.path_spacing = std::max(0.1f, L.path_spacing); // 1.1 Along paths
@@ -2159,7 +2159,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		UtilityFunctions::push_error("TerrainScatter: terrain_path must point to a Terrain3D node with data.");
 		return nullptr;
 	}
-	if (terrain_changes_active()) { // P2: paint strokes kept in a file that isn't there: change nothing rather than undo them
+	if (terrain_changes_seen()) { // P2: paint strokes kept in a file that isn't there: change nothing rather than undo them
 		for (TerrainArea *v : find_volumes()) {
 			if (v->load_strokes_file()) continue;
 			if (!strokes_missing_warned) {
@@ -2207,7 +2207,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		area_layer_masks(patches[k], m, String(), k, true, &all, &snap->layer_holes);
 		for (auto &am : all) patch_cuts.push_back({ am, k });
 	}
-	if (terrain_changes_active()) snap->protect = collect_protect_masks(terrain, &snap->protect_all, &snap->layer_protect, &snap->protect_ground); // D5: from every node on the terrain
+	if (terrain_changes_seen()) snap->protect = collect_protect_masks(terrain, &snap->protect_all, &snap->layer_protect, &snap->protect_ground); // D5: from every node on the terrain
 
 	auto add_scene = [&](const Ref<ScatterProfile> &prof, std::shared_ptr<const sc::Mask> region, int p_patch, TerrainArea *p_area,
 							 std::shared_ptr<const sc::PathDef> p_along = nullptr) {
@@ -2322,12 +2322,12 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		}
 		// D3: this node's paths are carved into the copy below, so its objects stand on the carved terrain
 		std::vector<TerrainPath *> own_paths;
-		if (terrain_changes_active()) {
+		if (terrain_changes_seen()) {
 			for (TerrainPath *pth : find_paths())
 				if (pth->get_enabled()) own_paths.push_back(pth);
 		}
 		std::vector<TerrainArea *> sculpts; // E1
-		if (terrain_changes_active()) sculpts = find_sculpts();
+		if (terrain_changes_seen()) sculpts = find_sculpts();
 		snap->own_sculpt = !sculpts.empty();
 		// texture rules: the layers' texture filters see the rule textures like your own painting (only worked into
 		// the snapshot's copy of the control map when a layer has a texture filter)
@@ -2837,21 +2837,21 @@ void TerrainScatter::clear_all() {
 		if (editor) record.erase_mesh(id);
 	}
 	if (editor) record_dirty = true;
-	// F1: and this node's terrain changes (part of the same undo step)
-	if (!terrain_delta().empty()) {
+	// F1: and this node's terrain changes (part of the same undo step; a game leaves the terrain as saved)
+	if (terrain_writes_allowed() && !terrain_delta().empty()) {
 		static const std::vector<float> zeros(sc::DeltaStore::PIXELS, 0.f);
 		const int rs = (int)(int64_t)terrain->call("get_region_size");
 		std::vector<std::pair<int, int>> keys;
 		for (const auto &kv : delta.cells) keys.push_back(kv.first);
 		for (const auto &k : keys) write_delta_cell(k.first, k.second, zeros.data(), rs);
 	}
-	if (!terrain_paint().empty()) { // D2
+	if (terrain_writes_allowed() && !terrain_paint().empty()) { // D2
 		const int rs = (int)(int64_t)terrain->call("get_region_size");
 		std::set<std::pair<int, int>> keys; // paint and texture rules
 		paint.cell_keys(keys);
 		for (const auto &k : keys) queue_paint_cell(k.first, k.second, nullptr, nullptr, rs);
 	}
-	if (!terrain_color().empty()) { // E1
+	if (terrain_writes_allowed() && !terrain_color().empty()) { // E1
 		const int rs = (int)(int64_t)terrain->call("get_region_size");
 		std::vector<std::pair<int, int>> keys;
 		for (const auto &kv : color.cells) keys.push_back(kv.first);
@@ -3383,6 +3383,9 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 			}
 		}
 	}
+	// A game leaves the terrain as saved: it writes objects only. (Its results carry no changes where it had no record
+	// of them, and "none" below would take the saved ones out.)
+	if (!terrain_writes_allowed()) return;
 	// F1: this node's terrain change for the cell. No result (no layer changes the terrain, terrain_changes off, or a
 	// clear) means "none": a cell that had a change gets it taken back out.
 	if (p_res.has_delta || terrain_delta().find(p_res.cx, p_res.cz)) {
@@ -4129,13 +4132,25 @@ void TerrainScatter::reconcile_instances() {
 }
 
 // ------------------------------------------------------------------ F1: non-destructive terrain changes
-bool TerrainScatter::terrain_changes_active() const {
+bool TerrainScatter::terrain_writes_allowed() const {
 	// Editor only: a game uses the terrain as saved. (Recomputing there without the sidecar file, which an export may
 	// not include, would add every change a second time.)
 	// Testing only: the environment variable T3D_SCATTER_TEST_TERRAIN_CHANGES=1 lets a game session make them too (in
 	// memory: nothing is saved), so path paint and carving can be checked from a script.
 	static const bool test_override = OS::get_singleton() && OS::get_singleton()->get_environment("T3D_SCATTER_TEST_TERRAIN_CHANGES") == "1";
-	return terrain_changes && (Engine::get_singleton()->is_editor_hint() || test_override);
+	return Engine::get_singleton()->is_editor_hint() || test_override;
+}
+
+bool TerrainScatter::terrain_changes_active() const {
+	return terrain_changes && terrain_writes_allowed();
+}
+
+bool TerrainScatter::terrain_changes_seen() {
+	if (!terrain_changes) return false;
+	if (terrain_writes_allowed()) return true;
+	// A game: only with this node's record of its changes, which gives the terrain they started from. Without it (an
+	// export that left the data files out) the terrain as saved is all there is.
+	return !terrain_delta().empty() || !terrain_paint().empty() || !paint.rule_cells.empty() || !terrain_color().empty();
 }
 
 String TerrainScatter::terrain_file_name(const char *p_kind) const {
@@ -4473,9 +4488,10 @@ TerrainScatter::AutoShade TerrainScatter::get_autoshade(Object *p_terrain) {
 // A stack of ScatterTextureRule over Terrain3D's autoshader (core/texture_rules.h). Worked out per region when a snapshot
 // is built, kept by content (the rules, the region's and its neighbours' heights and holes, the paths and protect areas),
 // so only regions whose ground or rules changed are redone. Each cell then writes its part with the paint (apply_cell),
-// on autoshaded pixels only. Editor only, like every terrain change: a game draws what was saved.
-bool TerrainScatter::rules_active() const {
-	if (!terrain_changes_active()) return false;
+// on autoshaded pixels only. Written in the editor only, like every terrain change: a game draws what was saved (and works
+// the rules out only so the layers' texture filters see what the editor's saw).
+bool TerrainScatter::rules_active() {
+	if (!terrain_changes_seen()) return false;
 	for (int i = 0; i < texture_rules.size(); i++) {
 		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)texture_rules[i]);
 		if (r && r->get_enabled() && r->get_texture() >= 0 && r->get_texture() < 32) return true;

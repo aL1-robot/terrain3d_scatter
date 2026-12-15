@@ -341,7 +341,7 @@ private:
 	std::vector<std::shared_ptr<std::vector<uint16_t>>> rule_job_out;
 	void run_rule_region(int p_index);
 	sc::TextureRuleSet build_rule_set(Object *p_terrain) const;
-	bool rules_active() const; // terrain changes on and at least one enabled rule with a texture
+	bool rules_active(); // terrain changes seen and at least one enabled rule with a texture
 	void build_rule_words(Snapshot &r_snap, Object *p_terrain);
 	void on_rules_changed();
 	void mark_rules_dirty(const char *p_reason);
@@ -394,7 +394,13 @@ private:
 	String get_delta_path() const;
 	void load_delta();
 	void save_delta();
+	// Who changes Terrain3D's heights, paint and colour: the editor (or a test session). A game never does.
+	bool terrain_writes_allowed() const;
+	// terrain_changes on and terrain_writes_allowed(): the editor making, moving and taking back changes.
 	bool terrain_changes_active() const;
+	// What a scatter run places objects on: the changes worked out as the editor does, in a game too while this node's
+	// record of them is there (otherwise a game sees the terrain as saved).
+	bool terrain_changes_seen();
 	// Sets this node's delta for one cell to p_new (N*N floats) and queues the height difference. Notes the old cell for undo.
 	void write_delta_cell(int p_cx, int p_cz, const float *p_new, int p_region_size);
 	// Writes the queued height differences into Terrain3D (one pass per region), updates its maps and collision, and
