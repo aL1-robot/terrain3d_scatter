@@ -29,6 +29,9 @@ class TerrainArea;
 //   drag a tangent knob   bend the curve at the selected (smooth) point; both sides stay mirrored
 //                         (paths, P2: in 3D on the knob's height; Shift = up/down, Ctrl = onto the ground; the
 //                         handle type decides what the other side does)
+//   drag an axis arrow    (paths) move the selected point (X, Z) or one of its handles (X, Y, Z) along that axis only
+//   drag a plane square   (paths) the same on two axes, like Godot's move gizmo: the point on X-Z (its height stays;
+//                         the height knob is its Y), a handle on X-Z, X-Y or Y-Z; Shift = fine
 //   drag the centre       move the whole shape
 //   drag the radius knob  resize; Ctrl+wheel over the shape does the same in steps
 //   drag the height knob  (paths) raise / lower the selected point; Shift = fine
@@ -41,7 +44,7 @@ class TerrainArea;
 // Every edit is one undo step (EditorUndoRedoManager).
 class ScatterOutlineEditor {
 public:
-	enum HitKind { HIT_NONE, HIT_POINT, HIT_CENTER, HIT_RADIUS, HIT_TANGENT_IN, HIT_TANGENT_OUT, HIT_HEIGHT, HIT_WIDTH, HIT_AXIS };
+	enum HitKind { HIT_NONE, HIT_POINT, HIT_CENTER, HIT_RADIUS, HIT_TANGENT_IN, HIT_TANGENT_OUT, HIT_HEIGHT, HIT_WIDTH, HIT_AXIS, HIT_PLANE };
 
 	explicit ScatterOutlineEditor(ScatterEditorPlugin *p_plugin) : plugin(p_plugin) {}
 
@@ -108,7 +111,7 @@ private:
 	HitKind hover_kind = HIT_NONE;
 	int hover_index = -1;
 	int hover_axis = -1; // HIT_AXIS: which arrow (see axis_arrow)
-	mutable int picked_axis = -1; // set by pick() when it returns HIT_AXIS
+	mutable int picked_axis = -1; // set by pick() when it returns HIT_AXIS or HIT_PLANE (a plane's code, see plane_quad)
 	int selected = -1;
 
 	bool dragging = false;
@@ -151,6 +154,9 @@ private:
 	int select_point = -1;
 	float drag_axis_metres = 0.f;
 	Vector3 drag_axis_origin; // the point or handle where the drag started (world)
+	// plane drag (a two-axis square): its code (-1 = none), where the mouse ray met the plane last, the move so far
+	int drag_plane = -1;
+	Vector3 drag_plane_last, drag_plane_move;
 
 	String message; // shown in the viewport hint for a few seconds (e.g. "needs at least 3 points")
 	float message_timer = 0.f;
@@ -180,6 +186,11 @@ private:
 	// r_origin the point or handle (world), r_px_per_m: screen pixels per metre along the axis there. False when that
 	// arrow isn't shown (no such handle, or the axis points at the camera).
 	bool axis_arrow(Camera3D *p_camera, int p_code, Vector2 &r_base, Vector2 &r_tip, Vector3 *r_origin = nullptr, float *r_px_per_m = nullptr) const;
+	// Two-axis squares, like Godot's move gizmo. p_code = target x 3 + the axis the plane is normal to (0: the Y-Z plane,
+	// 1: X-Z, 2: X-Y); targets as for axis_arrow. The point has only X-Z (its Y is the height knob). r_quad: the square
+	// on screen (4 corners), r_origin the point or handle (world). False when not shown (seen edge-on).
+	bool plane_quad(Camera3D *p_camera, int p_code, PackedVector2Array &r_quad, Vector3 *r_origin = nullptr) const;
+	void update_plane_drag(Camera3D *p_camera, const Vector2 &p_mouse, bool p_fine);
 
 	// editing
 	void begin_drag(HitKind p_kind, int p_index, const Vector3 &p_hit);

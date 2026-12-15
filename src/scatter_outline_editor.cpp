@@ -214,6 +214,58 @@ bool ScatterOutlineEditor::axis_arrow(Camera3D *p_camera, int p_code, Vector2 &r
 	return true;
 }
 
+bool ScatterOutlineEditor::plane_quad(Camera3D *p_camera, int p_code, PackedVector2Array &r_quad, Vector3 *r_origin) const {
+	TerrainArea *v = get_volume();
+	if (!v || !v->is_path() || !p_camera || p_code < 0 || p_code > 8) return false;
+	Ref<Curve3D> c = v->get_curve();
+	if (c.is_null() || selected < 0 || selected >= c->get_point_count()) return false;
+	const int target = p_code / 3, normal = p_code % 3;
+	if (target == 0 && normal != 1) return false; // the point: X-Z only
+	Vector3 o;
+	if (target == 0) o = v->get_global_transform().xform(c->get_point_position(selected));
+	else if (!tangent_world(selected, target == 2, o)) return false;
+	const float len_px = target == 0 ? AXIS_PX : AXIS_HANDLE_PX;
+	const float m = len_px * metres_per_px(p_camera, o);
+	if (m <= 0.f) return false;
+	const Vector3 a = AXIS_DIR[(normal + 1) % 3], b = AXIS_DIR[(normal + 2) % 3];
+	// a square between the two arrows, a quarter to a half of their length out (as in Godot), seen in perspective
+	static const float f[4][2] = { { 0.25f, 0.25f }, { 0.5f, 0.25f }, { 0.5f, 0.5f }, { 0.25f, 0.5f } };
+	r_quad.resize(4);
+	for (int k = 0; k < 4; k++) {
+		Vector2 s;
+		if (!to_screen(p_camera, o + (a * f[k][0] + b * f[k][1]) * m, s)) return false;
+		r_quad.set(k, s);
+	}
+	const Vector2 d1 = r_quad[2] - r_quad[0], d2 = r_quad[3] - r_quad[1];
+	if (std::fabs(d1.cross(d2)) < 0.15f * (0.25f * len_px) * (0.25f * len_px) * 2.f) return false; // edge-on: can't be dragged well
+	if (r_origin) *r_origin = o;
+	return true;
+}
+
+// The mouse ray against the plane through the dragged point or handle; the point or handle moves by how far that hit
+// moved (Shift: a tenth), so grabbing the square anywhere doesn't jump it.
+void ScatterOutlineEditor::update_plane_drag(Camera3D *p_camera, const Vector2 &p_mouse, bool p_fine) {
+	if (!dragging || drag_plane < 0 || !p_camera) return;
+	const Vector3 n = AXIS_DIR[drag_plane % 3];
+	const Vector3 o = p_camera->project_ray_origin(p_mouse), d = p_camera->project_ray_normal(p_mouse);
+	const float dn = d.dot(n);
+	if (std::fabs(dn) < 1e-4f) return;
+	const float t = (drag_axis_origin + drag_plane_move - o).dot(n) / dn;
+	if (t < 0.f || t > 1e5f) return; // behind the camera or at the horizon
+	Vector3 hit = o + d * t;
+	Vector3 step = hit - drag_plane_last;
+	step -= n * step.dot(n);
+	drag_plane_last = hit;
+	drag_plane_move += step * (p_fine ? 0.1f : 1.f);
+	const Vector3 w = drag_axis_origin + drag_plane_move;
+	if (drag_plane / 3 == 0) {
+		update_drag(w); // the point: X and Z (Follow terrain: it stays on the ground; Follow curve: at its height)
+	} else {
+		drag_knob = w;
+		apply_tangent_knob();
+	}
+}
+
 bool ScatterOutlineEditor::width_knob_world(Vector3 &r_world) const {
 	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	Vector3 w;
@@ -332,6 +384,14 @@ ScatterOutlineEditor::HitKind ScatterOutlineEditor::pick(Camera3D *p_camera, con
 				return HIT_AXIS;
 			}
 		}
+		for (int code = 0; code < 9; code++) { // the plane squares (Godot's two-axis handles)
+			PackedVector2Array q;
+			if (plane_quad(p_camera, code, q) && Geometry2D::get_singleton()->is_point_in_polygon(p_mouse, q)) {
+				r_index = selected;
+				picked_axis = code;
+				return HIT_PLANE;
+			}
+		}
 	}
 	float best = PICK_PX;
 	for (int i = 0; i < c->get_point_count(); i++) {
@@ -427,6 +487,7 @@ void ScatterOutlineEditor::begin_drag(HitKind p_kind, int p_index, const Vector3
 	if (c.is_null()) return;
 	dragging = true;
 	drag_axis = -1;
+	drag_plane = -1;
 	drag_name = String();
 	drag_selected = selected;
 	drag_kind = p_kind;
@@ -585,6 +646,7 @@ void ScatterOutlineEditor::end_drag(bool p_commit) {
 	if (!dragging) return;
 	dragging = false;
 	drag_axis = -1;
+	drag_plane = -1;
 	TerrainArea *v = get_volume();
 	if (!v) return;
 	TerrainPath *pth = Object::cast_to<TerrainPath>(v);
@@ -1449,6 +1511,10 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 				update_axis_drag(mm->get_position(), mm->is_shift_pressed());
 				return STOP;
 			}
+			if (drag_plane >= 0) { // a two-axis square
+				update_plane_drag(p_camera, mm->get_position(), mm->is_shift_pressed());
+				return STOP;
+			}
 			if (drag_kind == HIT_HEIGHT) {
 				update_height_drag(mm->get_position(), mm->is_shift_pressed());
 				return STOP;
@@ -1482,7 +1548,7 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 		} else {
 			k = pick(p_camera, mm->get_position(), idx);
 		}
-		const int ax = k == HIT_AXIS ? picked_axis : -1;
+		const int ax = k == HIT_AXIS || k == HIT_PLANE ? picked_axis : -1;
 		if (k != hover_kind || idx != hover_index || ax != hover_axis) {
 			hover_kind = k;
 			hover_index = idx;
@@ -1591,6 +1657,29 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 		drag_axis_origin = o;
 		drag_knob = o;
 		drag_start_mouse = mp;
+		redraw();
+		return STOP;
+	}
+	if (k == HIT_PLANE) { // drag on two world axes: the point (X-Z) or one of its handles
+		const int code = picked_axis;
+		PackedVector2Array q;
+		Vector3 o;
+		if (!plane_quad(p_camera, code, q, &o)) return STOP;
+		const int target = code / 3;
+		begin_drag(target == 0 ? HIT_POINT : (target == 2 ? HIT_TANGENT_OUT : HIT_TANGENT_IN), idx, o);
+		if (!dragging) return STOP;
+		const Vector3 n = AXIS_DIR[code % 3];
+		const Vector3 ro = p_camera->project_ray_origin(mp), rd = p_camera->project_ray_normal(mp);
+		const float dn = rd.dot(n);
+		if (std::fabs(dn) < 1e-4f) {
+			end_drag(false);
+			return STOP;
+		}
+		drag_plane = code;
+		drag_plane_last = ro + rd * ((o - ro).dot(n) / dn); // where the square was grabbed
+		drag_plane_move = Vector3();
+		drag_axis_origin = o;
+		drag_knob = o;
 		redraw();
 		return STOP;
 	}
@@ -1784,21 +1873,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 	}
 
 	if (!p_handles) return; // E1
-	// P2: a path's neighbouring points show their handles faintly, so the shape of the curve around the selection reads
-	if (v->is_path() && selected >= 0 && selected < c->get_point_count()) {
-		for (int k = selected - 1; k <= selected + 1; k += 2) {
-			if (k < 0 || k >= c->get_point_count()) continue;
-			Vector2 ps;
-			if (!to_screen(p_camera, xf.xform(c->get_point_position(k)), ps)) continue;
-			for (int side = 0; side < 2; side++) {
-				Vector3 tw;
-				Vector2 ts;
-				if (!tangent_world(k, side == 1, tw) || !to_screen(p_camera, tw, ts)) continue;
-				p_overlay->draw_line(ps, ts, Color(1.f, 0.85f, 0.2f, 0.35f), 1.f, true);
-				p_overlay->draw_circle(ts, 3.f, Color(1.f, 0.85f, 0.2f, 0.45f), true, -1.f, true);
-			}
-		}
-	}
+	// a path's handles show on the clicked (selected) point only
 	// D1: tangent knobs of the selected smooth point (drag to bend); drawn under the point handles
 	if (selected >= 0 && selected < c->get_point_count()) {
 		Vector2 ps;
@@ -1956,6 +2031,23 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 		}
 	}
 
+	// plane squares (under the arrows), coloured by the axis they are normal to, as in Godot's move gizmo
+	for (int code = 0; code < 9; code++) {
+		PackedVector2Array q;
+		if (!plane_quad(p_camera, code, q)) continue;
+		const bool hot = (hover_kind == HIT_PLANE && hover_axis == code) || (dragging && drag_plane == code);
+		const Color ac = AXIS_COL[code % 3];
+		p_overlay->draw_colored_polygon(q, hot ? Color(1, 1, 1, 0.75f) : Color(ac.r, ac.g, ac.b, 0.45f));
+		PackedVector2Array ol = q;
+		ol.push_back(q[0]);
+		p_overlay->draw_polyline(ol, hot ? Color(1, 1, 1) : Color(ac.r, ac.g, ac.b, 0.95f), 1.5f, true);
+		if (hot) {
+			static const char *names[] = { "Y-Z", "X-Z", "X-Y" };
+			String lbl = names[code % 3];
+			if (dragging && drag_plane == code) lbl += String("  ") + String::num(drag_plane_move.length(), 2) + " m";
+			text(q[2] + Vector2(6.f, 4.f), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1, 1, 1));
+		}
+	}
 	// axis arrows: X (red) and Z (blue) on the selected path point, X / Y / Z on its handles; drag one to move along
 	// that axis only
 	for (int code = 0; code < 9; code++) {
