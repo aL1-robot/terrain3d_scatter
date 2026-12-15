@@ -34,7 +34,8 @@ public:
 
 private:
 	std::vector<uint64_t> nodes; // instance ids of the copies
-	std::vector<sc::SprayEmitter> emitters;
+	std::vector<sc::SprayEmitter> emitters; // where it sprays: found, merged with the waterfalls'
+	std::vector<sc::SprayEmitter> found; // found on the water mesh alone (kept while only a waterfall changes)
 	uint64_t mesh_id = 0; // the mesh the places were found on
 	float found_spacing = -1.f;
 	uint64_t found_curtains = 0; // a checksum of the curtains the places were found with

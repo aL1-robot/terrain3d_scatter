@@ -1135,6 +1135,7 @@ std::vector<sc::FallSpec> TerrainPath::fall_specs() const {
 		f.shell_sheets = (int)std::lround(get_point_step_value_used(i, STEP_VALUE_SHELL_SHEETS));
 		f.strand_sheets = (int)std::lround(get_point_step_value_used(i, STEP_VALUE_STRAND_SHEETS));
 		f.river_width = std::max(1.f, width + get_point_width_offset(i));
+		f.discharge = sim_discharge > 0.f ? sim_discharge : std::max(1.f, width) * std::max(0.05f, water_level) * 0.8f; // (as the simulation's own)
 		out.push_back(f);
 	}
 	return out;
@@ -1146,7 +1147,60 @@ void TerrainPath::update_waterfalls() {
 	const std::vector<sc::FallSpec> specs = fall_specs();
 	if (specs.empty() && !curtain) return;
 	if (!curtain) curtain = std::make_unique<RiverCurtain>();
-	curtain->update(this, mesh_type == 2 ? surface_mesh : Ref<ArrayMesh>(), specs, water_fall_material, water_fall_foam_material, on);
+	// the terrain's height: where the edge is and where the water lands, so a Waterfall point over a cliff has its fall
+	// with or without simulated water there. Read at the terrain's vertices once each (a call into Terrain3D per sample
+	// is slow) and interpolated between them
+	sc::GroundFn ground;
+	uint64_t ground_key = 1469598103934665603ull;
+	TerrainScatter *ts = get_scatter();
+	Object *t3d = ts ? ts->get_terrain_object() : nullptr;
+	if (ts && t3d && !specs.empty()) {
+		const float vs = std::max(0.01f, (float)(double)t3d->call("get_vertex_spacing"));
+		auto cache = std::make_shared<std::unordered_map<int64_t, float>>();
+		const String sig = water_displacement > 0.f ? GroundDisplacement::signature(t3d, water_displacement) : String();
+		if (sig != fall_disp_sig) { // (the ground as drawn: as the water mesh)
+			fall_disp_sig = sig;
+			fall_disp.reset(sig.is_empty() ? nullptr : make_displacement().release());
+		}
+		std::shared_ptr<GroundDisplacement> disp = fall_disp;
+		const CharString sig8 = sig.utf8();
+		for (int i = 0; i < sig8.length(); i++) ground_key = (ground_key ^ (uint8_t)sig8.get_data()[i]) * 1099511628211ull;
+		ground = [ts, vs, cache, disp](float p_x, float p_z) -> float {
+			const float fx = p_x / vs, fz = p_z / vs;
+			const int x0 = (int)std::floor(fx), z0 = (int)std::floor(fz);
+			const float u = fx - x0, v = fz - z0;
+			auto at = [&](int x, int z) {
+				const int64_t k = ((int64_t)x << 32) ^ (int64_t)(uint32_t)z;
+				auto it = cache->find(k);
+				if (it != cache->end()) return it->second;
+				const float h = ts->get_terrain_height(Vector3(x * vs, 0.f, z * vs));
+				(*cache)[k] = h;
+				return h;
+			};
+			const float a = at(x0, z0), b = at(x0 + 1, z0), c = at(x0, z0 + 1), d = at(x0 + 1, z0 + 1);
+			if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c) || !std::isfinite(d)) return NAN;
+			// the terrain is drawn as two triangles per cell, split one way or the other: the higher of the two splits
+			// (and of the smooth surface), so water running down a steep face stays on the rock, not inside it
+			const float h1 = u > v ? a + (b - a) * u + (d - b) * v : a + (c - a) * v + (d - c) * u;
+			const float h2 = u + v < 1.f ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1.f - u) + (b - d) * (1.f - v);
+			const float hb = (a * (1.f - u) + b * u) * (1.f - v) + (c * (1.f - u) + d * u) * v;
+			return std::max(hb, std::max(h1, h2)) + (disp ? disp->at(p_x, p_z) : 0.f);
+		};
+		// (the ground where each fall is, from 4 m above the point to 40 m below it, at its middle and both sides: a
+		// re-shaped edge or face rebuilds it. A carve often changes the face below and not the edge, and comes after the
+		// water mesh it was simulated on: only the terrain tells)
+		for (const sc::FallSpec &f : specs) {
+			const float half = 0.5f * (f.width > 0.f ? f.width : f.river_width);
+			for (int k = -4; k <= 40; k++)
+				for (float a : { -half, 0.f, half }) {
+					const float h = ground(f.x + f.ux * k - f.uz * a, f.z + f.uz * k + f.ux * a);
+					uint32_t b;
+					memcpy(&b, &h, 4);
+					ground_key = (ground_key ^ b) * 1099511628211ull;
+				}
+		}
+	}
+	curtain->update(this, mesh_type == 2 ? surface_mesh : Ref<ArrayMesh>(), ground, ground_key, specs, water_fall_material, water_fall_foam_material, on);
 	push_fall_params();
 }
 

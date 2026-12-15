@@ -209,6 +209,10 @@ private:
 	std::unique_ptr<RiverSound> sound;
 	std::unique_ptr<RiverSpray> spray;
 	std::unique_ptr<RiverCurtain> curtain;
+	// the terrain's displacement as the waterfalls read it (reading it decodes the terrain's textures: kept, and made again
+	// only when its signature changes)
+	std::shared_ptr<GroundDisplacement> fall_disp;
+	String fall_disp_sig;
 	std::vector<sc::FallSpec> fall_specs() const; // the Fall points' waterfalls, as set
 	void update_waterfalls(); // the waterfalls at the Fall points (before the water mesh is shown: it is cut at them)
 	void update_spray(); // the spray, where the water sprays and where the waterfalls land

@@ -49,35 +49,39 @@ void RiverSpray::update(Node *p_parent, const Ref<ArrayMesh> &p_mesh, const Ref<
 		ck = ck * 1000003u ^ b;
 	}
 	if (id != mesh_id || p_spacing != found_spacing || ck != found_curtains) { // the places: once per mesh and spacing
+		const bool rescan = id != mesh_id || p_spacing != found_spacing; // (the water mesh's own: not when only a waterfall changed)
 		mesh_id = id;
 		found_spacing = p_spacing;
 		found_curtains = ck;
 		built = false;
-		emitters.clear();
-		const Array a = p_mesh->surface_get_arrays(0);
-		if (a.size() >= Mesh::ARRAY_MAX && a[Mesh::ARRAY_CUSTOM0].get_type() == Variant::PACKED_FLOAT32_ARRAY) {
-			const PackedVector3Array pv = a[Mesh::ARRAY_VERTEX];
-			const PackedVector3Array pn = a[Mesh::ARRAY_NORMAL].get_type() == Variant::PACKED_VECTOR3_ARRAY ? PackedVector3Array(a[Mesh::ARRAY_NORMAL]) : PackedVector3Array();
-			const PackedFloat32Array p0 = a[Mesh::ARRAY_CUSTOM0];
-			const PackedFloat32Array p1 = a[Mesh::ARRAY_CUSTOM1].get_type() == Variant::PACKED_FLOAT32_ARRAY ? PackedFloat32Array(a[Mesh::ARRAY_CUSTOM1]) : PackedFloat32Array();
-			const PackedInt32Array pi = a[Mesh::ARRAY_INDEX].get_type() == Variant::PACKED_INT32_ARRAY ? PackedInt32Array(a[Mesh::ARRAY_INDEX]) : PackedInt32Array();
-			std::vector<float> v((size_t)pv.size() * 3), nrm((size_t)pn.size() * 3), c0(p0.ptr(), p0.ptr() + p0.size()), c1(p1.ptr(), p1.ptr() + p1.size());
-			for (int i = 0; i < pv.size(); i++) {
-				v[i * 3] = pv[i].x;
-				v[i * 3 + 1] = pv[i].y;
-				v[i * 3 + 2] = pv[i].z;
+		if (rescan) {
+			found.clear();
+			const Array a = p_mesh->surface_get_arrays(0);
+			if (a.size() >= Mesh::ARRAY_MAX && a[Mesh::ARRAY_CUSTOM0].get_type() == Variant::PACKED_FLOAT32_ARRAY) {
+				const PackedVector3Array pv = a[Mesh::ARRAY_VERTEX];
+				const PackedVector3Array pn = a[Mesh::ARRAY_NORMAL].get_type() == Variant::PACKED_VECTOR3_ARRAY ? PackedVector3Array(a[Mesh::ARRAY_NORMAL]) : PackedVector3Array();
+				const PackedFloat32Array p0 = a[Mesh::ARRAY_CUSTOM0];
+				const PackedFloat32Array p1 = a[Mesh::ARRAY_CUSTOM1].get_type() == Variant::PACKED_FLOAT32_ARRAY ? PackedFloat32Array(a[Mesh::ARRAY_CUSTOM1]) : PackedFloat32Array();
+				const PackedInt32Array pi = a[Mesh::ARRAY_INDEX].get_type() == Variant::PACKED_INT32_ARRAY ? PackedInt32Array(a[Mesh::ARRAY_INDEX]) : PackedInt32Array();
+				std::vector<float> v((size_t)pv.size() * 3), nrm((size_t)pn.size() * 3), c0(p0.ptr(), p0.ptr() + p0.size()), c1(p1.ptr(), p1.ptr() + p1.size());
+				for (int i = 0; i < pv.size(); i++) {
+					v[i * 3] = pv[i].x;
+					v[i * 3 + 1] = pv[i].y;
+					v[i * 3 + 2] = pv[i].z;
+				}
+				for (int i = 0; i < pn.size(); i++) {
+					nrm[i * 3] = pn[i].x;
+					nrm[i * 3 + 1] = pn[i].y;
+					nrm[i * 3 + 2] = pn[i].z;
+				}
+				std::vector<int> idx(pi.ptr(), pi.ptr() + pi.size());
+				sc::SprayParams sp;
+				sp.spacing = std::max(0.5f, p_spacing);
+				found = sc::find_spray(v, nrm, c0, c1, idx, sp);
 			}
-			for (int i = 0; i < pn.size(); i++) {
-				nrm[i * 3] = pn[i].x;
-				nrm[i * 3 + 1] = pn[i].y;
-				nrm[i * 3 + 2] = pn[i].z;
-			}
-			std::vector<int> idx(pi.ptr(), pi.ptr() + pi.size());
-			sc::SprayParams sp;
-			sp.spacing = std::max(0.5f, p_spacing);
-			emitters = sc::find_spray(v, nrm, c0, c1, idx, sp);
 		}
-		if (!p_curtains.empty()) emitters = sc::merge_curtain_spray(emitters, sc::curtain_spray(p_curtains, std::max(0.5f, p_spacing)), p_curtains, std::max(0.5f, p_spacing));
+		emitters = found;
+		if (!p_curtains.empty()) emitters = sc::merge_curtain_spray(found, sc::curtain_spray(p_curtains, std::max(0.5f, p_spacing)), p_curtains, std::max(0.5f, p_spacing));
 	}
 	if (!built || p_scene != built_scene || p_fall_scene != built_fall_scene) {
 		clear();

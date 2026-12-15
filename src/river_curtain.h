@@ -14,8 +14,8 @@ namespace godot {
 class Node3D;
 }
 
-// The waterfalls at a river's Waterfall points (core/river_curtain.h): built from the Fall points' settings and the simulated
-// water mesh whenever either changes; nothing is saved.
+// The waterfalls at a river's Waterfall points (core/river_curtain.h): built from the points' settings, the terrain and
+// (when there is one) the simulated water mesh whenever any of them changes; nothing is saved.
 //   - the waterfall mesh: a render-server instance in world space, like the water mesh, drawn with the addon's
 //     river_fall material (or TerrainPath.water_fall_material), and the foam where it lands, its own surface drawn with
 //     river_fall_foam (or TerrainPath.water_fall_foam_material);
@@ -23,9 +23,10 @@ class Node3D;
 class RiverCurtain {
 public:
 	~RiverCurtain();
+	// p_water: the river's water mesh (null: none); p_ground: the terrain's height (p_ground_key changes when it does);
 	// p_material / p_foam_material: the sheets' and the foam's (null: the addon's river_fall / river_fall_foam)
-	void update(Node3D *p_owner, const Ref<ArrayMesh> &p_water, const std::vector<sc::FallSpec> &p_specs, const Ref<Material> &p_material,
-			const Ref<Material> &p_foam_material, bool p_shown);
+	void update(Node3D *p_owner, const Ref<ArrayMesh> &p_water, const sc::GroundFn &p_ground, uint64_t p_ground_key,
+			const std::vector<sc::FallSpec> &p_specs, const Ref<Material> &p_material, const Ref<Material> &p_foam_material, bool p_shown);
 	const std::vector<sc::Curtain> &get_curtains() const { return curtains; }
 	std::vector<sc::SprayEmitter> spray(float p_spacing) const;
 	int get_triangle_count() const { return triangles; }
