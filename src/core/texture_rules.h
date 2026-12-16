@@ -52,6 +52,7 @@ struct TextureRule {
 };
 
 constexpr float TEXTURE_RULE_MAX_RADIUS = 32.f; // m: hollows / ridges look no further (a cell is redone with its neighbours)
+constexpr float TEXTURE_RULE_SLOPE_RADIUS = 2.f; // m: slope and facing are measured across this distance each way
 
 struct TextureRuleSet {
 	std::vector<TextureRule> rules;
@@ -219,7 +220,11 @@ inline void texture_rules_region(const TerrainView &t, int rx, int rz, const Tex
 	const int vx0 = rx * rs, vz0 = rz * rs;
 	TerrainView::Cursor cur;
 	// heights with a border, NaN where there is no ground
-	const int pad = 1 + (int)std::ceil(p_set.shape_reach() / std::max(0.01f, vs));
+	// slope and facing come from height differences across a 2 m box (gradient over 5 x 5 vertices at 1 m spacing), not
+	// from the immediate neighbours: on rough rock the 1 m slope jumps several degrees from vertex to vertex, which
+	// switched slope rules on and off in hard-edged specks. Terrain tools smooth their slope masks the same way.
+	const int GR = std::max(1, (int)std::lround(TEXTURE_RULE_SLOPE_RADIUS / std::max(0.01f, vs)));
+	const int pad = std::max(GR + 1, 1 + (int)std::ceil(p_set.shape_reach() / std::max(0.01f, vs)));
 	const int W = rs + 2 * pad;
 	std::vector<float> hh((size_t)W * W);
 	for (int j = 0; j < W; j++)
@@ -242,6 +247,20 @@ inline void texture_rules_region(const TerrainView &t, int rx, int rz, const Tex
 				cnt[k] = (std::isnan(v) ? 0 : 1) + cnt[k - 1] + cnt[k - (W + 1)] - cnt[k - (W + 1) - 1];
 			}
 	}
+	// box sums across the gradient direction: colsum(i, j) = heights (i, j-GR..j+GR), rowsum(i, j) = (i-GR..i+GR, j);
+	// a box with a missing height is marked NaN and that vertex falls back to the 1 m difference
+	std::vector<float> colsum((size_t)W * W, NAN), rowsum((size_t)W * W, NAN);
+	for (int j = GR; j < W - GR; j++)
+		for (int i = GR; i < W - GR; i++) {
+			float c = 0.f, r = 0.f;
+			for (int k = -GR; k <= GR; k++) {
+				c += hh[(size_t)(j + k) * W + i];
+				r += hh[(size_t)j * W + i + k];
+			}
+			colsum[(size_t)j * W + i] = c;
+			rowsum[(size_t)j * W + i] = r;
+		}
+	const float gnorm = 1.f / ((2 * GR + 1) * 2.f * GR * vs);
 	// paths: only when one is near this region at all
 	float path_max = 0.f;
 	for (const TextureRule &r : p_set.rules)
@@ -281,8 +300,16 @@ inline void texture_rules_region(const TerrainView &t, int rx, int rz, const Tex
 				const float v = H(a, b);
 				return std::isnan(v) ? h : v;
 			};
-			in.gx = (nb(i + 1, j) - nb(i - 1, j)) / (2.f * vs);
-			in.gz = (nb(i, j + 1) - nb(i, j - 1)) / (2.f * vs);
+			const size_t pi = (size_t)(j + pad) * W + (i + pad);
+			const float gx = (colsum[pi + GR] - colsum[pi - GR]) * gnorm;
+			const float gz = (rowsum[pi + (size_t)GR * W] - rowsum[pi - (size_t)GR * W]) * gnorm;
+			if (!std::isnan(gx) && !std::isnan(gz)) {
+				in.gx = gx;
+				in.gz = gz;
+			} else { // next to a hole or the terrain's edge
+				in.gx = (nb(i + 1, j) - nb(i - 1, j)) / (2.f * vs);
+				in.gz = (nb(i, j + 1) - nb(i, j - 1)) / (2.f * vs);
+			}
 			in.ny = 1.f / std::sqrt(1.f + in.gx * in.gx + in.gz * in.gz);
 			if (paths) path_edge_distances(*paths, in.x, in.z, path_max, in.road, in.river);
 			// the average height within a rule's radius minus this one (from the summed-area tables)

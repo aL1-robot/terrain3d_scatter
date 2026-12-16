@@ -4161,9 +4161,44 @@ int main() {
 		set.rules[0].shape_radius = 6.f;
 		std::vector<uint16_t> out((size_t)R * R);
 		texture_rules_region(rv, 0, 0, set, nullptr, {}, out.data());
-		const uint16_t floor_c = out[32 * R + 32], wall = out[32 * R + 32 + 16], top = out[32 * R + 63], toe = out[32 * R + 32 + 11];
+		const uint16_t floor_c = out[32 * R + 32], wall = out[32 * R + 32 + 16], top = out[32 * R + 63], toe = out[32 * R + 32 + 10]; // 2 m from the wall: slopes are measured across 2 m
 		printf("      bowl: floor %d/%d, toe %d/%d, wall %d/%d, top %d/%d\n", base_of(floor_c), over_of(floor_c), base_of(toe), over_of(toe), base_of(wall), over_of(wall), base_of(top), over_of(top));
 		CHECK(base_of(wall) == 5 && base_of(top) == 1 && base_of(toe) == 9 && out[5] == ctl::RULE_NONE, "texture rules: a region: rock on the walls, dirt at the foot of the walls (a hollow), nothing where there is no ground");
+		{ // rough rock: a 35 deg slope with +-0.35 m bumps on every vertex, a rule that ends at 35 deg. Slopes measured
+			// across 1 m switch it on and off from vertex to vertex (hard-edged specks); across 2 m they don't.
+			std::vector<float> hr((size_t)R * R);
+			for (int j = 0; j < R; j++)
+				for (int i = 0; i < R; i++) {
+					uint32_t k = (uint32_t)(j * 64 + i) + 0x9E3779B9u; // integer hash (lowbias32): a random bump per vertex
+					k ^= k >> 16; k *= 0x7feb352du; k ^= k >> 15; k *= 0x846ca68bu; k ^= k >> 16;
+					hr[(size_t)j * R + i] = (float)i * std::tan(35.f * 3.14159265f / 180.f) + 0.35f * ((float)(k >> 8) / 16777216.f * 2.f - 1.f);
+				}
+			TerrainView rr; rr.region_size = R; rr.vertex_spacing = 1.f; rr.add_region(0, 0, hr.data(), cb.data());
+			TextureRuleSet ss; TextureRule sn; sn.texture = 10; sn.slope_max = 35.f; sn.slope_falloff = 6.f; ss.rules = { sn };
+			std::vector<uint16_t> o2((size_t)R * R);
+			texture_rules_region(rr, 0, 0, ss, nullptr, {}, o2.data());
+			auto snow_share = [](uint16_t w) {
+				const uint32_t f = ctl::rule_fields(w);
+				const float bl = (float)((f >> 14) & 255u) / 255.f;
+				return ((f >> 27) == 10u ? 1.f - bl : 0.f) + (((f >> 22) & 31u) == 10u ? bl : 0.f);
+			};
+			int jumps_new = 0, jumps_old = 0, pairs = 0;
+			for (int j = 4; j < R - 4; j++)
+				for (int i = 4; i < R - 5; i++) {
+					pairs++;
+					if (std::fabs(snow_share(o2[(size_t)j * R + i]) - snow_share(o2[(size_t)j * R + i + 1])) > 0.5f) jumps_new++;
+					auto old_w = [&](int a) { // the 1 m central difference this used before
+						RuleInput in; in.x = (float)a; in.z = (float)j; in.h = hr[(size_t)j * R + a];
+						in.gx = (hr[(size_t)j * R + a + 1] - hr[(size_t)j * R + a - 1]) / 2.f;
+						in.gz = (hr[(size_t)(j + 1) * R + a] - hr[(size_t)(j - 1) * R + a]) / 2.f;
+						in.ny = 1.f / std::sqrt(1.f + in.gx * in.gx + in.gz * in.gz);
+						return snow_share(texture_rules_eval(ss, in));
+					};
+					if (std::fabs(old_w(i) - old_w(i + 1)) > 0.5f) jumps_old++;
+				}
+			printf("      rough rock: neighbours jumping by more than half a texture: %d of %d with 1 m slopes, %d with 2 m slopes\n", jumps_old, pairs, jumps_new);
+			CHECK(jumps_new * 4 < jumps_old && jumps_new * 50 < pairs, "texture rules: slopes across 2 m: rough rock doesn't switch a slope rule on and off from vertex to vertex");
+		}
 		std::vector<std::shared_ptr<const Mask>> keep;
 		{
 			auto m = std::make_shared<Mask>(); m->x0 = 0.f; m->z0 = 0.f; m->res = 1.f; m->w = 16; m->h = 16; m->v.assign(256, 255);

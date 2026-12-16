@@ -30,7 +30,7 @@
 			Metres outside the height range over which the rule fades out. Larger = a softer snow line.
 		</member>
 		<member name="slope_min" type="float" setter="set_slope_min" getter="get_slope_min" default="0.0">
-			Gentlest slope (degrees, 0 = flat) at full strength. Rock on cliffs: 35.
+			Gentlest slope (degrees, 0 = flat) at full strength. Rock on cliffs: 35. The slope is measured across 2 m, so small bumps in rough rock don't switch the rule on and off from one vertex to the next.
 		</member>
 		<member name="slope_max" type="float" setter="set_slope_max" getter="get_slope_max" default="90.0">
 			Steepest slope (degrees) at full strength. Snow that doesn't stick to cliffs: 40.
