@@ -125,10 +125,17 @@ void vertex() {
 }
 
 // View-space position of the opaque scene behind the water at screen position p_uv.
+// Supports all renderers. From: https://github.com/godotengine/godot-proposals/issues/10273
+// CLIP_SPACE_FAR is -1 for the compatibility renderer and 0 for the RD renderers.
+// This will allow users to write shaders that are portable between the backends.
 vec3 scene_view(vec2 p_uv, mat4 p_inv_proj) {
-	float d = texture(depth_tex, p_uv).r;
-	vec4 v = p_inv_proj * vec4(p_uv * 2.0 - 1.0, d, 1.0); // Forward+ / Mobile NDC
-	return v.xyz / v.w;
+    float d = texture(depth_tex, p_uv).r;
+    vec3 ndc = vec3(
+        p_uv * 2.0 - 1.0,
+        mix(CLIP_SPACE_FAR, 1.0, d)
+    );
+    vec4 v = p_inv_proj * vec4(ndc, 1.0);
+    return v.xyz / v.w;
 }
 
 // The factor on the solver's carried foam made p_age seconds ago, for a lifetime of p_life seconds: what is left after
@@ -493,3 +500,4 @@ void fragment() {
 		ALPHA = 1.0;
 	}
 }
+
