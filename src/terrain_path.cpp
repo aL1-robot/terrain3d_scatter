@@ -766,6 +766,14 @@ bool TerrainPath::point_frame(int p_index, Vector3 &r_world, Vector2 &r_normal, 
 	return true;
 }
 
+// Item label in the path's list (see scatter_label_set): the layer's name.
+ScatterPathRule::ScatterPathRule() {
+	scatter_label_watch(this, callable_mp(this, &ScatterPathRule::update_label));
+	update_label();
+}
+
+void ScatterPathRule::update_label() { scatter_label_set(this, auto_label, layer_name.is_empty() ? String("(no layer)") : layer_name); }
+
 void ScatterPathRule::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_layer_name", "value"), &ScatterPathRule::set_layer_name);
 	ClassDB::bind_method(D_METHOD("get_layer_name"), &ScatterPathRule::get_layer_name);
@@ -784,6 +792,7 @@ void ScatterPathRule::_bind_methods() {
 // layer_name as a dropdown of the layers the path reaches (another name can still be typed); range and falloff only for
 // the rules that use them (hidden values stay in the file)
 void ScatterPathRule::_validate_property(PropertyInfo &p_property) const {
+	scatter_label_validate(this, auto_label, p_property);
 	const StringName n = p_property.name;
 	if (n == StringName("layer_name") && owner_path_id != 0) {
 		if (const TerrainPath *p = Object::cast_to<TerrainPath>(UtilityFunctions::instance_from_id(owner_path_id))) {

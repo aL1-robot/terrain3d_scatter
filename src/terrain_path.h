@@ -59,7 +59,11 @@ public:
 	void set_falloff(float v) { falloff = v; emit_changed(); }
 	float get_falloff() const { return falloff; }
 
+	ScatterPathRule();
+	void update_label();
+
 protected:
+	String auto_label;
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;
 };

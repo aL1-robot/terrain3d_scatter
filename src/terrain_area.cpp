@@ -688,6 +688,7 @@ void ScatterAreaRule::_bind_methods() {
 // layer_name as a dropdown of the layers the area can affect (another name can still be typed); the rule's names and
 // fields follow the area's mode (hidden values stay in the file)
 void ScatterAreaRule::_validate_property(PropertyInfo &p_property) const {
+	scatter_label_validate(this, auto_label, p_property);
 	const TerrainArea *a = owner_area_id ? Object::cast_to<TerrainArea>(UtilityFunctions::instance_from_id(owner_area_id)) : nullptr;
 	const StringName n = p_property.name;
 	const int mode = a ? a->get_mode() : -1;
@@ -751,6 +752,21 @@ std::map<std::string, Ref<ScatterAreaRule>> TerrainArea::overrides_for(const Str
 	}
 	return out;
 }
+
+// Item labels in the area's lists (see scatter_label_set): the layer's name.
+ScatterAreaRule::ScatterAreaRule() {
+	scatter_label_watch(this, callable_mp(this, &ScatterAreaRule::update_label));
+	update_label();
+}
+
+void ScatterAreaRule::update_label() { scatter_label_set(this, auto_label, layer_name.is_empty() ? String("(no layer)") : layer_name); }
+
+ScatterPaintLayer::ScatterPaintLayer() {
+	scatter_label_watch(this, callable_mp(this, &ScatterPaintLayer::update_label));
+	update_label();
+}
+
+void ScatterPaintLayer::update_label() { scatter_label_set(this, auto_label, layer_name.is_empty() ? String("Layer") : layer_name); }
 
 // ------------------------------------------------------------------ paint layers
 void ScatterPaintLayer::_bind_methods() {

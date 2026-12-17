@@ -3458,8 +3458,9 @@ void TerrainScatter::_process(double p_delta) {
 		connect_volumes(); // pick up volumes added later
 		track_volumes(); // refresh footprints, notice removed / returned volumes
 		refresh_all_warnings();
-		if (auto_update && rules_active()) { // texture rules start from the material's autoshader: follow its settings
-			const AutoShade as = get_autoshade(get_terrain());
+		Object *shade_terrain = auto_update && rules_active() ? get_terrain() : nullptr;
+		if (shade_terrain) { // texture rules start from the material's autoshader: follow its settings (none while no terrain is found)
+			const AutoShade as = get_autoshade(shade_terrain);
 			sc::Hasher h;
 			h.f(as.slope);
 			h.f(as.reduction);
@@ -4470,6 +4471,7 @@ void TerrainScatter::queue_paint_cell(int p_cx, int p_cz, const int *p_tex, cons
 
 TerrainScatter::AutoShade TerrainScatter::get_autoshade(Object *p_terrain) {
 	AutoShade r;
+	if (!p_terrain) return r; // no terrain found (yet): this used to crash the editor
 	Object *mat = p_terrain->call("get_material");
 	if (!mat) return r;
 	if (mat->has_method("get_auto_shader_enabled")) r.on = mat->call("get_auto_shader_enabled");

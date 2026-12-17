@@ -122,7 +122,7 @@ Array ScatterProfile::make_preset_layers(const String &p_name, Object *p_assets)
 		for (int i = 0; i < n; i++) {
 			Ref<Resource> a = p_assets->call("get_mesh_asset", i);
 			String nm;
-			if (a.is_valid() && a->has_method("get_name")) nm = a->call("get_name");
+			if (a.is_valid()) nm = a->has_method("get_asset_name") ? String(a->call("get_asset_name")) : a->get_name(); // Terrain3D's name, not resource_name
 			mesh_names.push_back(std::string(nm.utf8().get_data()));
 			available.push_back(a.is_valid());
 		}

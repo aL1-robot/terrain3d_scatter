@@ -15,6 +15,22 @@
 
 using namespace godot;
 
+// Editor: Godot shows an array item (texture rule, avoid rule, path rule...) as a button with the resource's name, or
+// its class name when it has none ("ScatterTextureRule" five times). These keep resource_name set to a short summary
+// of the item (its texture, mesh or layer name: "Rock") while the name is empty or still that summary, so a name typed in the inspector
+// wins. The summary is not saved (scenes stay as they are) and is set with signals blocked: a rename is not an edit
+// and must not re-scatter. Nothing of this runs in a game.
+void scatter_label_watch(Resource *p_res, const Callable &p_update);
+void scatter_label_set(Resource *p_res, String &r_auto, const String &p_label);
+void scatter_label_validate(const Resource *p_res, const String &p_auto, PropertyInfo &p_property);
+// scatter_inspector.cpp: a Terrain3D asset's name from the edited scene's terrain ("Texture 3" when unknown).
+String scatter_asset_label(bool p_mesh, int p_id);
+// scatter_inspector.cpp: a summary changed: the inspector's resource buttons are redrawn once, next frame (they don't
+// hear the blocked rename).
+void scatter_label_renamed();
+// scatter_inspector.cpp: redo the summaries of the items in p_owner's arrays (asset names may have changed).
+void scatter_refresh_item_labels(Object *p_owner);
+
 #define SC_PROP(T, N, D) \
 	T N = D; \
 	void set_##N(T v) { N = v; emit_changed(); } \
@@ -39,8 +55,14 @@ public:
 	// Stores a Curve and forwards its `changed` (editing points re-scatters).
 	void set_curve_slot(Ref<Curve> &r_slot, const Ref<Curve> &p_value);
 
+	ScatterRule();
+	String make_label() const;
+	void update_label() { scatter_label_set(this, auto_label, make_label()); }
+
 protected:
+	String auto_label;
 	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const { scatter_label_validate(this, auto_label, p_property); }
 	// layer_name as a dropdown of the valid targets; call from the subclasses' _validate_property.
 	void validate_layer_name(PropertyInfo &p_property) const;
 };
@@ -65,6 +87,8 @@ public:
 	void set_falloff_curve(const Ref<Curve> &v) { set_curve_slot(falloff_curve, v); }
 	Ref<Curve> get_falloff_curve() const { return falloff_curve; }
 
+	ScatterAvoidRule() { update_label(); }
+
 protected:
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;
@@ -86,6 +110,8 @@ public:
 	Ref<Curve> get_falloff_curve() const { return falloff_curve; }
 	SC_PROP(int, orient, 0) // 0 None, 1 Away from target, 2 Toward target
 	SC_PROP(float, inherit_scale, 0.f)
+
+	ScatterAttractRule() { update_label(); }
 
 protected:
 	static void _bind_methods();
@@ -126,8 +152,16 @@ class ScatterCollisionEntry : public ScatterCollisionShape {
 public:
 	SC_PROP(PackedInt32Array, mesh_ids, PackedInt32Array())
 
+	ScatterCollisionEntry();
+	void update_label();
+	void refresh_label() { meshes_label_ids = PackedInt32Array(); meshes_label = String(); update_label(); }
+
 protected:
+	String auto_label;
+	PackedInt32Array meshes_label_ids; // the mesh names are looked up only when the ids change (or on refresh_label)
+	String meshes_label;
 	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
 };
 
 // F1 / D6 (first part): how a layer's instances change the terrain: a mound (raise) or dip (lower) around each one.
@@ -224,7 +258,14 @@ public:
 	SC_PROP(float, noise_scale, 20.f)
 	SC_PROP(int, seed, 0)
 
+	ScatterTextureRule();
+	void update_label();
+	void refresh_label() { texture_label_id = -2; update_label(); }
+
 protected:
+	String auto_label;
+	int texture_label_id = -2; // the texture's name is looked up only when the id changes (or on refresh_label)
+	String texture_label;
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;
 };

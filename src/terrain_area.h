@@ -48,8 +48,13 @@ public:
 	void set_layer_id(int v) { layer_id = v; }
 	int get_layer_id() const { return layer_id; }
 
+	ScatterPaintLayer();
+	void update_label();
+
 protected:
+	String auto_label;
 	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const { scatter_label_validate(this, auto_label, p_property); }
 };
 
 // What a Hole, Patch or Protect terrain area does to one layer (TerrainArea.layer_overrides), like a path's layer rules:
@@ -89,7 +94,11 @@ public:
 	// metres the band reaches past the outline
 	float reach() const { return rule != 0 ? 0.f : (position == 2 ? falloff : position == 1 ? 0.5f * falloff : 0.f) + noise; }
 
+	ScatterAreaRule();
+	void update_label();
+
 protected:
+	String auto_label;
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;
 };

@@ -22,6 +22,9 @@
 #include <godot_cpp/classes/theme.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/callable_method_pointer.hpp>
+#include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/editor_inspector.hpp>
+#include <godot_cpp/classes/editor_resource_picker.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -29,6 +32,7 @@
 #include "scatter_editor_plugin.h"
 #include "scatter_status.h"
 #include "scatter_resources.h"
+#include "terrain_collider.h"
 #include "terrain_scatter.h"
 
 using namespace godot;
@@ -74,11 +78,64 @@ static Ref<Resource> asset_at(Object *p_assets, int p_kind, int p_id) {
 	return p_assets->call(p_kind == ScatterAssetPicker::KIND_MESH ? "get_mesh_asset" : "get_texture_asset", p_id);
 }
 
+// Terrain3D keeps an asset's name in its own `name` (get_asset_name); get_name() is the empty resource_name.
 static String asset_name(const Ref<Resource> &p_asset, int p_kind, int p_id) {
 	String n;
-	if (p_asset.is_valid() && p_asset->has_method("get_name")) n = p_asset->call("get_name");
+	if (p_asset.is_valid()) n = p_asset->has_method("get_asset_name") ? String(p_asset->call("get_asset_name")) : p_asset->get_name();
 	if (n.is_empty()) n = String(p_kind == ScatterAssetPicker::KIND_MESH ? "Mesh " : "Texture ") + String::num_int64(p_id);
 	return n;
+}
+
+String scatter_asset_label(bool p_mesh, int p_id) {
+	const int kind = p_mesh ? ScatterAssetPicker::KIND_MESH : ScatterAssetPicker::KIND_TEXTURE;
+	OS *os = OS::get_singleton();
+	// resources can be loaded on a worker thread: the scene tree is only read from the main thread (the inspector
+	// fills in the names when it opens the owner)
+	Object *assets = os && os->get_thread_caller_id() == os->get_main_thread_id() ? scatter_find_terrain_assets() : nullptr;
+	const int n = asset_count(assets, kind);
+	if (n >= 0 && p_id >= n) return String(p_mesh ? "Mesh " : "Texture ") + String::num_int64(p_id) + " (missing)";
+	return asset_name(n > 0 ? asset_at(assets, kind, p_id) : Ref<Resource>(), kind, p_id);
+}
+
+static bool labels_pending = false;
+
+static void redraw_label_buttons() {
+	labels_pending = false;
+	EditorInterface *ei = EditorInterface::get_singleton();
+	EditorInspector *insp = ei ? ei->get_inspector() : nullptr;
+	if (!insp) return;
+	const TypedArray<Node> pickers = insp->find_children("*", "EditorResourcePicker", true, false);
+	for (int i = 0; i < pickers.size(); i++) {
+		EditorResourcePicker *p = Object::cast_to<EditorResourcePicker>((Object *)pickers[i]);
+		const Ref<Resource> r = p ? p->get_edited_resource() : Ref<Resource>();
+		if (r.is_valid() && (Object::cast_to<ScatterTextureRule>(r.ptr()) || Object::cast_to<ScatterRule>(r.ptr()) || Object::cast_to<ScatterCollisionEntry>(r.ptr()) ||
+									Object::cast_to<ScatterAreaRule>(r.ptr()) || Object::cast_to<ScatterPathRule>(r.ptr()) || Object::cast_to<ScatterPaintLayer>(r.ptr())))
+			p->set_edited_resource(r); // redraws the button's text from resource_name
+	}
+}
+
+void scatter_label_renamed() {
+	OS *os = OS::get_singleton();
+	if (labels_pending || !os || os->get_thread_caller_id() != os->get_main_thread_id()) return;
+	labels_pending = true;
+	callable_mp_static(&redraw_label_buttons).call_deferred();
+}
+
+void scatter_refresh_item_labels(Object *p_owner) {
+	if (!p_owner) return;
+	const TypedArray<Dictionary> props = p_owner->get_property_list();
+	for (int i = 0; i < props.size(); i++) {
+		const Dictionary d = props[i];
+		if ((int)d["type"] != Variant::ARRAY) continue;
+		const Variant v = p_owner->get(d["name"]);
+		if (v.get_type() != Variant::ARRAY) continue;
+		const Array a = v;
+		for (int j = 0; j < a.size(); j++) {
+			Object *o = a[j];
+			if (ScatterTextureRule *t = Object::cast_to<ScatterTextureRule>(o)) t->refresh_label();
+			else if (ScatterCollisionEntry *c = Object::cast_to<ScatterCollisionEntry>(o)) c->refresh_label();
+		}
+	}
 }
 
 static Ref<Texture2D> asset_icon(const Ref<Resource> &p_asset, int p_kind) {
@@ -380,9 +437,7 @@ void ScatterAssetPicker::rebuild_buttons(Object *p_assets, int p_count) {
 		const String name = asset_name(a, kind, id);
 		Button *b = memnew(Button);
 		b->set_toggle_mode(true);
-		// Terrain3D's default names are "Mesh 0", "Texture 3"...: then the id is already in the name
-		const String default_name = String(mesh ? "Mesh " : "Texture ") + String::num_int64(id);
-		b->set_text(name == default_name ? name : String::num_int64(id) + " " + name);
+		b->set_text(name); // just the name; the id is in the tooltip
 		b->add_theme_stylebox_override("pressed", sel);
 		b->add_theme_stylebox_override("hover_pressed", sel);
 		b->add_theme_color_override("font_pressed_color", Color(1, 1, 1));
@@ -500,10 +555,12 @@ void ScatterAssetPicker::on_ids_focus_exited() {
 // ------------------------------------------------------------------ inspector plugin
 bool ScatterInspectorPlugin::_can_handle(Object *p_object) const {
 	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterRule>(p_object) || Object::cast_to<ScatterGroundPaint>(p_object) || Object::cast_to<ScatterTextureRule>(p_object) || Object::cast_to<TerrainArea>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
-			Object::cast_to<TerrainScatter>(p_object);
+			Object::cast_to<TerrainScatter>(p_object) || Object::cast_to<TerrainCollider>(p_object);
 }
 
 void ScatterInspectorPlugin::_parse_begin(Object *p_object) {
+	scatter_refresh_item_labels(p_object); // the array items' buttons show texture / mesh names: the assets may have been renamed
+	if (Object::cast_to<TerrainCollider>(p_object)) return;
 	if (TerrainArea *vol = Object::cast_to<TerrainArea>(p_object)) { // outline / path tools (paths are volumes too)
 		if (ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton()) {
 			if (vol->is_sculpt()) { // E1
@@ -528,7 +585,7 @@ void ScatterInspectorPlugin::_parse_begin(Object *p_object) {
 }
 
 bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_type, const String &p_name, PropertyHint p_hint_type, const String &p_hint_string, BitField<PropertyUsageFlags> p_usage_flags, bool p_wide) {
-	if (Object::cast_to<TerrainScatter>(p_object)) return false;
+	if (Object::cast_to<TerrainScatter>(p_object) || Object::cast_to<TerrainCollider>(p_object)) return false;
 	if (Object::cast_to<ScatterProfile>(p_object)) {
 		if (p_name != "layers") return false;
 		add_property_editor(p_name, memnew(ScatterLayerList)); // B5c

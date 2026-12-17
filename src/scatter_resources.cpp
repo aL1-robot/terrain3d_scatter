@@ -1,6 +1,7 @@
 #include "scatter_resources.h"
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include <godot_cpp/classes/engine.hpp>
@@ -34,6 +35,67 @@ using namespace godot;
 
 static String typed_array_hint(const String &p_class) {
 	return String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":" + p_class;
+}
+
+// ------------------------------------------------------------------ item labels (see scatter_resources.h)
+void scatter_label_watch(Resource *p_res, const Callable &p_update) {
+	if (Engine::get_singleton()->is_editor_hint()) p_res->connect("changed", p_update);
+}
+
+void scatter_label_set(Resource *p_res, String &r_auto, const String &p_label) {
+	if (!Engine::get_singleton()->is_editor_hint()) return;
+	const String cur = p_res->get_name();
+	if (!cur.is_empty() && cur != r_auto) return; // a name you gave it
+	r_auto = p_label;
+	if (cur == p_label) return;
+	const bool blocked = p_res->is_blocking_signals();
+	p_res->set_block_signals(true); // set_name emits `changed`: that would redo the scatter
+	p_res->set_name(p_label);
+	p_res->set_block_signals(blocked);
+	scatter_label_renamed();
+}
+
+void scatter_label_validate(const Resource *p_res, const String &p_auto, PropertyInfo &p_property) {
+	if (p_property.name != StringName("resource_name") || p_auto.is_empty() || p_res->get_name() != p_auto) return;
+	p_property.usage &= ~PROPERTY_USAGE_STORAGE; // the generated summary is not saved
+}
+
+ScatterRule::ScatterRule() { scatter_label_watch(this, callable_mp(this, &ScatterRule::update_label)); }
+
+// Just the target layer's name: the list it is in says what the rule does.
+String ScatterRule::make_label() const { return layer_name.is_empty() ? String("(no layer)") : layer_name; }
+
+ScatterCollisionEntry::ScatterCollisionEntry() {
+	scatter_label_watch(this, callable_mp(this, &ScatterCollisionEntry::update_label));
+	update_label();
+}
+
+void ScatterCollisionEntry::update_label() {
+	if (!Engine::get_singleton()->is_editor_hint()) return;
+	if (meshes_label.is_empty() || meshes_label_ids != mesh_ids) {
+		meshes_label_ids = mesh_ids;
+		meshes_label = mesh_ids.is_empty() ? String("no meshes") : String();
+		for (int i = 0; i < mesh_ids.size() && i < 3; i++) meshes_label += (i ? ", " : "") + scatter_asset_label(true, mesh_ids[i]);
+		if (mesh_ids.size() > 3) meshes_label += " +" + String::num_int64(mesh_ids.size() - 3);
+	}
+	scatter_label_set(this, auto_label, meshes_label);
+}
+
+void ScatterCollisionEntry::_validate_property(PropertyInfo &p_property) const { scatter_label_validate(this, auto_label, p_property); }
+
+ScatterTextureRule::ScatterTextureRule() {
+	scatter_label_watch(this, callable_mp(this, &ScatterTextureRule::update_label));
+	update_label();
+}
+
+// The texture's name ("Rock").
+void ScatterTextureRule::update_label() {
+	if (!Engine::get_singleton()->is_editor_hint()) return;
+	if (texture_label_id != texture) {
+		texture_label_id = texture;
+		texture_label = texture >= 0 ? scatter_asset_label(false, texture) : String("No texture");
+	}
+	scatter_label_set(this, auto_label, texture_label);
 }
 
 void ScatterRule::_bind_methods() {
@@ -194,6 +256,7 @@ void ScatterTextureRule::_validate_property(PropertyInfo &p_property) const {
 	if (n == StringName("shape_depth") || n == StringName("shape_radius")) hide = ground_shape == 0;
 	else if (n == StringName("path_kind") || n == StringName("path_distance") || n == StringName("path_falloff")) hide = near_paths == 0;
 	if (hide) p_property.usage = PROPERTY_USAGE_STORAGE;
+	scatter_label_validate(this, auto_label, p_property);
 }
 
 void ScatterLayer::set_ground_paint(const Ref<ScatterGroundPaint> &v) {
