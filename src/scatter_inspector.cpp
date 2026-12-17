@@ -589,6 +589,12 @@ void ScatterInspectorPlugin::_parse_begin(Object *p_object) {
 }
 
 bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_type, const String &p_name, PropertyHint p_hint_type, const String &p_hint_string, BitField<PropertyUsageFlags> p_usage_flags, bool p_wide) {
+	if (Object::cast_to<TerrainScatter>(p_object) && p_name == "texture_rules") { // live texture rules: Bake
+		ScatterRuleBakeRow *row = memnew(ScatterRuleBakeRow);
+		row->setup(p_object);
+		add_custom_control(row);
+		return false;
+	}
 	if (Object::cast_to<TerrainScatter>(p_object) || Object::cast_to<TerrainCollider>(p_object)) return false;
 	if (Object::cast_to<ScatterProfile>(p_object)) {
 		if (p_name != "layers") return false;
@@ -1252,4 +1258,73 @@ void ScatterLayerList::apply_preset(const String &p_name) {
 		if (l.is_valid()) layers.push_back(l);
 	}
 	if (!layers.empty()) commit_rows(String("Apply scatter preset: ") + p_name, layers);
+}
+
+// ------------------------------------------------------------------ live texture rules: Bake
+ScatterRuleBakeRow::ScatterRuleBakeRow() {
+	bake = memnew(Button);
+	bake->set_text("Bake texture rules");
+	bake->set_tooltip_text("Texture rules show live while you edit them (in the editor only, like Terrain3D's autoshader). Bake writes them into the terrain's control map: then the game, the saved terrain data and layers' texture filters and rule masks have them.\nOne undo step (Ctrl+Z puts the previous bake back).");
+	add_child(bake);
+	bake->connect("pressed", callable_mp(this, &ScatterRuleBakeRow::on_bake));
+	info = memnew(Label);
+	info->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	info->set_clip_text(true);
+	info->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
+	info->set_custom_minimum_size(Vector2(40, 0));
+	add_child(info);
+}
+
+void ScatterRuleBakeRow::setup(Object *p_node) {
+	node_id = p_node ? p_node->get_instance_id() : 0;
+	refresh();
+}
+
+static void rule_bake_run(uint64_t p_node_id) {
+	TerrainScatter *ts = Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id((int64_t)p_node_id));
+	if (!ts) return;
+	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
+	if (!ur) {
+		ts->bake_texture_rules();
+		return;
+	}
+	ur->create_action("Bake texture rules", UndoRedo::MERGE_DISABLE, ts);
+	ur->add_do_method(ts, "bake_texture_rules");
+	ur->add_undo_method(ts, "set_baked_autoshade", ts->get_baked_autoshade());
+	ur->add_undo_method(ts, "set_baked_texture_rules", ts->get_baked_texture_rules());
+	ur->commit_action();
+}
+
+// deferred: the inspector may be rebuilt while it runs, which frees this row
+void ScatterRuleBakeRow::on_bake() { callable_mp_static(&rule_bake_run).bind(node_id).call_deferred(); }
+
+void ScatterRuleBakeRow::refresh() {
+	TerrainScatter *ts = Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id((int64_t)node_id));
+	if (!ts) return;
+	const bool baked = ts->is_texture_rules_baked(), baking = ts->is_texture_rules_baking();
+	bake->set_disabled(baked || baking);
+	String t;
+	Color c(1, 1, 1, 0.7f);
+	if (baking) t = "Baking...";
+	else if (baked) t = ts->get_texture_rules().is_empty() ? String("No texture rules") : String("Baked");
+	else {
+		t = "Live, not baked yet";
+		c = Color(1.f, 0.8f, 0.35f);
+	}
+	if (info->get_text() != t) {
+		info->set_text(t);
+		info->set_tooltip_text(baked ? String("The terrain has these rules.") : String("You see the rules live in the editor; the terrain data, the game and layers' texture filters and rule masks still have the last bake."));
+	}
+	info->set_modulate(c);
+}
+
+void ScatterRuleBakeRow::_notification(int p_what) {
+	if (p_what == NOTIFICATION_READY) set_process(true);
+	if (p_what == NOTIFICATION_PROCESS) {
+		timer -= (float)get_process_delta_time();
+		if (timer > 0.f) return;
+		timer = 0.25f;
+		refresh();
+	}
 }

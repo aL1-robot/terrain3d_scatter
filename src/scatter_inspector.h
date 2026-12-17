@@ -208,6 +208,27 @@ public:
 	ScatterLayerList();
 };
 
+// Live texture rules: the "Bake texture rules" row above TerrainScatter.texture_rules, with whether they are baked.
+class ScatterRuleBakeRow : public HBoxContainer {
+	GDCLASS(ScatterRuleBakeRow, HBoxContainer);
+
+private:
+	uint64_t node_id = 0;
+	Button *bake = nullptr;
+	Label *info = nullptr;
+	float timer = 0.f;
+	void refresh();
+	void on_bake();
+
+protected:
+	static void _bind_methods() {}
+	void _notification(int p_what);
+
+public:
+	void setup(Object *p_node);
+	ScatterRuleBakeRow();
+};
+
 class ScatterInspectorPlugin : public EditorInspectorPlugin {
 	GDCLASS(ScatterInspectorPlugin, EditorInspectorPlugin);
 

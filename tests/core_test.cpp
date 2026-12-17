@@ -4384,6 +4384,66 @@ int main() {
 		CHECK(good > 50 && bad == 0, "rule masks: several masks: the layer goes where any Only mask shows, minus every Never mask");
 	}
 
+	{ // live texture rules: what the editor's shader gets matches what the bake uses
+		// noise: 32-bit only (the shader repeats it), same seed same pattern, in 0..1, about half above 0.5
+		bool same = true, in01 = true;
+		int above = 0;
+		for (int k = 0; k < 2000; k++) {
+			const float x = (float)(k % 50) * 0.37f - 9.f, z = (float)(k / 50) * 0.53f - 11.f; // negative coordinates too
+			const float a = rule_fbm(1234u, x, z), b = rule_fbm(1234u, x, z);
+			same = same && a == b;
+			in01 = in01 && a >= 0.f && a <= 1.f;
+			above += a > 0.5f;
+		}
+		CHECK(same && in01 && above > 600 && above < 1400, "live rules: rule noise is repeatable, in 0..1 and balanced (32-bit hash the shader repeats)");
+		CHECK(rule_hash32(0u) == 0u && rule_hash32(1u) != rule_hash32(2u) && rule_hash32((uint32_t)-1) != 0u, "live rules: lowbias32 hash basics (negative cell coordinates hash as their bit pattern)");
+		// encodings
+		float worst_g = 0.f, worst_d = 0.f, worst_s = 0.f;
+		for (int k = 0; k <= 100; k++) {
+			const float g = -3.f + 0.06f * k, d = 0.5f * k, sh = -8.f + 0.16f * k;
+			worst_g = std::max(worst_g, std::fabs(live::dec_signed(live::enc_signed(g, live::GRAD_MAX), live::GRAD_MAX) - g) / std::max(0.05f, std::fabs(g)));
+			worst_d = std::max(worst_d, std::fabs(live::dec_dist(live::enc_dist(d)) - d));
+			worst_s = std::max(worst_s, std::fabs(live::dec_signed(live::enc_signed(sh, live::SHAPE_MAX), live::SHAPE_MAX) - sh));
+		}
+		printf("      encodings: gradient worst %.1f %% (or 0.05 abs), distance worst %.2f m (0..50 m), shape worst %.2f m (+-8 m)\n", worst_g * 100.f, worst_d, worst_s);
+		CHECK(worst_g < 0.1f && worst_d < 0.6f && worst_s < 0.3f && live::dec_dist(255) > 1e29f, "live rules: map encodings round-trip closely; 255 = far from any path");
+		// the fields' gradient is the bake's 2 m gradient (texel (i, j) = vertex (2i + 1, 2j + 1))
+		const int R = 64;
+		std::vector<float> hb((size_t)R * R);
+		for (int j = 0; j < R; j++)
+			for (int i = 0; i < R; i++) hb[(size_t)j * R + i] = 0.4f * i + 0.1f * j + 2.f * std::sin(i * 0.2f) * std::cos(j * 0.15f);
+		TerrainView tv; tv.region_size = R; tv.vertex_spacing = 1.f; tv.add_region(0, 0, hb.data(), nullptr);
+		std::vector<uint8_t> f((size_t)(R / 2) * (R / 2) * 4), sh((size_t)(R / 2) * (R / 2) * 4);
+		rule_fields_region(tv, 0, 0, { 8.f }, nullptr, 0.f, f.data(), sh.data());
+		RuleGround g; g.build(tv, 0, 0, 8.f, true);
+		float err_g = 0.f, err_s = 0.f;
+		for (int j = 2; j < R / 2 - 2; j++)
+			for (int i = 2; i < R / 2 - 2; i++) {
+				const int vi = 2 * i + 1, vj = 2 * j + 1;
+				float gx, gz;
+				g.gradient(vi, vj, g.H(vi, vj), gx, gz);
+				const uint8_t *t = &f[((size_t)j * (R / 2) + i) * 4];
+				err_g = std::max(err_g, std::fabs(live::dec_signed(t[0], live::GRAD_MAX) - gx) + std::fabs(live::dec_signed(t[1], live::GRAD_MAX) - gz));
+				err_s = std::max(err_s, std::fabs(live::dec_signed(sh[((size_t)j * (R / 2) + i) * 4], live::SHAPE_MAX) - g.shape(vi, vj, g.H(vi, vj), 8.f)));
+			}
+		printf("      fields vs the bake's ground: gradient %.3f, shape %.3f m worst\n", err_g, err_s);
+		CHECK(err_g < 0.03f && err_s < 0.1f && f[2] == 255 && f[3] == 255, "live rules: field maps hold the bake's 2 m gradient and hollow depth (no paths: far)");
+		// where the live view may draw: autoshaded pixels (not in protect areas, not holes) and pixels the bake wrote
+		std::vector<uint32_t> ctrl(16, ctl::AUTO_BIT);
+		std::vector<uint16_t> rules(16, ctl::RULE_NONE);
+		std::vector<float> hh(16, 1.f);
+		const uint16_t rw = ctl::rule_encode(5, 9, 0.3f);
+		ctrl[1] = ctl::rule_apply(0u, rw); rules[1] = rw; // the bake wrote it
+		ctrl[2] = ctl::rule_apply(0u, ctl::rule_encode(7, 7, 0.f)); rules[2] = rw; // painted over since
+		ctrl[3] = 12u << 27; // painted by hand
+		ctrl[4] |= 4u; // a hole
+		hh[5] = NAN; // no ground
+		std::vector<uint8_t> out(16);
+		rule_live_mask(ctrl.data(), rules.data(), hh.data(), 4, 0, 0, 1.f, [](float x, float) { return x >= 3.f ? 1.f : 0.f; }, out.data());
+		CHECK(out[0] == 255 && out[1] == 255 && out[2] == 0 && out[3] == 0 && out[4] == 0 && out[5] == 0 && out[7] == 0 && out[6] == 255,
+				"live rules: they draw on autoshaded and baked pixels, not on paint, holes, missing ground or protect areas");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

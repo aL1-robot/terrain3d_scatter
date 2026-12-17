@@ -31,6 +31,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerPicker);
 		GDREGISTER_INTERNAL_CLASS(ScatterVariantImport);
 		GDREGISTER_INTERNAL_CLASS(ScatterLodTools); // L1
+		GDREGISTER_INTERNAL_CLASS(ScatterRuleBakeRow); // live texture rules
 		GDREGISTER_INTERNAL_CLASS(ScatterWindTools); // W1
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerRow); // B5c layer list
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerList);

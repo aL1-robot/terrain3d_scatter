@@ -28,10 +28,28 @@
 			Number of cells the last finished run left alone because they hold hand-painted instances of an owned mesh ID. Automatic (live) updates never overwrite such cells; [method scatter_all] asks. 0 when none.
 			</description>
 		</method>
+		<method name="bake_texture_rules">
+			<return type="void" />
+			<description>
+			Writes the [member texture_rules] as they are now (and the autoshader settings of Terrain3D's material) into the terrain's control map, the way the editor's [b]Bake texture rules[/b] button does (the button also makes it one undo step). Layers with texture filters or rule masks are scattered again with them. Until then, rule edits only show live in the editor. See [member texture_rules].
+			</description>
+		</method>
+		<method name="is_texture_rules_baked">
+			<return type="bool" />
+			<description>
+			True when the terrain has the [member texture_rules] as they are now (nothing to bake).
+			</description>
+		</method>
+		<method name="is_texture_rules_baking" qualifiers="const">
+			<return type="bool" />
+			<description>
+			True while a bake is being written into the terrain.
+			</description>
+		</method>
 		<method name="get_texture_rule_names" qualifiers="const">
 			<return type="PackedStringArray" />
 			<description>
-			The names of the enabled [member texture_rules] that have a texture: each rule's Name if you typed one, otherwise its texture's name, without repeats. These are the names a [ScatterTextureRuleMask] can use.
+			The names of the enabled [member texture_rules] that have a texture: each rule's Name if you typed one, otherwise its texture's name, without repeats. These are the names a [ScatterTextureRuleMask] can use (layers see a rule once it is baked).
 			</description>
 		</method>
 		<method name="get_stack_index" qualifiers="const">
@@ -188,9 +206,15 @@
 		<member name="scatter_on_ready" type="bool" setter="set_scatter_on_ready" getter="get_scatter_on_ready" default="false">
 			Generate the scatter when the game starts instead of using the saved result. Slower to start; only for procedural worlds. Has no effect in the editor.
 		</member>
+		<member name="baked_texture_rules" type="Array" setter="set_baked_texture_rules" getter="get_baked_texture_rules" default="[]">
+			Copies of the [member texture_rules] at the last bake (saved with the scene, not shown in the inspector). What is written into the terrain and what layers see. Set by [method bake_texture_rules].
+		</member>
+		<member name="baked_autoshade" type="PackedFloat32Array" setter="set_baked_autoshade" getter="get_baked_autoshade" default="PackedFloat32Array()">
+			The autoshader settings of Terrain3D's material at the last bake: slope, height reduction, base texture, overlay texture (saved with the scene, not shown in the inspector). Empty: the material's current settings.
+		</member>
 		<member name="texture_rules" type="Array" setter="set_texture_rules" getter="get_texture_rules" default="[]">
 			Terrain3D's autoshader with any number of textures: a stack of [ScatterTextureRule], added one by one. Each rule puts its texture where its conditions hold (height, slope, facing, hollows or ridges, near roads and rivers, noise), covering the rules before it, like layers in an image editor. The stack starts from what Terrain3D's autoshader shows (its base and overlay textures, slope and height settings in the terrain's material), so one rule such as "snow above 800 m" keeps everything else as it was.
-			The result is written into the terrain's control map when you change a rule, like painting: no cost in the game. It covers every terrain region, but only pixels that are [b]autoshaded[/b]: anything you painted by hand stays as it is. Paint a pixel by hand later and it stays yours; paint the autoshader back on it (Terrain3D's Autoshader tool) and the rules take it over again. Layer and path paint goes on top of the rule textures, and layers' [member ScatterLayer.allowed_textures] see the rule textures like your own painting.
+			[b]Live while you edit, written when you Bake.[/b] Editing a rule writes nothing: the editor's terrain shader shows the rules per pixel, like Terrain3D's own autoshader, so a slider moves the textures on the next frame (editor only, about 1 ms of GPU time while not baked). Press [b]Bake texture rules[/b] (the row above this list, or [method bake_texture_rules]) when you're done: then the rules are written into the terrain's control map, like painting, which costs nothing in the game. Until you bake, the terrain data, a running game and layers' texture filters and [member ScatterLayer.texture_rule_masks] keep the last bake, and the node shows a warning. Changing the autoshader settings of Terrain3D's material counts as a rule edit too. The bake covers every terrain region, but only pixels that are [b]autoshaded[/b]: anything you painted by hand stays as it is. Paint a pixel by hand later and it stays yours; paint the autoshader back on it (Terrain3D's Autoshader tool) and the rules take it over again. Layer and path paint goes on top of the rule textures, and layers' [member ScatterLayer.allowed_textures] see the rule textures like your own painting.
 			A control map pixel holds two textures, so where more rules meet, each vertex keeps the two strongest. Removing a rule (or all of them) gives its pixels back to the autoshader.
 			Needs [member terrain_changes] on. Editor only, like every terrain change: what the rules wrote is saved with the terrain data. The node remembers which pixels the rules wrote in [code]scatter_terrain_rules_&lt;id&gt;.dat[/code] next to its other files (2 bytes per pixel, compressed). Scenes that use texture rules are marked as data version 4: plugin versions before 0.10.0 open them read only.
 		</member>

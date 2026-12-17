@@ -200,6 +200,8 @@ void TerrainScatter::_ready() {
 	connect_volumes();
 	resync_watchers();
 	connect_rules();
+	migrate_baked_rules();
+	update_rules_baked_state();
 	track_volumes();
 	track_owned_ids(); // baseline: what this scene already owns
 	settings_change_is_stream_only(); // S2: baseline fingerprints of the layers
@@ -972,6 +974,7 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 		}
 		if (enabled > 0 && !terrain_changes) w.push_back("texture_rules need terrain_changes on (Terrain changes group): the rules write into the terrain's control map like paint does.");
 		if (no_texture > 0) w.push_back(String::num_int64(no_texture) + " texture rule(s) have no texture picked, so they do nothing. Pick one in each rule's texture grid.");
+		if (live.unbaked && terrain_changes) w.push_back(String(live.bake_running ? "Texture rules are being baked." : "Texture rules changed and are not baked yet: the editor shows them live, but the terrain data, the game and layers' texture filters and rule masks still have the last bake. Press Bake texture rules (top of texture_rules) when you're done."));
 		// layers' texture rule masks that name no enabled rule: an "Only here" mask then places nothing
 		const PackedStringArray names = get_texture_rule_names();
 		PackedStringArray missing;
@@ -2210,8 +2213,8 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	Object *assets = assets_v;
 	{ // texture rule masks: which names layers can use (mask_group)
 		rule_name_set.clear();
-		const PackedStringArray rn = get_texture_rule_names();
-		for (int i = 0; i < rn.size(); i++) rule_name_set.insert(rn[i]);
+		for (const String &n : baked_rule_names()) rule_name_set.insert(n); // layers see the last bake
+
 	}
 
 	// Volumes: positive ones define where to scatter, negative ones cut holes.
@@ -2956,6 +2959,7 @@ void TerrainScatter::_notification(int p_what) {
 		return;
 	}
 	if (p_what == NOTIFICATION_EXIT_TREE) { // S1: drawn cells belong to this world
+		live_rules_uninstall(); // the terrain shader goes back to Terrain3D's own
 		stream_clear();
 		stream_snap.reset();
 		stream_dirty = true;
@@ -3113,6 +3117,18 @@ void TerrainScatter::clear_area(const AABB &p_area) {
 }
 
 void TerrainScatter::on_maps_edited(const AABB &p_area) {
+	if (live.installed) { // live texture rules: sculpting or painting by hand
+		Object *t = get_terrain();
+		if (t) {
+			const float size = (float)(double)t->call("get_region_size") * (float)(double)t->call("get_vertex_spacing");
+			std::set<std::pair<int, int>> regs;
+			const int x0 = (int)std::floor(p_area.position.x / size), x1 = (int)std::floor((p_area.position.x + p_area.size.x) / size);
+			const int z0 = (int)std::floor(p_area.position.z / size), z1 = (int)std::floor((p_area.position.z + p_area.size.z) / size);
+			for (int z = z0; z <= z1; z++)
+				for (int x = x0; x <= x1; x++) regs.insert({ x, z });
+			live_rules_regions_changed(regs, true);
+		}
+	}
 	// D1: sculpting under a volume moves its ground: put its points back on the surface (no re-scatter, X/Z unchanged)
 	if (Engine::get_singleton()->is_editor_hint()) {
 		for (TerrainArea *v : find_shapes()) {
@@ -3555,18 +3571,10 @@ void TerrainScatter::_process(double p_delta) {
 		connect_volumes(); // pick up volumes added later
 		track_volumes(); // refresh footprints, notice removed / returned volumes
 		refresh_all_warnings();
-		Object *shade_terrain = auto_update && rules_active() ? get_terrain() : nullptr;
-		if (shade_terrain) { // texture rules start from the material's autoshader: follow its settings (none while no terrain is found)
-			const AutoShade as = get_autoshade(shade_terrain);
-			sc::Hasher h;
-			h.f(as.slope);
-			h.f(as.reduction);
-			h.i(as.base);
-			h.i(as.over);
-			if (autoshade_hash != 0 && h.h != autoshade_hash) mark_rules_dirty("the terrain material's autoshader settings changed");
-			autoshade_hash = h.h;
-		}
+		// texture rules start from the material's autoshader: a change shows live and waits for Bake like a rule edit
+		if (!texture_rules.is_empty() || !baked_texture_rules.is_empty()) update_rules_baked_state();
 	}
+	if (Engine::get_singleton()->is_editor_hint()) live_rules_process(p_delta);
 	process_removals(); // N1
 	// debounce terrain/volume edits into pending cells (held while paused)
 	const uint64_t now_usec = Time::get_singleton()->get_ticks_usec();
@@ -4428,6 +4436,7 @@ void TerrainScatter::finish_heights(Object *p_terrain, const std::set<std::pair<
 	}
 	data->call("calc_height_range", false);
 	update_collision(p_terrain, locs);
+	live_rules_regions_changed(p_regions, true);
 }
 
 void TerrainScatter::cascade_ground_changes() {
@@ -4641,8 +4650,8 @@ bool TerrainScatter::rules_reach_layers() const {
 
 bool TerrainScatter::rules_active() {
 	if (!terrain_changes_seen()) return false;
-	for (int i = 0; i < texture_rules.size(); i++) {
-		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)texture_rules[i]);
+	for (int i = 0; i < baked_texture_rules.size(); i++) {
+		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)baked_texture_rules[i]);
 		if (r && r->get_enabled() && r->get_texture() >= 0 && r->get_texture() < 32) return true;
 	}
 	return false;
@@ -4665,6 +4674,23 @@ PackedStringArray TerrainScatter::get_texture_rule_names() const {
 	return out;
 }
 
+std::vector<String> TerrainScatter::baked_rule_names() const {
+	Object *terrain = get_terrain();
+	Object *assets = nullptr;
+	if (terrain) {
+		Variant a = terrain->call("get_assets");
+		assets = a;
+	}
+	std::vector<String> out;
+	for (int i = 0; i < baked_texture_rules.size(); i++) {
+		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)baked_texture_rules[i]);
+		if (!r || !r->get_enabled() || r->get_texture() < 0 || r->get_texture() > 31) continue;
+		const String n = r->mask_name(assets);
+		if (std::find(out.begin(), out.end(), n) == out.end()) out.push_back(n);
+	}
+	return out;
+}
+
 int TerrainScatter::mask_group(Snapshot &r_snap, const String &p_name) {
 	if (!rule_name_set.count(p_name)) return -1;
 	for (size_t i = 0; i < r_snap.mask_groups.size(); i++)
@@ -4681,37 +4707,23 @@ sc::TextureRuleSet TerrainScatter::build_rule_set(Object *p_terrain, const std::
 		assets = a;
 		set.groups = (int)p_groups->size();
 	}
-	if (p_terrain) {
+	if (baked_autoshade.size() == 4) { // the bake's (a live change of the material waits for Bake)
+		set.auto_slope = baked_autoshade[0];
+		set.auto_reduction = baked_autoshade[1];
+		set.auto_base = (int)baked_autoshade[2];
+		set.auto_over = (int)baked_autoshade[3];
+	} else if (p_terrain) {
 		const AutoShade as = get_autoshade(p_terrain);
 		set.auto_slope = as.slope;
 		set.auto_reduction = as.reduction;
 		set.auto_base = as.base;
 		set.auto_over = as.over;
 	}
-	for (int i = 0; i < texture_rules.size(); i++) {
-		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)texture_rules[i]);
+	for (int i = 0; i < baked_texture_rules.size(); i++) { // what is written is always the last bake
+		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)baked_texture_rules[i]);
 		if (!r || !r->get_enabled() || r->get_texture() < 0 || r->get_texture() > 31) continue;
 		sc::TextureRule t;
-		t.texture = r->get_texture();
-		t.strength = r->get_strength();
-		t.height_min = r->get_height_min();
-		t.height_max = r->get_height_max();
-		t.height_falloff = r->get_height_falloff();
-		t.slope_min = r->get_slope_min();
-		t.slope_max = r->get_slope_max();
-		t.slope_falloff = r->get_slope_falloff();
-		t.facing_amount = r->get_facing_amount();
-		t.facing_direction = r->get_facing_direction();
-		t.ground_shape = r->get_ground_shape();
-		t.shape_depth = r->get_shape_depth();
-		t.shape_radius = r->get_shape_radius();
-		t.near_paths = r->get_near_paths();
-		t.path_kind = r->get_path_kind();
-		t.path_distance = r->get_path_distance();
-		t.path_falloff = r->get_path_falloff();
-		t.noise_amount = r->get_noise_amount();
-		t.noise_scale = r->get_noise_scale();
-		t.seed = sc::splitmix64((uint64_t)(int64_t)r->get_seed() ^ 0x7E7u);
+		scatter_core_rule(r, t);
 		if (set.groups > 0) {
 			const String n = r->mask_name(assets);
 			for (size_t g = 0; g < p_groups->size(); g++)
@@ -4832,12 +4844,13 @@ void TerrainScatter::connect_rules() {
 	}
 }
 
+// A rule edit writes nothing: the editor's terrain shader shows it live (scatter_live_rules.cpp) until Bake.
 void TerrainScatter::on_rules_changed() {
 	if (!is_inside_tree()) return; // loading: what the rules wrote is in the terrain already
 	if (!is_read_only()) data_version = wanted_data_version();
+	live.params_dirty = true;
+	update_rules_baked_state();
 	refresh_warnings();
-	if (!auto_update) return;
-	mark_rules_dirty("texture rules changed");
 }
 
 // Every cell of every region (with rules), and every cell the rules wrote before (to take them back where they stop).
@@ -4882,7 +4895,7 @@ int TerrainScatter::wanted_data_version() const {
 		for (TerrainPath *pth : find_paths()) uses_masks = uses_masks || masks(pth->get_profile());
 	}
 	// layers' texture rule masks: an older plugin would scatter those layers everywhere and write that
-	if (uses_masks || !texture_rules.is_empty() || !paint.rule_cells.empty()) return T3DS_DATA_VERSION;
+	if (uses_masks || !texture_rules.is_empty() || !baked_texture_rules.is_empty() || !paint.rule_cells.empty()) return T3DS_DATA_VERSION;
 	return T3DS_DATA_VERSION_NO_RULES;
 }
 
@@ -4982,8 +4995,14 @@ void TerrainScatter::flush_controls(Object *p_terrain) {
 	paint_jobs.clear();
 	if (!edited.empty()) {
 		data->call("update_maps", 1 /* TYPE_CONTROL */, false, false);
-		for (const Ref<Resource> &r : edited) r->call("set_edited", false);
+		std::set<std::pair<int, int>> locs;
+		for (const Ref<Resource> &r : edited) {
+			r->call("set_edited", false);
+			const Vector2i l = r->call("get_location");
+			locs.insert({ l.x, l.y });
+		}
 		if (!hole_regions.empty()) update_collision(p_terrain, hole_regions);
+		live_rules_regions_changed(locs, false); // live texture rules: which pixels they may draw on
 	}
 }
 
@@ -5274,6 +5293,15 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_texture_rules", "rules"), &TerrainScatter::set_texture_rules);
 	ClassDB::bind_method(D_METHOD("get_texture_rules"), &TerrainScatter::get_texture_rules);
 	ClassDB::bind_method(D_METHOD("get_texture_rule_names"), &TerrainScatter::get_texture_rule_names);
+	ClassDB::bind_method(D_METHOD("set_baked_texture_rules", "rules"), &TerrainScatter::set_baked_texture_rules);
+	ClassDB::bind_method(D_METHOD("get_baked_texture_rules"), &TerrainScatter::get_baked_texture_rules);
+	ClassDB::bind_method(D_METHOD("set_baked_autoshade", "values"), &TerrainScatter::set_baked_autoshade);
+	ClassDB::bind_method(D_METHOD("get_baked_autoshade"), &TerrainScatter::get_baked_autoshade);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "baked_texture_rules", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_baked_texture_rules", "get_baked_texture_rules");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "baked_autoshade", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_baked_autoshade", "get_baked_autoshade");
+	ClassDB::bind_method(D_METHOD("bake_texture_rules"), &TerrainScatter::bake_texture_rules);
+	ClassDB::bind_method(D_METHOD("is_texture_rules_baked"), &TerrainScatter::is_texture_rules_baked);
+	ClassDB::bind_method(D_METHOD("is_texture_rules_baking"), &TerrainScatter::is_texture_rules_baking);
 	ADD_GROUP("Texture rules", "");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "texture_rules", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterTextureRule"), "set_texture_rules", "get_texture_rules");
 	ADD_GROUP("", "");

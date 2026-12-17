@@ -32,6 +32,9 @@ using namespace godot;
 // Procedural scattering on top of Terrain3D. Generation runs in C++ worker threads straight from the
 // terrain's height/control maps (no raycasts); results are written into Terrain3D's own instancer storage,
 // so they are culled, LOD'd and saved with the terrain exactly like hand-painted instances.
+// The engine-free form of a texture rule (scatter_live_rules.cpp). False when it does nothing (off, no texture).
+bool scatter_core_rule(const ScatterTextureRule *p_rule, sc::TextureRule &r_out);
+
 class TerrainScatter : public Node3D {
 	GDCLASS(TerrainScatter, Node3D);
 
@@ -338,6 +341,53 @@ private:
 	// written with the paint (the rule record lives in `paint`, its file is scatter_terrain_rules_<uid>.dat).
 	Array texture_rules;
 	std::vector<Ref<Resource>> rule_watched;
+	// Live texture rules (scatter_live_rules.cpp). Editing texture_rules writes nothing: the editor's terrain shader shows
+	// them per pixel. "Bake" copies them into baked_texture_rules (and the autoshader settings into baked_autoshade);
+	// only the baked copy is written into the control map and seen by layers' texture filters and rule masks.
+	Array baked_texture_rules; // copies of the rules, saved with the scene (hidden)
+	PackedFloat32Array baked_autoshade; // slope, height reduction, base, overlay at the bake (empty = the material's now)
+	struct LiveRules {
+		bool installed = false; // the terrain shader has the rules
+		RID shader; // Terrain3D's shader (its code is changed on the rendering server only, never in a resource)
+		String injected_code; // what we set; Terrain3D regenerating its shader replaces it
+		RID mask_tex, fields_tex, shapes_tex; // Texture2DArrays in the order of Terrain3D's region layers
+		std::vector<Vector2i> layers; // region locations in that order
+		std::map<std::pair<int, int>, PackedByteArray> heights; // per region, read once (refreshed when the ground changes)
+		std::vector<float> radii; // shape radii in shapes_tex's channels
+		float path_max = 0.f;
+		bool shapes_used = false;
+		std::shared_ptr<const sc::PathField> paths;
+		std::vector<std::shared_ptr<const sc::Mask>> protect;
+		uint64_t fields_key = 0; // radii and path reach the fields were built for
+		bool rebuild = true; // everything again (regions added or removed, paths or protect areas changed)
+		std::set<std::pair<int, int>> ground_dirty, mask_dirty; // regions to redo
+		float delay = 0.f, poll = 0.f;
+		bool params_dirty = true;
+		uint64_t params_hash = 0;
+		bool unbaked = false; // cached: the rules (or the autoshader) differ from the bake
+		bool bake_running = false; // a bake was asked for and is being written
+		uint64_t live_hash = 0, baked_hash = 0;
+	};
+	LiveRules live;
+	void live_rules_process(double p_delta);
+	bool live_rules_install(Object *p_terrain);
+	void live_rules_uninstall();
+	bool live_rules_build_maps(Object *p_terrain, bool p_all);
+	void live_rules_push_params(Object *p_terrain);
+	// regions whose control words (and, p_ground, heights) changed: the live maps follow
+	void live_rules_regions_changed(const std::set<std::pair<int, int>> &p_regions, bool p_ground);
+	std::vector<String> baked_rule_names() const; // mask names of the baked rules
+	void update_rules_baked_state();
+	static uint64_t rule_settings_hash(const Array &p_rules, const float *p_autoshade);
+	void migrate_baked_rules();
+	void live_map_job(int p_index);
+	struct LiveJobs { // live_rules_build_maps' worker jobs
+		std::vector<std::pair<int, int>> regions;
+		std::vector<PackedByteArray> control, fields, shapes, mask;
+		const sc::TerrainView *view = nullptr;
+		int region_size = 0;
+		float vertex_spacing = 1.f;
+	} live_jobs;
 	struct RuleRegion {
 		uint64_t key = 0;
 		std::shared_ptr<const std::vector<uint16_t>> words;
@@ -641,6 +691,14 @@ public:
 	static void warn_starter_meshes(const Ref<ScatterProfile> &p_profile);
 	void set_texture_rules(const Array &p_rules);
 	Array get_texture_rules() const { return texture_rules; }
+	void set_baked_texture_rules(const Array &p_rules);
+	Array get_baked_texture_rules() const { return baked_texture_rules; }
+	void set_baked_autoshade(const PackedFloat32Array &p_v) { baked_autoshade = p_v; }
+	PackedFloat32Array get_baked_autoshade() const { return baked_autoshade; }
+	// Bake: writes the texture rules as they are now into the terrain (the editor's Bake button does this as an undo step).
+	void bake_texture_rules();
+	bool is_texture_rules_baked();
+	bool is_texture_rules_baking() const { return live.bake_running; }
 	// The names layers' texture rule masks can use (ScatterTextureRule::mask_name of every enabled rule with a texture).
 	PackedStringArray get_texture_rule_names() const;
 	void set_auto_update(bool v) { auto_update = v; }
