@@ -49,6 +49,7 @@ struct TextureRule {
 	// noise: breaks up the edges and makes patches (0 = smooth). noise_scale: size of the patches (m).
 	float noise_amount = 0.f, noise_scale = 20.f;
 	uint64_t seed = 0;
+	int group = -1; // the mask group of layers' rule masks that name this rule (-1 = no mask names it)
 };
 
 constexpr float TEXTURE_RULE_MAX_RADIUS = 32.f; // m: hollows / ridges look no further (a cell is redone with its neighbours)
@@ -59,6 +60,8 @@ struct TextureRuleSet {
 	// the autoshader the stack starts from (Terrain3D's material, auto_shader.glsl)
 	float auto_slope = 1.f, auto_reduction = 0.1f;
 	int auto_base = 0, auto_over = 1;
+	int groups = 0; // mask groups (TextureRule::group): texture_rules_region also writes where each group shows
+	static constexpr int MAX_MASK_RULES = 64; // rules beyond this many don't count for masks
 
 	bool empty() const { return rules.empty(); }
 	bool uses_shape() const {
@@ -94,7 +97,9 @@ struct TextureRuleSet {
 			h.i(r.near_paths); h.i(r.path_kind); h.f(r.path_distance); h.f(r.path_falloff);
 			h.f(r.noise_amount); h.f(r.noise_scale);
 			h.word(r.seed);
+			h.i(r.group);
 		}
+		h.i(groups);
 		return h.h;
 	}
 };
@@ -156,20 +161,35 @@ inline float texture_rule_weight(const TextureRule &r, const RuleInput &in) {
 
 // The encoded rule result (ctl::rule_encode) for one vertex. p_shape_of(rule): the ground shape that rule sees (rules
 // may look at different radii).
+// r_groups (may be null; p_set.groups entries): how much each mask group's rules show here, 0..1. A rule shows by its
+// weight, less what the rules after it cover (each covers what is below it by its own weight).
 template <typename ShapeFn>
-inline uint16_t texture_rules_stack(const TextureRuleSet &p_set, RuleInput in, ShapeFn p_shape_of) {
+inline uint16_t texture_rules_stack(const TextureRuleSet &p_set, RuleInput in, ShapeFn p_shape_of, float *r_groups = nullptr) {
+	float rw[TextureRuleSet::MAX_MASK_RULES];
+	const int nmask = r_groups ? std::min((int)p_set.rules.size(), TextureRuleSet::MAX_MASK_RULES) : 0;
 	float wt[32] = {};
 	{ // the autoshader underneath (Terrain3D's auto_shader.glsl): overlay on flat, low ground, base on slopes
 		const float b = std::min(1.f, std::max(0.f, p_set.auto_slope * 2.f * (in.ny - 1.f) + 1.f - p_set.auto_reduction * 0.01f * in.h));
 		wt[p_set.auto_base & 31] += 1.f - b;
 		wt[p_set.auto_over & 31] += b;
 	}
-	for (const TextureRule &r : p_set.rules) {
+	for (size_t ri = 0; ri < p_set.rules.size(); ri++) {
+		const TextureRule &r = p_set.rules[ri];
 		if (r.ground_shape != 0) in.shape = p_shape_of(r);
 		const float w = texture_rule_weight(r, in);
+		if ((int)ri < nmask) rw[ri] = std::max(0.f, w);
 		if (w <= 0.f) continue;
 		for (float &v : wt) v *= 1.f - w;
 		wt[r.texture & 31] += w;
+	}
+	if (r_groups) {
+		for (int g = 0; g < p_set.groups; g++) r_groups[g] = 0.f;
+		float cover = 1.f; // what the rules after this one leave showing
+		for (int ri = nmask - 1; ri >= 0; ri--) {
+			const int g = p_set.rules[ri].group;
+			if (g >= 0 && g < p_set.groups) r_groups[g] += rw[ri] * cover;
+			cover *= 1.f - rw[ri];
+		}
 	}
 	int t1 = 0, t2 = -1;
 	for (int t = 1; t < 32; t++)
@@ -210,12 +230,16 @@ inline void path_edge_distances(const PathField &p_paths, float x, float z, floa
 
 // Rule results for every vertex of region (rx, rz): p_out gets region_size^2 encoded words, ctl::RULE_NONE where the
 // terrain has no ground (no height, hole) or a protect area keeps the ground as it is. p_paths may be null.
+// p_mask (may be null): region_size^2 * p_set.groups bytes, where each mask group shows (0..255, interleaved per vertex);
+// 0 where p_out gets RULE_NONE.
 inline void texture_rules_region(const TerrainView &t, int rx, int rz, const TextureRuleSet &p_set, const PathField *p_paths,
-		const std::vector<std::shared_ptr<const Mask>> &p_protect, uint16_t *p_out) {
+		const std::vector<std::shared_ptr<const Mask>> &p_protect, uint16_t *p_out, uint8_t *p_mask = nullptr) {
 	const int rs = t.region_size;
 	const float vs = t.vertex_spacing;
 	const size_t np = (size_t)rs * rs;
 	std::fill(p_out, p_out + np, ctl::RULE_NONE);
+	const int G = p_mask ? p_set.groups : 0;
+	if (G > 0) std::fill(p_mask, p_mask + np * G, (uint8_t)0);
 	if (p_set.empty()) return;
 	const int vx0 = rx * rs, vz0 = rz * rs;
 	TerrainView::Cursor cur;
@@ -326,7 +350,20 @@ inline void texture_rules_region(const TerrainView &t, int rx, int rz, const Tex
 				last_shape = n > 0 ? (float)((S(a1, b1) - S(a0, b1) - S(a1, b0) + S(a0, b0)) / n) - h : 0.f;
 				return last_shape;
 			};
-			p_out[(size_t)j * rs + i] = texture_rules_stack(p_set, in, shape_of);
+			if (G > 0) {
+				float gw[64];
+				float *gp = G <= 64 ? gw : nullptr;
+				std::vector<float> big;
+				if (!gp) {
+					big.resize(G);
+					gp = big.data();
+				}
+				p_out[(size_t)j * rs + i] = texture_rules_stack(p_set, in, shape_of, gp);
+				uint8_t *m = p_mask + ((size_t)j * rs + i) * G;
+				for (int g = 0; g < G; g++) m[g] = (uint8_t)std::lround(std::min(1.f, std::max(0.f, gp[g])) * 255.f);
+			} else {
+				p_out[(size_t)j * rs + i] = texture_rules_stack(p_set, in, shape_of);
+			}
 		}
 }
 

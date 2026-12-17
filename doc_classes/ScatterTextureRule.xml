@@ -7,6 +7,7 @@
 		Used in [member TerrainScatter.texture_rules], the stack that replaces Terrain3D's two-texture autoshader. Where all of the rule's conditions hold, its [member texture] covers the rules before it (and the autoshader underneath) by the rule's weight: 1 inside the ranges, fading to 0 over the falloffs outside them. Every condition is off by default (any height, any slope), so a rule on its own covers everything: narrow it down with the settings below.
 		Typical stack: grass on flat ground (the autoshader's own textures, or a first rule), dirt in hollows, rock on slopes over 35 deg, snow above 800 m with less on slopes facing south, wet sand within 3 m of rivers.
 		Written into the control map at scatter time, so it costs nothing in the game. A pixel holds two textures: where more rules meet, each vertex keeps the two strongest.
+		Layers can be placed only where a rule shows, or never there, with [member ScatterLayer.texture_rule_masks]. They find the rule by its name: the Name you type in the rule's inspector (Resource &gt; Name), or its texture's name while that is empty. Give two rules with the same texture different names to tell them apart, or the same name to use them as one mask.
 	</description>
 	<tutorials>
 	</tutorials>

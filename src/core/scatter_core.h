@@ -162,6 +162,40 @@ inline bool sample_terrain(const TerrainView &t, float x, float z, TerrainSample
 }
 
 
+// ---------------------------------------------------------------- texture rule masks
+// Where texture rules show (texture_rules.h), per vertex and per mask group (the rules a layer's masks name): 0..255,
+// interleaved, region_size^2 * groups bytes per region. Read by layers with rule masks (LayerParams::rule_masks).
+struct RuleMaskView {
+	int region_size = 256;
+	float vertex_spacing = 1.f;
+	int groups = 0;
+	std::unordered_map<uint64_t, std::shared_ptr<const std::vector<uint8_t>>> regions; // key = TerrainView::key
+	float vertex(int vx, int vz, int g) const {
+		const int rx = TerrainView::floor_div(vx, region_size), rz = TerrainView::floor_div(vz, region_size);
+		auto it = regions.find(TerrainView::key(rx, rz));
+		if (it == regions.end() || !it->second) return 0.f;
+		const int px = TerrainView::posmod(vx, region_size), pz = TerrainView::posmod(vz, region_size);
+		return (*it->second)[((size_t)pz * region_size + px) * groups + g] * (1.f / 255.f);
+	}
+	// bilinear between the four vertices around (x, z); 0 for no group or no data
+	float sample(float x, float z, int g) const {
+		if (g < 0 || g >= groups) return 0.f;
+		const float gx = x / vertex_spacing, gz = z / vertex_spacing;
+		const int ix = (int)std::floor(gx), iz = (int)std::floor(gz);
+		const float fx = gx - ix, fz = gz - iz;
+		const float a = vertex(ix, iz, g), b = vertex(ix + 1, iz, g), c = vertex(ix, iz + 1, g), d = vertex(ix + 1, iz + 1, g);
+		return (a + (b - a) * fx) * (1.f - fz) + (c + (d - c) * fx) * fz;
+	}
+};
+
+// One of a layer's texture rule masks: only where the group's rules show (density follows how much they show), or
+// never there (density follows how little). Below min_weight a mask counts as 0.
+struct RuleMaskRef {
+	int group = -1; // -1: the named rule doesn't exist (or the rules are off): shows nowhere
+	bool exclude = false;
+	float min_weight = 0.f;
+};
+
 // ---------------------------------------------------------------- polygon masks
 // Rasterised closed polygon (even-odd). Weight 1 inside, fading to 0 towards the edge over `falloff` metres.
 // O(1) lookups, so millions of candidates can be tested cheaply.
@@ -479,6 +513,7 @@ struct LayerParams {
 	std::vector<int> allowed_tex; // empty = any
 	std::vector<int> forbidden_tex;
 	float tex_min_weight = 0.5f;
+	std::vector<RuleMaskRef> rule_masks; // texture rule masks (Scene::rule_masks): "only here" ones together, "never" each
 
 	bool noise_enabled = false;
 	float noise_freq = 0.02f, noise_threshold = 0.5f, noise_softness = 0.1f;
@@ -1226,6 +1261,12 @@ inline uint64_t hash_layer(const LayerParams &L) {
 	}
 	r.vec(L.allowed_tex);
 	r.vec(L.forbidden_tex);
+	r.word(L.rule_masks.size());
+	for (const RuleMaskRef &m : L.rule_masks) { // what the masks hold is in the cache key's chain (assign_cache_keys)
+		r.i(m.group);
+		r.i(m.exclude ? 1 : 0);
+		r.f(m.min_weight);
+	}
 	r.vec(L.slope_density);
 	r.vec(L.slope_scale);
 	r.vec(L.height_density);
@@ -1329,6 +1370,8 @@ struct Scene {
 	std::shared_ptr<const PathField> paths;
 	// S2: shared results of the layers other layers need (null = none). Layers opt in through LayerParams::cache_key.
 	std::shared_ptr<LayerCache> cache;
+	// where the texture rules show, for layers with rule masks (null = nowhere)
+	std::shared_ptr<const RuleMaskView> rule_masks;
 	float cell_size() const { return 32.f * terrain->vertex_spacing; }
 	bool has_influence() const {
 		for (const LayerParams &L : layers)
@@ -1762,6 +1805,17 @@ private:
 					if (weight(id) >= L.tex_min_weight) { ok = true; break; }
 				if (!ok) return false;
 			}
+		}
+		if (!L.rule_masks.empty()) { // texture rule masks: density follows how much the rules show here
+			float only = -1.f, keep = 1.f;
+			for (const RuleMaskRef &m : L.rule_masks) {
+				float w = scene.rule_masks ? scene.rule_masks->sample(x, z, m.group) : 0.f;
+				if (w < m.min_weight) w = 0.f;
+				if (m.exclude) keep *= 1.f - w;
+				else only = std::max(only, w); // several "only here" masks: any of them
+			}
+			if (only >= 0.f) keep *= only;
+			if (keep <= 0.f || (keep < 1.f && u01(h, 22) >= keep)) return false;
 		}
 		if (!L.slope_density.empty() || !L.height_density.empty()) { // D4: soft fade by slope / height
 			const float m = lut_sample(L.slope_density, slope / 90.f) * lut_sample(L.height_density, height_t(L, ts.y));

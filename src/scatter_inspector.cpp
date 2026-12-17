@@ -86,6 +86,10 @@ static String asset_name(const Ref<Resource> &p_asset, int p_kind, int p_id) {
 	return n;
 }
 
+String scatter_texture_name(Object *p_assets, int p_id) {
+	return asset_name(asset_at(p_assets, ScatterAssetPicker::KIND_TEXTURE, p_id), ScatterAssetPicker::KIND_TEXTURE, p_id);
+}
+
 String scatter_asset_label(bool p_mesh, int p_id) {
 	const int kind = p_mesh ? ScatterAssetPicker::KIND_MESH : ScatterAssetPicker::KIND_TEXTURE;
 	OS *os = OS::get_singleton();
@@ -109,7 +113,7 @@ static void redraw_label_buttons() {
 		EditorResourcePicker *p = Object::cast_to<EditorResourcePicker>((Object *)pickers[i]);
 		const Ref<Resource> r = p ? p->get_edited_resource() : Ref<Resource>();
 		if (r.is_valid() && (Object::cast_to<ScatterTextureRule>(r.ptr()) || Object::cast_to<ScatterRule>(r.ptr()) || Object::cast_to<ScatterCollisionEntry>(r.ptr()) ||
-									Object::cast_to<ScatterAreaRule>(r.ptr()) || Object::cast_to<ScatterPathRule>(r.ptr()) || Object::cast_to<ScatterPaintLayer>(r.ptr())))
+									Object::cast_to<ScatterAreaRule>(r.ptr()) || Object::cast_to<ScatterPathRule>(r.ptr()) || Object::cast_to<ScatterPaintLayer>(r.ptr()) || Object::cast_to<ScatterTextureRuleMask>(r.ptr())))
 			p->set_edited_resource(r); // redraws the button's text from resource_name
 	}
 }

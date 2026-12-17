@@ -28,6 +28,12 @@
 			Number of cells the last finished run left alone because they hold hand-painted instances of an owned mesh ID. Automatic (live) updates never overwrite such cells; [method scatter_all] asks. 0 when none.
 			</description>
 		</method>
+		<method name="get_texture_rule_names" qualifiers="const">
+			<return type="PackedStringArray" />
+			<description>
+			The names of the enabled [member texture_rules] that have a texture: each rule's Name if you typed one, otherwise its texture's name, without repeats. These are the names a [ScatterTextureRuleMask] can use.
+			</description>
+		</method>
 		<method name="get_stack_index" qualifiers="const">
 			<return type="int" />
 			<description>

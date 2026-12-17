@@ -972,6 +972,26 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 		}
 		if (enabled > 0 && !terrain_changes) w.push_back("texture_rules need terrain_changes on (Terrain changes group): the rules write into the terrain's control map like paint does.");
 		if (no_texture > 0) w.push_back(String::num_int64(no_texture) + " texture rule(s) have no texture picked, so they do nothing. Pick one in each rule's texture grid.");
+		// layers' texture rule masks that name no enabled rule: an "Only here" mask then places nothing
+		const PackedStringArray names = get_texture_rule_names();
+		PackedStringArray missing;
+		auto scan = [&](const Ref<ScatterProfile> &p) {
+			if (p.is_null()) return;
+			const Array ls = p->get_layers();
+			for (int i = 0; i < ls.size(); i++) {
+				const ScatterLayer *l = Object::cast_to<ScatterLayer>((Object *)ls[i]);
+				if (!l || !l->get_enabled()) continue;
+				for (const Ref<ScatterTextureRuleMask> &m : l->get_rule_masks()) {
+					const String what = String("'") + l->get_layer_name() + "' (" + (m->get_rule_name().is_empty() ? String("no rule picked") : m->get_rule_name()) + ")";
+					if (!names.has(m->get_rule_name()) && !missing.has(what)) missing.push_back(what);
+				}
+			}
+		};
+		scan(profile);
+		if (is_inside_tree())
+			for (TerrainArea *v : find_shapes()) scan(v->get_profile());
+		if (!missing.is_empty())
+			w.push_back(String("Texture rule masks of layer(s) ") + String(", ").join(missing) + " name no enabled texture rule of this node with a texture: an \"Only here\" mask then places nothing, a \"Never here\" mask does nothing. Pick a rule in the mask's rule_name.");
 	}
 	if ((!delta.empty() || !paint.empty() || !color.empty()) && get_delta_path().is_empty()) {
 		w.push_back("This node changed the terrain, but the terrain data has no directory yet, so the record of those changes (needed to move or remove them later) cannot be saved. Save the terrain data to a directory.");
@@ -1054,6 +1074,7 @@ void TerrainScatter::resync_watchers() {
 			if (l.is_null()) continue;
 			add(l.ptr());
 			for (const Ref<ScatterRule> &r : l->get_rules()) add(r.ptr());
+			for (const Ref<ScatterTextureRuleMask> &m : l->get_rule_masks()) add(m.ptr());
 		}
 	};
 	add_profile(profile);
@@ -1086,6 +1107,8 @@ void TerrainScatter::on_settings_changed() {
 	// First, whatever the change: a rule or layer just added (to a streamed layer too) must be listened to, or editing
 	// it later changes nothing until the scene is reopened.
 	resync_watchers();
+	if (!is_read_only()) data_version = wanted_data_version(); // a texture rule mask added or removed
+	refresh_warnings();
 	if (settings_change_is_stream_only()) { // S2: only streamed layers (and streamed ones that follow them) changed
 		if (debug_log) UtilityFunctions::print("TerrainScatter: only streamed layers changed; the stored layers are left as they are.");
 		return;
@@ -1455,6 +1478,13 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		for (int k = 0; k < L.allowed_textures.size(); k++) p.allowed_tex.push_back(L.allowed_textures[k]);
 		for (int k = 0; k < L.forbidden_textures.size(); k++) p.forbidden_tex.push_back(L.forbidden_textures[k]);
 		p.tex_min_weight = L.texture_min_weight;
+		for (const Ref<ScatterTextureRuleMask> &m : L.get_rule_masks()) {
+			sc::RuleMaskRef r;
+			r.group = mask_group(snap, m->get_rule_name());
+			r.exclude = m->get_mode() == 1;
+			r.min_weight = m->get_min_weight();
+			p.rule_masks.push_back(r);
+		}
 		p.noise_enabled = L.noise_enabled;
 		p.noise_freq = L.noise_frequency;
 		p.noise_threshold = L.noise_threshold;
@@ -2178,6 +2208,11 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	snap->terrain.vertex_spacing = snap->vertex_spacing;
 	Variant assets_v = terrain->call("get_assets");
 	Object *assets = assets_v;
+	{ // texture rule masks: which names layers can use (mask_group)
+		rule_name_set.clear();
+		const PackedStringArray rn = get_texture_rule_names();
+		for (int i = 0; i < rn.size(); i++) rule_name_set.insert(rn[i]);
+	}
 
 	// Volumes: positive ones define where to scatter, negative ones cut holes.
 	std::vector<TerrainArea *> pos, neg, patches;
@@ -2300,6 +2335,25 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 
 	if (p_with_terrain && stream_build) {
 		build_stream_terrain(*snap, data); // S1: the terrain as it is now (scatter_stream.cpp)
+		// texture rule masks of streamed layers: worked out on the finished terrain (the rule words themselves are
+		// already in its control map), with their own cache
+		// (only when a streamed layer, or a layer it keeps clear of or near, directly or through others, has masks)
+		bool masks_streamed = false;
+		for (const auto &vs : snap->volumes) {
+			const std::vector<sc::LayerParams> &ls = vs->scene.layers;
+			std::vector<bool> used(ls.size(), false);
+			for (int i = (int)ls.size() - 1; i >= 0; i--) { // rule targets come before the layers that use them
+				used[i] = used[i] || ls[i].emit;
+				if (!used[i]) continue;
+				masks_streamed = masks_streamed || !ls[i].rule_masks.empty();
+				for (const auto &a : ls[i].avoid)
+					if (a.layer >= 0 && a.layer < i) used[a.layer] = true;
+				for (const auto &a : ls[i].attract)
+					if (a.layer >= 0 && a.layer < i) used[a.layer] = true;
+			}
+		}
+		if (masks_streamed && !snap->mask_groups.empty() && rules_active()) build_rule_words(*snap, terrain, stream_rule_regions);
+		else stream_rule_regions.clear();
 	} else if (p_with_terrain) {
 		// F1: this node starts from Terrain3D's heights minus its own delta and the deltas of the nodes after it in the
 		// stack (your terrain + the changes of the nodes before it).
@@ -2372,7 +2426,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		build_paths(*snap, own_paths, writable);
 		build_sculpt(*snap, sculpts, true, writable, writable_control, data);
 		if (rules) {
-			build_rule_words(*snap, terrain); // on the ground as it ends up (paths and sculpt areas carved in)
+			build_rule_words(*snap, terrain, rule_regions); // on the ground as it ends up (paths and sculpt areas carved in)
 			if (rules_to_layers) {
 				const size_t np = (size_t)snap->region_size * snap->region_size;
 				for (auto &kv : writable_control) {
@@ -2429,12 +2483,16 @@ void TerrainScatter::assign_cache_keys(Snapshot &r_snap) {
 			if (L.influence.enabled || L.paint.enabled) needed[i] = true;
 		}
 		uint64_t chain = env.h;
-		bool tex_in = false;
+		bool tex_in = false, masks_in = false;
 		for (size_t i = 0; i < n; i++) {
 			sc::LayerParams &L = r_scene.layers[i];
 			if (!tex_in && (!L.allowed_tex.empty() || !L.forbidden_tex.empty())) { // this layer and every later one
 				chain = sc::splitmix64(chain ^ textures());
 				tex_in = true;
+			}
+			if (!masks_in && !L.rule_masks.empty()) { // texture rule masks: the rules and the ground they were worked out on
+				chain = sc::splitmix64(chain ^ r_snap.rule_mask_hash ^ 0x6D61736Bu);
+				masks_in = true;
 			}
 			chain = sc::splitmix64(chain ^ sc::hash_layer(L));
 			// dense layers nobody needs are not kept: millions of grass blades would push everything else out
@@ -4558,7 +4616,7 @@ bool TerrainScatter::rules_reach_layers() const {
 		const Array ls = p->get_layers();
 		for (int i = 0; i < ls.size(); i++) {
 			const ScatterLayer *l = Object::cast_to<ScatterLayer>((Object *)ls[i]);
-			if (l && (!l->get_allowed_textures().is_empty() || !l->get_forbidden_textures().is_empty())) return true;
+			if (l && (!l->get_allowed_textures().is_empty() || !l->get_forbidden_textures().is_empty() || !l->get_texture_rule_masks().is_empty())) return true;
 		}
 		return false;
 	};
@@ -4590,8 +4648,39 @@ bool TerrainScatter::rules_active() {
 	return false;
 }
 
-sc::TextureRuleSet TerrainScatter::build_rule_set(Object *p_terrain) const {
+PackedStringArray TerrainScatter::get_texture_rule_names() const {
+	Object *terrain = get_terrain();
+	Object *assets = nullptr;
+	if (terrain) {
+		Variant a = terrain->call("get_assets");
+		assets = a;
+	}
+	PackedStringArray out;
+	for (int i = 0; i < texture_rules.size(); i++) {
+		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)texture_rules[i]);
+		if (!r || !r->get_enabled() || r->get_texture() < 0 || r->get_texture() > 31) continue;
+		const String n = r->mask_name(assets);
+		if (!out.has(n)) out.push_back(n);
+	}
+	return out;
+}
+
+int TerrainScatter::mask_group(Snapshot &r_snap, const String &p_name) {
+	if (!rule_name_set.count(p_name)) return -1;
+	for (size_t i = 0; i < r_snap.mask_groups.size(); i++)
+		if (r_snap.mask_groups[i] == p_name) return (int)i;
+	r_snap.mask_groups.push_back(p_name);
+	return (int)r_snap.mask_groups.size() - 1;
+}
+
+sc::TextureRuleSet TerrainScatter::build_rule_set(Object *p_terrain, const std::vector<String> *p_groups) const {
 	sc::TextureRuleSet set;
+	Object *assets = nullptr;
+	if (p_groups && !p_groups->empty() && p_terrain) {
+		Variant a = p_terrain->call("get_assets");
+		assets = a;
+		set.groups = (int)p_groups->size();
+	}
 	if (p_terrain) {
 		const AutoShade as = get_autoshade(p_terrain);
 		set.auto_slope = as.slope;
@@ -4623,6 +4712,11 @@ sc::TextureRuleSet TerrainScatter::build_rule_set(Object *p_terrain) const {
 		t.noise_amount = r->get_noise_amount();
 		t.noise_scale = r->get_noise_scale();
 		t.seed = sc::splitmix64((uint64_t)(int64_t)r->get_seed() ^ 0x7E7u);
+		if (set.groups > 0) {
+			const String n = r->mask_name(assets);
+			for (size_t g = 0; g < p_groups->size(); g++)
+				if ((*p_groups)[g] == n) t.group = (int)g;
+		}
 		set.rules.push_back(t);
 	}
 	return set;
@@ -4631,12 +4725,17 @@ sc::TextureRuleSet TerrainScatter::build_rule_set(Object *p_terrain) const {
 void TerrainScatter::run_rule_region(int p_index) {
 	const std::pair<int, int> &reg = rule_jobs[p_index];
 	auto out = std::make_shared<std::vector<uint16_t>>((size_t)rule_job_snap->region_size * rule_job_snap->region_size);
-	sc::texture_rules_region(rule_job_snap->terrain, reg.first, reg.second, *rule_job_set, rule_job_snap->scatter_paths.get(), rule_job_snap->protect_ground, out->data());
+	std::shared_ptr<std::vector<uint8_t>> mask;
+	if (rule_job_set->groups > 0) mask = std::make_shared<std::vector<uint8_t>>(out->size() * rule_job_set->groups);
+	sc::texture_rules_region(rule_job_snap->terrain, reg.first, reg.second, *rule_job_set, rule_job_snap->scatter_paths.get(), rule_job_snap->protect_ground, out->data(),
+			mask ? mask->data() : nullptr);
+	if (mask && std::all_of(mask->begin(), mask->end(), [](uint8_t v) { return v == 0; })) mask.reset(); // shows nowhere here: keep nothing
 	rule_job_out[p_index] = out;
+	rule_job_masks[p_index] = mask;
 }
 
-void TerrainScatter::build_rule_words(Snapshot &r_snap, Object *p_terrain) {
-	const sc::TextureRuleSet set = build_rule_set(p_terrain);
+void TerrainScatter::build_rule_words(Snapshot &r_snap, Object *p_terrain, std::map<std::pair<int, int>, RuleRegion> &r_cache) {
+	const sc::TextureRuleSet set = build_rule_set(p_terrain, &r_snap.mask_groups);
 	if (set.empty()) return;
 	const int rs = r_snap.region_size;
 	const size_t np = (size_t)rs * rs;
@@ -4667,8 +4766,8 @@ void TerrainScatter::build_rule_words(Snapshot &r_snap, Object *p_terrain) {
 				const auto it = ground.find({ g.first.first + dx, g.first.second + dz });
 				k.word(it == ground.end() ? 0 : it->second);
 			}
-		const auto c = rule_regions.find(g.first);
-		if (c != rule_regions.end() && c->second.key == k.h && c->second.words) {
+		const auto c = r_cache.find(g.first);
+		if (c != r_cache.end() && c->second.key == k.h && c->second.words) {
 			next[g.first] = c->second;
 			continue;
 		}
@@ -4681,17 +4780,36 @@ void TerrainScatter::build_rule_words(Snapshot &r_snap, Object *p_terrain) {
 		rule_job_set = &set;
 		rule_job_snap = &r_snap;
 		rule_job_out.assign(todo.size(), nullptr);
+		rule_job_masks.assign(todo.size(), nullptr);
 		const int64_t gid = WorkerThreadPool::get_singleton()->add_group_task(callable_mp(this, &TerrainScatter::run_rule_region), (int)todo.size(), -1, true, "TerrainScatter texture rules");
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(gid);
-		for (size_t i = 0; i < todo.size(); i++) next[todo[i]] = { keys[i], rule_job_out[i] };
+		for (size_t i = 0; i < todo.size(); i++) next[todo[i]] = { keys[i], rule_job_out[i], rule_job_masks[i] };
 		rule_jobs.clear();
 		rule_job_out.clear();
+		rule_job_masks.clear();
 		rule_job_set = nullptr;
 		rule_job_snap = nullptr;
 		if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': texture rules worked out for ", (int64_t)todo.size(), " region(s) in ", (Time::get_singleton()->get_ticks_usec() - t0) / 1000.0, " ms (", (int64_t)(ground.size() - todo.size()), " unchanged).");
 	}
-	rule_regions = std::move(next);
-	for (const auto &kv : rule_regions) r_snap.rule_words[kv.first] = kv.second.words;
+	r_cache = std::move(next);
+	for (const auto &kv : r_cache) r_snap.rule_words[kv.first] = kv.second.words;
+	if (set.groups > 0) { // the layers' texture rule masks read this
+		sc::Hasher mh; // every region's key covers the rules (with their groups), paths, protect areas and ground
+		for (const auto &kv : r_cache) {
+			mh.i(kv.first.first);
+			mh.i(kv.first.second);
+			mh.word(kv.second.key);
+		}
+		r_snap.rule_mask_hash = mh.h;
+		auto view = std::make_shared<sc::RuleMaskView>();
+		view->region_size = rs;
+		view->vertex_spacing = r_snap.vertex_spacing;
+		view->groups = set.groups;
+		for (const auto &kv : r_cache)
+			if (kv.second.masks) view->regions[sc::TerrainView::key(kv.first.first, kv.first.second)] = kv.second.masks;
+		r_snap.rule_masks = view;
+		for (auto &vs : r_snap.volumes) vs->scene.rule_masks = view;
+	}
 }
 
 void TerrainScatter::set_texture_rules(const Array &p_rules) {
@@ -4749,7 +4867,22 @@ void TerrainScatter::mark_rules_dirty(const char *p_reason) {
 // The data version this node's saved data needs (plugin_version.h): a scene without texture rules stays readable and
 // editable by the plugin versions before them.
 int TerrainScatter::wanted_data_version() const {
-	if (!texture_rules.is_empty() || !paint.rule_cells.empty()) return T3DS_DATA_VERSION;
+	auto masks = [](const Ref<ScatterProfile> &p) {
+		if (p.is_null()) return false;
+		const Array ls = p->get_layers();
+		for (int i = 0; i < ls.size(); i++) {
+			const ScatterLayer *l = Object::cast_to<ScatterLayer>((Object *)ls[i]);
+			if (l && !l->get_texture_rule_masks().is_empty()) return true;
+		}
+		return false;
+	};
+	bool uses_masks = masks(profile);
+	if (is_inside_tree()) {
+		for (TerrainArea *v : find_shapes()) uses_masks = uses_masks || masks(v->get_profile());
+		for (TerrainPath *pth : find_paths()) uses_masks = uses_masks || masks(pth->get_profile());
+	}
+	// layers' texture rule masks: an older plugin would scatter those layers everywhere and write that
+	if (uses_masks || !texture_rules.is_empty() || !paint.rule_cells.empty()) return T3DS_DATA_VERSION;
 	return T3DS_DATA_VERSION_NO_RULES;
 }
 
@@ -5140,6 +5273,7 @@ void TerrainScatter::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "scatter_on_ready"), "set_scatter_on_ready", "get_scatter_on_ready");
 	ClassDB::bind_method(D_METHOD("set_texture_rules", "rules"), &TerrainScatter::set_texture_rules);
 	ClassDB::bind_method(D_METHOD("get_texture_rules"), &TerrainScatter::get_texture_rules);
+	ClassDB::bind_method(D_METHOD("get_texture_rule_names"), &TerrainScatter::get_texture_rule_names);
 	ADD_GROUP("Texture rules", "");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "texture_rules", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterTextureRule"), "set_texture_rules", "get_texture_rules");
 	ADD_GROUP("", "");

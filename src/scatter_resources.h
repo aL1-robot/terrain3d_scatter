@@ -25,6 +25,8 @@ void scatter_label_set(Resource *p_res, String &r_auto, const String &p_label);
 void scatter_label_validate(const Resource *p_res, const String &p_auto, PropertyInfo &p_property);
 // scatter_inspector.cpp: a Terrain3D asset's name from the edited scene's terrain ("Texture 3" when unknown).
 String scatter_asset_label(bool p_mesh, int p_id);
+// scatter_inspector.cpp: texture p_id's name in the given Terrain3DAssets ("Texture 3" when it has none). Any thread.
+String scatter_texture_name(Object *p_assets, int p_id);
 // scatter_inspector.cpp: a summary changed: the inspector's resource buttons are redrawn once, next frame (they don't
 // hear the blocked rename).
 void scatter_label_renamed();
@@ -261,11 +263,39 @@ public:
 	ScatterTextureRule();
 	void update_label();
 	void refresh_label() { texture_label_id = -2; update_label(); }
+	// The name layers' texture rule masks use: the Name you typed (resource_name), else the texture's name in p_assets.
+	// Rules with the same name form one mask. The same in the editor and in a game (the summary label isn't saved).
+	String mask_name(Object *p_assets) const;
 
 protected:
 	String auto_label;
 	int texture_label_id = -2; // the texture's name is looked up only when the id changes (or on refresh_label)
 	String texture_label;
+	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
+};
+
+// A layer's mask from the TerrainScatter's texture rules: the layer is placed only where the named rule's texture shows
+// (or never there). "Shows" is after the rules below it in the list cover it. Density follows how much it shows; below
+// min_weight it counts as nothing. Several masks: the layer goes where any "Only" mask shows, minus every "Never" mask.
+class ScatterTextureRuleMask : public Resource {
+	GDCLASS(ScatterTextureRuleMask, Resource);
+
+public:
+	SC_PROP(String, rule_name, String())
+	int mode = 0; // 0 Only here, 1 Never here
+	void set_mode(int v) { mode = v; emit_changed(); }
+	int get_mode() const { return mode; }
+	SC_PROP(float, min_weight, 0.f)
+
+	// weak link (instance id) to the layer that holds this mask, set by ScatterLayer (for the rule_name dropdown)
+	int64_t owner_layer_id = 0;
+
+	ScatterTextureRuleMask();
+	void update_label();
+
+protected:
+	String auto_label;
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;
 };
@@ -448,6 +478,11 @@ public:
 	Array get_attract() const { return attract; }
 	// D2: soft avoid rules of this layer act like hard ones (full size, full density, no overlap).
 	SC_PROP(bool, ignore_soft_rules, false)
+	// Array of ScatterTextureRuleMask: where the TerrainScatter's texture rules show, this layer is placed (or not).
+	Array texture_rule_masks = Array();
+	void set_texture_rule_masks(Array v) { texture_rule_masks = v; relink_rules(); emit_changed(); }
+	Array get_texture_rule_masks() const { return texture_rule_masks; }
+	std::vector<Ref<ScatterTextureRuleMask>> get_rule_masks() const; // valid ones only
 
 	// L1 LOD: settings of "Generate LODs" (nothing happens until it is pressed)
 	SC_PROP(int, lod_mesh_levels, 3)

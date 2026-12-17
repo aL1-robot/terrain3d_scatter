@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterTextureRuleMask" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Places a layer only where one of the TerrainScatter's texture rules shows, or never there.
+	</brief_description>
+	<description>
+		Used in [member ScatterLayer.texture_rule_masks]. It points at a rule of the TerrainScatter that scatters the layer ([member TerrainScatter.texture_rules]) by name: flowers only where the "Meadow" rule shows, no trees where the "Rock" rule shows.
+		[b]Where it shows[/b]: the rule's own weight, less what the rules after it in the stack cover. Snow above 800 m that covers rock up there leaves the "Rock" mask only on the rock you can see. Rules that share a name (the same texture, or the same Name typed on several rules) count as one mask.
+		[b]Soft[/b]: the layer's density follows the mask. Where the rule shows fully, nothing changes; at its soft edges the layer thins out with it; where it doesn't show, nothing is placed (or, for [b]Never here[/b], the other way round). [member min_weight] cuts the soft edge off.
+		Several masks on one layer: the layer goes where any [b]Only here[/b] mask shows (the strongest counts), and every [b]Never here[/b] mask takes its part away.
+		The masks are worked out with the rules, when the editor writes them, and cost nothing in the game. They need the rules to be on ([member TerrainScatter.terrain_changes]); a mask that names no enabled rule with a texture places nothing (Only here) or does nothing (Never here), and the TerrainScatter shows a warning. Scenes whose layers use masks are marked as data version 4, like texture rules.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="rule_name" type="String" setter="set_rule_name" getter="get_rule_name" default="&quot;&quot;">
+			The texture rule this mask follows: the rule's Name if you typed one in its inspector (Resource &gt; Name), otherwise its texture's name. The dropdown lists the enabled rules of the TerrainScatter that scatters this layer.
+		</member>
+		<member name="mode" type="int" setter="set_mode" getter="get_mode" default="0">
+			[b]Only here[/b] (0): the layer is placed only where the rule shows. [b]Never here[/b] (1): never where it shows.
+		</member>
+		<member name="min_weight" type="float" setter="set_min_weight" getter="get_min_weight" default="0.0">
+			Below this much of the rule (0 to 1), the mask counts as not there. 0 = the layer fades out with the rule's soft edge; for example 0.5 = a hard cut where the rule's texture is at half strength.
+		</member>
+	</members>
+</class>

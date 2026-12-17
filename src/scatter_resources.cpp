@@ -98,6 +98,58 @@ void ScatterTextureRule::update_label() {
 	scatter_label_set(this, auto_label, texture_label);
 }
 
+String ScatterTextureRule::mask_name(Object *p_assets) const {
+	const String cur = get_name();
+	if (!cur.is_empty() && cur != auto_label) return cur;
+	return scatter_texture_name(p_assets, texture);
+}
+
+ScatterTextureRuleMask::ScatterTextureRuleMask() {
+	scatter_label_watch(this, callable_mp(this, &ScatterTextureRuleMask::update_label));
+	update_label();
+}
+
+// "Only: Rock" / "Never: Rock"
+void ScatterTextureRuleMask::update_label() {
+	if (!Engine::get_singleton()->is_editor_hint()) return;
+	scatter_label_set(this, auto_label, String(mode == 1 ? "Never: " : "Only: ") + (rule_name.is_empty() ? String("(no rule)") : rule_name));
+}
+
+void ScatterTextureRuleMask::_bind_methods() {
+	SC_BIND(ScatterTextureRuleMask, rule_name, Variant::STRING)
+	ClassDB::bind_method(D_METHOD("set_mode", "value"), &ScatterTextureRuleMask::set_mode);
+	ClassDB::bind_method(D_METHOD("get_mode"), &ScatterTextureRuleMask::get_mode);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Only here,Never here"), "set_mode", "get_mode");
+	SC_BIND_RANGE(ScatterTextureRuleMask, min_weight, Variant::FLOAT, "0,1,0.01")
+}
+
+// rule_name: a dropdown of the texture rule names of the TerrainScatter that scatters this layer (of every TerrainScatter
+// in the scene when that isn't known yet). Typing another name is still possible.
+void ScatterTextureRuleMask::_validate_property(PropertyInfo &p_property) const {
+	scatter_label_validate(this, auto_label, p_property);
+	if (p_property.name != StringName("rule_name") || !Engine::get_singleton()->is_editor_hint()) return;
+	PackedStringArray names;
+	auto add = [&](TerrainScatter *ts) {
+		if (!ts) return;
+		const PackedStringArray n = ts->get_texture_rule_names();
+		for (int i = 0; i < n.size(); i++)
+			if (!names.has(n[i])) names.push_back(n[i]);
+	};
+	const ScatterLayer *layer = owner_layer_id ? Object::cast_to<ScatterLayer>(UtilityFunctions::instance_from_id(owner_layer_id)) : nullptr;
+	const ScatterProfile *prof = layer && layer->owner_profile_id ? Object::cast_to<ScatterProfile>(UtilityFunctions::instance_from_id(layer->owner_profile_id)) : nullptr;
+	if (prof && prof->owner_scatter_id) add(Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id(prof->owner_scatter_id)));
+	if (names.is_empty()) {
+		SceneTree *tree = Object::cast_to<SceneTree>(Engine::get_singleton()->get_main_loop());
+		if (tree) {
+			const TypedArray<Node> nodes = tree->get_nodes_in_group(sc_groups::nodes);
+			for (int i = 0; i < nodes.size(); i++) add(Object::cast_to<TerrainScatter>((Object *)nodes[i]));
+		}
+	}
+	if (names.is_empty()) return;
+	p_property.hint = PROPERTY_HINT_ENUM_SUGGESTION;
+	p_property.hint_string = String(",").join(names);
+}
+
 void ScatterRule::_bind_methods() {
 	SC_BIND(ScatterRule, layer_name, Variant::STRING)
 	SC_BIND(ScatterRule, only_mesh_ids, Variant::PACKED_INT32_ARRAY)
@@ -303,6 +355,16 @@ void ScatterLayer::set_terrain_influence(const Ref<ScatterTerrainInfluence> &v) 
 
 void ScatterLayer::relink_rules() {
 	for (const Ref<ScatterRule> &r : get_rules()) r->owner_layer_id = (int64_t)get_instance_id();
+	for (const Ref<ScatterTextureRuleMask> &m : get_rule_masks()) m->owner_layer_id = (int64_t)get_instance_id();
+}
+
+std::vector<Ref<ScatterTextureRuleMask>> ScatterLayer::get_rule_masks() const {
+	std::vector<Ref<ScatterTextureRuleMask>> out;
+	for (int i = 0; i < texture_rule_masks.size(); i++) {
+		Ref<ScatterTextureRuleMask> m = texture_rule_masks[i];
+		if (m.is_valid()) out.push_back(m);
+	}
+	return out;
 }
 
 std::vector<Ref<ScatterRule>> ScatterLayer::get_rules() const {
@@ -521,6 +583,9 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND(ScatterLayer, allowed_textures, Variant::PACKED_INT32_ARRAY)
 	SC_BIND(ScatterLayer, forbidden_textures, Variant::PACKED_INT32_ARRAY)
 	SC_BIND_RANGE(ScatterLayer, texture_min_weight, Variant::FLOAT, "0,1,0.01")
+	ClassDB::bind_method(D_METHOD("set_texture_rule_masks", "value"), &ScatterLayer::set_texture_rule_masks);
+	ClassDB::bind_method(D_METHOD("get_texture_rule_masks"), &ScatterLayer::get_texture_rule_masks);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "texture_rule_masks", PROPERTY_HINT_TYPE_STRING, typed_array_hint("ScatterTextureRuleMask")), "set_texture_rule_masks", "get_texture_rule_masks");
 	SC_BIND(ScatterLayer, noise_enabled, Variant::BOOL)
 	SC_BIND_RANGE(ScatterLayer, noise_frequency, Variant::FLOAT, "0.0001,2,0.0001,or_greater,suffix:/m")
 	SC_BIND_RANGE(ScatterLayer, noise_threshold, Variant::FLOAT, "0,1,0.01")

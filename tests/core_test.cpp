@@ -4280,6 +4280,110 @@ int main() {
 		CHECK(g2 != g1 && g3 != g1 && g3 != g2, "cache keys: holes and heights still change the heights-and-holes hash");
 	}
 
+	{ // texture rule masks: where a rule shows (after the rules below it cover it) and how layers use it
+		TextureRuleSet set;
+		TextureRule low; low.texture = 3; low.height_max = 10.f; low.height_falloff = 0.f; low.group = 0; // below 10 m
+		TextureRule cover; cover.texture = 7; cover.strength = 0.5f; cover.group = 1; // everywhere, half strength, on top
+		set.rules = { low, cover };
+		set.groups = 2;
+		float gw[2];
+		RuleInput in; in.h = 5.f;
+		texture_rules_stack(set, in, [](const TextureRule &) { return 0.f; }, gw);
+		RuleInput hi; hi.h = 20.f;
+		float gh[2];
+		texture_rules_stack(set, hi, [](const TextureRule &) { return 0.f; }, gh);
+		printf("      shows: low ground %.2f / %.2f, high ground %.2f / %.2f\n", gw[0], gw[1], gh[0], gh[1]);
+		CHECK(std::fabs(gw[0] - 0.5f) < 1e-4f && std::fabs(gw[1] - 0.5f) < 1e-4f && gh[0] == 0.f && std::fabs(gh[1] - 0.5f) < 1e-4f,
+				"rule masks: a rule shows by its weight less what the rules after it cover (0.5 under a half-strength rule)");
+		const uint16_t plain = texture_rules_stack(set, in, [](const TextureRule &) { return 0.f; });
+		const uint16_t with = texture_rules_stack(set, in, [](const TextureRule &) { return 0.f; }, gw);
+		CHECK(plain == with, "rule masks: working out the masks doesn't change the rule words");
+
+		// a 64 x 64 region: left half at 0 m, right half at 20 m; mask maps from texture_rules_region
+		const int R = 64;
+		std::vector<float> hb((size_t)R * R);
+		std::vector<uint32_t> cb((size_t)R * R, ctl::AUTO_BIT);
+		for (int j = 0; j < R; j++)
+			for (int i = 0; i < R; i++) hb[(size_t)j * R + i] = i < 32 ? 0.f : 20.f;
+		TerrainView rv; rv.region_size = R; rv.vertex_spacing = 1.f; rv.add_region(0, 0, hb.data(), cb.data());
+		set.rules = { low };
+		set.rules[0].strength = 1.f;
+		set.groups = 1;
+		std::vector<uint16_t> words((size_t)R * R), words2((size_t)R * R);
+		auto mask = std::make_shared<std::vector<uint8_t>>((size_t)R * R);
+		texture_rules_region(rv, 0, 0, set, nullptr, {}, words.data(), mask->data());
+		texture_rules_region(rv, 0, 0, set, nullptr, {}, words2.data());
+		CHECK((*mask)[10 * R + 5] == 255 && (*mask)[10 * R + 60] == 0 && words == words2, "rule masks: region map is 255 where the rule shows, 0 where it doesn't; words unchanged");
+		auto view = std::make_shared<RuleMaskView>();
+		view->region_size = R; view->vertex_spacing = 1.f; view->groups = 1;
+		view->regions[TerrainView::key(0, 0)] = mask;
+
+		Scene sc; sc.terrain = &rv;
+		LayerParams L; L.name = "flowers"; L.seed = 5; L.density = 0.5f; L.footprint = 0.1f; L.mesh_ids = { 0 };
+		auto count = [&](const std::vector<RuleMaskRef> &p_masks, const std::shared_ptr<const RuleMaskView> &p_view, int &r_left, int &r_right) {
+			Scene s2 = sc;
+			s2.rule_masks = p_view;
+			LayerParams l2 = L;
+			l2.rule_masks = p_masks;
+			s2.layers = { l2 };
+			r_left = r_right = 0;
+			CellGenerator g(s2);
+			for (int cz = 0; cz < 2; cz++)
+				for (int cx = 0; cx < 2; cx++) {
+					const CellResult res = g.generate(cx, cz);
+					for (const Instance &it : res.per_layer[0]) {
+						if (it.gx < 31.f) r_left++;
+						else if (it.gx > 33.f) r_right++;
+					}
+				}
+		};
+		int nl, nr, ol, orr, xl, xr, ml, mr, el, er;
+		count({}, view, nl, nr);
+		count({ { 0, false, 0.f } }, view, ol, orr);
+		count({ { 0, true, 0.f } }, view, xl, xr);
+		count({ { -1, false, 0.f } }, view, ml, mr);
+		count({ { 0, false, 0.f } }, nullptr, el, er);
+		printf("      none %d/%d, only %d/%d, never %d/%d, missing rule %d/%d, no maps %d/%d (left / right)\n", nl, nr, ol, orr, xl, xr, ml, mr, el, er);
+		CHECK(nl > 100 && nr > 100 && ol == nl && orr == 0 && xl == 0 && xr == nr, "rule masks: Only here keeps exactly the instances where the rule shows, Never here exactly the others");
+		CHECK(ml + mr == 0 && el + er == 0, "rule masks: an Only mask naming no rule (or with no maps) places nothing");
+		// soft: half strength -> about half the density; min_weight above it -> nothing
+		std::fill(mask->begin(), mask->end(), (uint8_t)128);
+		int hl, hr, cl, cr;
+		count({ { 0, false, 0.f } }, view, hl, hr);
+		count({ { 0, false, 0.6f } }, view, cl, cr);
+		const float frac = (float)(hl + hr) / (float)(nl + nr);
+		printf("      at half weight: %d of %d (%.2f), min_weight 0.6: %d\n", hl + hr, nl + nr, frac, cl + cr);
+		CHECK(frac > 0.4f && frac < 0.6f && cl + cr == 0, "rule masks: density follows the mask (half weight, about half), below min_weight nothing");
+		// several: Only A or B, minus Never C
+		view->groups = 3;
+		auto m3 = std::make_shared<std::vector<uint8_t>>((size_t)R * R * 3, (uint8_t)0);
+		for (int j = 0; j < R; j++)
+			for (int i = 0; i < R; i++) {
+				uint8_t *m = &(*m3)[((size_t)j * R + i) * 3];
+				m[0] = i < 16 ? 255 : 0; // A: x < 16
+				m[1] = i >= 48 ? 255 : 0; // B: x >= 48
+				m[2] = j < 32 ? 255 : 0; // C: z < 32
+			}
+		view->regions[TerrainView::key(0, 0)] = m3;
+		Scene s3 = sc; s3.rule_masks = view;
+		LayerParams l3 = L; l3.rule_masks = { { 0, false, 0.f }, { 1, false, 0.f }, { 2, true, 0.f } };
+		s3.layers = { l3 };
+		int bad = 0, good = 0;
+		CellGenerator g3(s3);
+		for (int cz = 0; cz < 2; cz++)
+			for (int cx = 0; cx < 2; cx++) {
+				const CellResult res = g3.generate(cx, cz);
+				for (const Instance &it : res.per_layer[0]) {
+					const bool in_ab = it.gx < 15.f || it.gx > 49.f, in_c = it.gz < 33.f;
+					const bool edge = (it.gx > 15.f && it.gx < 17.f) || (it.gx > 47.f && it.gx < 49.f) || (it.gz > 31.f && it.gz < 33.f);
+					if (edge) continue;
+					if (in_ab && !in_c) good++; else bad++;
+				}
+			}
+		printf("      Only A or B, Never C: %d placed inside, %d outside\n", good, bad);
+		CHECK(good > 50 && bad == 0, "rule masks: several masks: the layer goes where any Only mask shows, minus every Never mask");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

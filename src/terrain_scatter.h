@@ -97,6 +97,10 @@ private:
 		std::shared_ptr<const sc::PathField> wet_paths; // this node's paths, when one of them wets its banks
 		// texture rules: per region, the rule word of every pixel (ctl::RULE_NONE = none). Empty = no rules.
 		std::map<std::pair<int, int>, std::shared_ptr<const std::vector<uint16_t>>> rule_words;
+		// texture rule masks: the rule names the layers' masks use (index = mask group) and where each group shows
+		std::vector<String> mask_groups;
+		std::shared_ptr<const sc::RuleMaskView> rule_masks;
+		uint64_t rule_mask_hash = 0; // what rule_masks was worked out from (0 = none): part of the layer cache keys
 		sc::Scene ground_scene; // terrain + protect only: finishes the ground of a cell when no volume scene exists
 		float ground_scene_protect_factor(float x, float z) const {
 			float p = 0.f;
@@ -337,18 +341,24 @@ private:
 	struct RuleRegion {
 		uint64_t key = 0;
 		std::shared_ptr<const std::vector<uint16_t>> words;
+		std::shared_ptr<const std::vector<uint8_t>> masks; // where each mask group shows (null = nowhere, or no groups)
 	};
 	std::map<std::pair<int, int>, RuleRegion> rule_regions; // cache, by region
+	std::map<std::pair<int, int>, RuleRegion> stream_rule_regions; // the same for stream snapshots (the finished terrain)
 	uint64_t autoshade_hash = 0; // the terrain material's autoshader settings at the last check
 	float rules_poll = 0.f;
 	std::vector<std::pair<int, int>> rule_jobs; // regions being worked out (build_rule_words)
 	const sc::TextureRuleSet *rule_job_set = nullptr;
 	const Snapshot *rule_job_snap = nullptr;
 	std::vector<std::shared_ptr<std::vector<uint16_t>>> rule_job_out;
+	std::vector<std::shared_ptr<std::vector<uint8_t>>> rule_job_masks;
 	void run_rule_region(int p_index);
-	sc::TextureRuleSet build_rule_set(Object *p_terrain) const;
+	// p_groups: the mask groups' rule names (rules named so get that group); null = none
+	sc::TextureRuleSet build_rule_set(Object *p_terrain, const std::vector<String> *p_groups = nullptr) const;
 	bool rules_active(); // terrain changes seen and at least one enabled rule with a texture
-	void build_rule_words(Snapshot &r_snap, Object *p_terrain);
+	void build_rule_words(Snapshot &r_snap, Object *p_terrain, std::map<std::pair<int, int>, RuleRegion> &r_cache);
+	int mask_group(Snapshot &r_snap, const String &p_name); // the group of a rule name (-1: no enabled rule has it)
+	std::set<String> rule_name_set; // names of the enabled rules, filled when a snapshot is built
 	void on_rules_changed();
 	void mark_rules_dirty(const char *p_reason);
 	void connect_rules();
@@ -631,6 +641,8 @@ public:
 	static void warn_starter_meshes(const Ref<ScatterProfile> &p_profile);
 	void set_texture_rules(const Array &p_rules);
 	Array get_texture_rules() const { return texture_rules; }
+	// The names layers' texture rule masks can use (ScatterTextureRule::mask_name of every enabled rule with a texture).
+	PackedStringArray get_texture_rule_names() const;
 	void set_auto_update(bool v) { auto_update = v; }
 	bool get_auto_update() const { return auto_update; }
 	void set_scatter_on_ready(bool v) { scatter_on_ready = v; }
