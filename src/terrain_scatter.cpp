@@ -1149,7 +1149,7 @@ void TerrainScatter::set_pause_updates(bool v) {
 	paused = v;
 	if (!paused) {
 		change_streak = 0; // resuming is not a drag: flush everything that piled up at full density
-		if (!dirty.empty()) dirty_timer = 0.f;
+		if (!dirty.empty() || !rule_dirty.empty()) dirty_timer = 0.f;
 	}
 	if (debug_log) UtilityFunctions::print("TerrainScatter: updates ", paused ? "paused" : "resumed", ", ", (int64_t)dirty.size(), " dirty cell(s) held.");
 	refresh_warnings();
@@ -2395,7 +2395,14 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 // a hash of the scene (terrain, area, holes, protect areas, paths) and of their own and every earlier layer's
 // parameters. Equal keys mean equal results, so cells, batches and later edits share them through layer_cache.
 void TerrainScatter::assign_cache_keys(Snapshot &r_snap) {
-	const uint64_t terrain_hash = sc::hash_terrain(r_snap.terrain);
+	// heights and holes for every layer; the texture fields only from the first layer with a texture filter on (they
+	// hold what texture rules and paint wrote, which changes on every rule edit while no other layer reads it)
+	const uint64_t terrain_hash = sc::hash_terrain(r_snap.terrain, false);
+	uint64_t texture_hash = 0; // worked out once, when a layer needs it
+	auto textures = [&]() {
+		if (texture_hash == 0) texture_hash = sc::splitmix64(sc::hash_terrain(r_snap.terrain, true) | 1u);
+		return texture_hash;
+	};
 	std::set<uint64_t> live;
 	auto do_scene = [&](sc::Scene &r_scene) {
 		r_scene.cache = layer_cache;
@@ -2422,8 +2429,13 @@ void TerrainScatter::assign_cache_keys(Snapshot &r_snap) {
 			if (L.influence.enabled || L.paint.enabled) needed[i] = true;
 		}
 		uint64_t chain = env.h;
+		bool tex_in = false;
 		for (size_t i = 0; i < n; i++) {
 			sc::LayerParams &L = r_scene.layers[i];
+			if (!tex_in && (!L.allowed_tex.empty() || !L.forbidden_tex.empty())) { // this layer and every later one
+				chain = sc::splitmix64(chain ^ textures());
+				tex_in = true;
+			}
 			chain = sc::splitmix64(chain ^ sc::hash_layer(L));
 			// dense layers nobody needs are not kept: millions of grass blades would push everything else out
 			if (needed[i] || L.density <= 2.f) {
@@ -2570,12 +2582,15 @@ std::vector<std::pair<int, int>> TerrainScatter::nearest_first(const std::set<st
 }
 
 // ------------------------------------------------------------------ queueing
-void TerrainScatter::queue_cell(int cx, int cz) {
+void TerrainScatter::queue_cell(int cx, int cz, bool p_rules_only) {
 	auto key = std::make_pair(cx, cz);
 	queue_serial++; // S2: new work: the next batch takes a fresh snapshot
 	if (pending_set.insert(key).second) {
 		pending.push_back(Vector2i(cx, cz));
 		run_total_cells++;
+		if (p_rules_only) pending_rules_only.insert(key);
+	} else if (!p_rules_only) {
+		pending_rules_only.erase(key); // queued as rules-only before: now it is done in full
 	}
 }
 
@@ -2796,6 +2811,7 @@ void TerrainScatter::clear_all() {
 	if (!instancer) return;
 	pending.clear();
 	pending_set.clear();
+	pending_rules_only.clear();
 	reset_progress();
 	use_preview = false;
 	preview_cells.clear();
@@ -2921,7 +2937,9 @@ void TerrainScatter::remove_scattered(Object *p_terrain) {
 	batch.reset();
 	pending.clear();
 	pending_set.clear();
+	pending_rules_only.clear();
 	dirty.clear();
+	rule_dirty.clear();
 	preview_cells.clear();
 	use_preview = false;
 	change_streak = 0;
@@ -3082,12 +3100,29 @@ void TerrainScatter::on_maps_edited(const AABB &p_area) {
 }
 
 // ------------------------------------------------------------------ batches
+// texture rules: this cell's part of its region's rule words (none when the rules are off)
+void TerrainScatter::copy_rule_words(const Snapshot &p_snap, CellParts &r_out) {
+	if (p_snap.rule_words.empty()) return;
+	const int n = sc::PaintStore::N, per = p_snap.region_size / n;
+	const int rx = sc::TerrainView::floor_div(r_out.cx, per), rz = sc::TerrainView::floor_div(r_out.cz, per);
+	auto it = p_snap.rule_words.find({ rx, rz });
+	if (it == p_snap.rule_words.end()) return;
+	const int ox = (r_out.cx - rx * per) * n, oz = (r_out.cz - rz * per) * n;
+	r_out.rule.resize(sc::PaintStore::PIXELS);
+	for (int y = 0; y < n; y++) memcpy(r_out.rule.data() + y * n, it->second->data() + (size_t)(oz + y) * p_snap.region_size + ox, 2 * n);
+}
+
 void TerrainScatter::run_job(int p_index) {
 	Batch *b = batch.get();
 	CellParts &out = b->results[p_index];
 	out.cx = b->cells[p_index].x;
 	out.cz = b->cells[p_index].y;
 	if (b->stale && b->stale[p_index].load(std::memory_order_relaxed)) return; // A1.5: a newer change will redo this cell
+	if (b->rules_only[p_index]) { // texture rules changed, nothing else: only this cell's rule words
+		out.rules_only = true;
+		copy_rule_words(*b->snap, out);
+		return;
+	}
 	out.parts.resize(b->snap->volumes.size());
 	auto pit = b->snap->path_cells.find({ out.cx, out.cz });
 	const Snapshot::PathCell *pathc = pit == b->snap->path_cells.end() ? nullptr : &pit->second;
@@ -3160,16 +3195,7 @@ void TerrainScatter::run_job(int p_index) {
 		out.has_delta = b->snap->any_influence || b->snap->own_paths || b->snap->own_sculpt;
 		out.has_paint = b->snap->any_paint || b->snap->own_paths;
 	}
-	if (!b->snap->rule_words.empty()) { // texture rules: this cell's part of its region
-		const int n = sc::PaintStore::N, per = b->snap->region_size / n;
-		const int rx = sc::TerrainView::floor_div(out.cx, per), rz = sc::TerrainView::floor_div(out.cz, per);
-		auto it = b->snap->rule_words.find({ rx, rz });
-		if (it != b->snap->rule_words.end()) {
-			const int ox = (out.cx - rx * per) * n, oz = (out.cz - rz * per) * n;
-			out.rule.resize(sc::PaintStore::PIXELS);
-			for (int y = 0; y < n; y++) memcpy(out.rule.data() + y * n, it->second->data() + (size_t)(oz + y) * b->snap->region_size + ox, 2 * n);
-		}
-	}
+	copy_rule_words(*b->snap, out);
 	out.partner_parts.resize(b->snap->partners.size()); // D7: the other nodes' part of shared meshes in this cell
 	for (size_t v = 0; v < b->snap->partners.size(); v++) {
 		sc::CellGenerator gen(b->snap->partners[v]->scene);
@@ -3198,6 +3224,7 @@ void TerrainScatter::start_next_batch() {
 	if (refuse_writes()) { // data of a newer plugin version: nothing is written (see refuse_writes)
 		pending.clear();
 		pending_set.clear();
+		pending_rules_only.clear();
 		reset_progress();
 		return;
 	}
@@ -3207,7 +3234,7 @@ void TerrainScatter::start_next_batch() {
 	// S2: a run's cells are queued together, so while nothing new was queued and nothing is waiting to be marked dirty,
 	// the settings and the terrain are the ones the last batch used: reuse its snapshot (building one took 70 ms a batch)
 	std::shared_ptr<Snapshot> snap;
-	if (last_batch_snap && last_snap_serial == queue_serial && dirty.empty() && last_snap_preview == use_preview) {
+	if (last_batch_snap && last_snap_serial == queue_serial && dirty.empty() && rule_dirty.empty() && last_snap_preview == use_preview) {
 		snap = last_batch_snap;
 	} else {
 		snap = build_snapshot(true);
@@ -3221,6 +3248,7 @@ void TerrainScatter::start_next_batch() {
 		UtilityFunctions::push_warning("TerrainScatter: ", (int64_t)pending.size(), " queued cell(s) dropped because the terrain is not available.");
 		pending.clear();
 		pending_set.clear();
+		pending_rules_only.clear();
 		reset_progress();
 		return;
 	}
@@ -3229,6 +3257,7 @@ void TerrainScatter::start_next_batch() {
 		if (debug_log) UtilityFunctions::print("TerrainScatter: ", (int64_t)pending.size(), " queued cell(s) skipped: no valid volume and no owned mesh ids.");
 		pending.clear();
 		pending_set.clear();
+		pending_rules_only.clear();
 		reset_progress();
 		return;
 	}
@@ -3244,6 +3273,7 @@ void TerrainScatter::start_next_batch() {
 		pending.pop_front();
 		pending_set.erase({ c.x, c.y });
 		b->cells.push_back(c);
+		b->rules_only.push_back(pending_rules_only.erase({ c.x, c.y }) > 0 ? 1 : 0);
 	}
 	b->results.resize(b->cells.size());
 	b->stale.reset(new std::atomic<bool>[b->cells.size()]);
@@ -3255,6 +3285,15 @@ void TerrainScatter::start_next_batch() {
 
 // ------------------------------------------------------------------ apply (main thread)
 void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object *p_data) {
+	if (p_res.rules_only) {
+		if (!terrain_writes_allowed()) return;
+		if (paint.find(p_res.cx, p_res.cz)) { // this node painted the cell since it was queued: its paint goes over the rules
+			queue_cell(p_res.cx, p_res.cz);
+			return;
+		}
+		queue_paint_cell(p_res.cx, p_res.cz, nullptr, nullptr, p_snap.region_size, nullptr, nullptr, &p_res.rule);
+		return;
+	}
 	const int rc = p_snap.region_size / T3D_CELL;
 	const int rx = sc::TerrainView::floor_div(p_res.cx, rc), rz = sc::TerrainView::floor_div(p_res.cz, rc);
 	const Vector2i key(sc::TerrainView::posmod(p_res.cx, rc), sc::TerrainView::posmod(p_res.cz, rc));
@@ -3473,10 +3512,23 @@ void TerrainScatter::_process(double p_delta) {
 	process_removals(); // N1
 	// debounce terrain/volume edits into pending cells (held while paused)
 	const uint64_t now_usec = Time::get_singleton()->get_ticks_usec();
-	if (!dirty.empty() && auto_update && !paused && !sculpt_live_id) { // E1: not while a stroke is being painted
+	if ((!dirty.empty() || !rule_dirty.empty()) && auto_update && !paused && !sculpt_live_id) { // E1: not while a stroke is being painted
 		dirty_timer -= (float)p_delta;
 		if (dirty_timer <= 0.f) {
-			const bool dragging = preview_while_dragging && change_streak >= DRAG_MIN_STREAK && (now_usec - last_change_usec) < DRAG_WINDOW_USEC;
+			// texture rules only: a cell that is dirty for another reason too, or holds this node's paint (painted over the
+			// rule words, so it is worked out again with them), is done in full; the others only get their rule words
+			std::vector<std::pair<int, int>> rule_cells;
+			if (!rule_dirty.empty()) {
+				load_paint();
+				const bool full = rules_reach_layers();
+				for (const auto &c : rule_dirty) {
+					if (full || dirty.count(c) || paint.find(c.first, c.second)) dirty.insert(c);
+					else rule_cells.push_back(c);
+				}
+				rule_dirty.clear();
+				if (debug_log && !rule_cells.empty()) UtilityFunctions::print("TerrainScatter '", get_name(), "': ", (int64_t)rule_cells.size(), " cell(s) get their texture rules repainted only (no layer is placed again).");
+			}
+			const bool dragging = !dirty.empty() && preview_while_dragging && change_streak >= DRAG_MIN_STREAK && (now_usec - last_change_usec) < DRAG_WINDOW_USEC;
 			cascade_dirty(dirty); // D7: later nodes whose rules point at this node redo these cells too
 			const int64_t dropped = drop_stale_batch_cells(dirty); // A1.5: don't finish work the change makes stale
 			restarted_cells += dropped;
@@ -3488,6 +3540,11 @@ void TerrainScatter::_process(double p_delta) {
 				if (dragging) preview_cells.insert(c);
 			}
 			dirty.clear();
+			if (!rule_cells.empty()) {
+				// a rules-only cell in the running batch is not dropped: it writes the old words and the new job follows
+				const std::set<std::pair<int, int>> rc(rule_cells.begin(), rule_cells.end());
+				for (const auto &c : nearest_first(rc)) queue_cell(c.first, c.second, true);
+			}
 			if (!dragging && use_preview) leave_preview(); // not dragging any more: these cells (and old previews) get full density
 			if (debug_log && dragging) UtilityFunctions::print("TerrainScatter: dragging, generating at ", preview_density, " density.");
 		}
@@ -3524,6 +3581,7 @@ void TerrainScatter::_process(double p_delta) {
 				batch.reset();
 				pending.clear();
 				pending_set.clear();
+				pending_rules_only.clear();
 				reset_progress();
 				recorder = Recorder();
 				allow_overwrite = false;
@@ -3567,14 +3625,16 @@ void TerrainScatter::_process(double p_delta) {
 // A2: stops everything queued or running. A batch that is generating is waited for (it cannot be interrupted mid-cell),
 // then its results are thrown away; cells already written to the terrain are kept and flushed so the view matches the data.
 void TerrainScatter::cancel_run() {
-	const bool was_busy = is_busy() || !dirty.empty();
+	const bool was_busy = is_busy() || !dirty.empty() || !rule_dirty.empty();
 	wait_for_batch();
 	last_batch_snap.reset(); // S2
 	flush_touched(get_terrain());
 	batch.reset();
 	pending.clear();
 	pending_set.clear();
+	pending_rules_only.clear();
 	dirty.clear();
+	rule_dirty.clear();
 	preview_cells.clear();
 	use_preview = false;
 	change_streak = 0;
@@ -4492,6 +4552,35 @@ TerrainScatter::AutoShade TerrainScatter::get_autoshade(Object *p_terrain) {
 // so only regions whose ground or rules changed are redone. Each cell then writes its part with the paint (apply_cell),
 // on autoshaded pixels only. Written in the editor only, like every terrain change: a game draws what was saved (and works
 // the rules out only so the layers' texture filters see what the editor's saw).
+bool TerrainScatter::rules_reach_layers() const {
+	auto reads = [](const Ref<ScatterProfile> &p) {
+		if (p.is_null()) return false;
+		const Array ls = p->get_layers();
+		for (int i = 0; i < ls.size(); i++) {
+			const ScatterLayer *l = Object::cast_to<ScatterLayer>((Object *)ls[i]);
+			if (l && (!l->get_allowed_textures().is_empty() || !l->get_forbidden_textures().is_empty())) return true;
+		}
+		return false;
+	};
+	// this node and the nodes after it in the stack see this node's rule textures (the ones before it don't)
+	const std::vector<TerrainScatter *> st = get_stack();
+	bool mine = st.empty();
+	std::vector<const TerrainScatter *> nodes;
+	for (TerrainScatter *ts : st) {
+		if (ts == this) mine = true;
+		if (mine) nodes.push_back(ts);
+	}
+	if (st.empty()) nodes.push_back(this);
+	for (const TerrainScatter *ts : nodes) {
+		if (reads(ts->profile)) return true;
+		for (TerrainArea *v : ts->find_shapes())
+			if (reads(v->get_profile())) return true;
+		for (TerrainPath *pth : ts->find_paths())
+			if (reads(pth->get_profile())) return true;
+	}
+	return false;
+}
+
 bool TerrainScatter::rules_active() {
 	if (!terrain_changes_seen()) return false;
 	for (int i = 0; i < texture_rules.size(); i++) {
@@ -4638,21 +4727,23 @@ void TerrainScatter::mark_rules_dirty(const char *p_reason) {
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
 	if (!terrain || !data) return;
-	const size_t before = dirty.size();
+	// rule_dirty: when the queue fires, cells that need nothing else only get their rule words repainted
+	const bool was_empty = dirty.empty() && rule_dirty.empty();
+	const size_t before = rule_dirty.size();
 	load_paint();
-	for (const auto &kv : paint.rule_cells) dirty.insert(kv.first);
+	for (const auto &kv : paint.rule_cells) rule_dirty.insert(kv.first);
 	if (rules_active()) {
 		const int rc = (int)(int64_t)terrain->call("get_region_size") / T3D_CELL;
 		const Array locs = data->call("get_region_locations");
 		for (int i = 0; i < locs.size(); i++) {
 			const Vector2i l = locs[i];
 			for (int cz = 0; cz < rc; cz++)
-				for (int cx = 0; cx < rc; cx++) dirty.insert({ l.x * rc + cx, l.y * rc + cz });
+				for (int cx = 0; cx < rc; cx++) rule_dirty.insert({ l.x * rc + cx, l.y * rc + cz });
 		}
 	}
-	if (before == 0) dirty_timer = SETTINGS_THROTTLE_SEC;
+	if (was_empty) dirty_timer = SETTINGS_THROTTLE_SEC;
 	else dirty_timer = std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
-	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': ", p_reason, ", ", (int64_t)(dirty.size() - before), " cell(s) newly marked dirty.");
+	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': ", p_reason, ", ", (int64_t)(rule_dirty.size() - before), " cell(s) newly marked for texture rules.");
 }
 
 // The data version this node's saved data needs (plugin_version.h): a scene without texture rules stays readable and

@@ -4263,6 +4263,23 @@ int main() {
 		CHECK(back_auto && c0[1] == before[1] && (c0[2] & (1u << 2)) && !ps.find_rule(0, 0), "texture rules: removing the rules gives every rule pixel back to the autoshader, and forgets them");
 	}
 
+	{ // layer cache keys and texture rules: the heights-and-holes hash ignores the texture fields (what rules rewrite)
+		const int R = 64;
+		std::vector<float> hb(R * R, 3.f);
+		std::vector<uint32_t> cb(R * R, ctl::AUTO_BIT);
+		TerrainView tv; tv.region_size = R; tv.vertex_spacing = 1.f; tv.add_region(0, 0, hb.data(), cb.data());
+		const uint64_t g0 = hash_terrain(tv, false), f0 = hash_terrain(tv, true);
+		for (uint32_t &w : cb) w = ctl::rule_apply(w, ctl::rule_encode(5, 9, 0.4f)) | ctl::AUTO_BIT; // a rule taken back out
+		const uint64_t g1 = hash_terrain(tv, false), f1 = hash_terrain(tv, true);
+		cb[100] |= 4u; // a hole
+		const uint64_t g2 = hash_terrain(tv, false);
+		cb[100] &= ~4u;
+		hb[7] = 4.f; // a height
+		const uint64_t g3 = hash_terrain(tv, false);
+		CHECK(g0 == g1 && f0 != f1, "cache keys: texture fields change only the texture hash (rule edits keep layers without texture filters cached)");
+		CHECK(g2 != g1 && g3 != g1 && g3 != g2, "cache keys: holes and heights still change the heights-and-holes hash");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

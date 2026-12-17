@@ -1166,19 +1166,31 @@ inline void hash_paths(Hasher &r, const PathField *p_paths) {
 }
 
 // Every region's heights and control words, in key order (the map's order is not stable).
-inline uint64_t hash_terrain(const TerrainView &t) {
+// p_textures false: the heights and the hole bit only, which is all a layer without a texture filter reads (sample takes the
+// texture fields too, but only texture filters look at them). Texture rules rewrite those fields on every edit, so
+// layers without a texture filter keep their cache keys across rule edits.
+inline uint64_t hash_terrain(const TerrainView &t, bool p_textures = true) {
 	std::vector<uint64_t> keys;
 	for (const auto &kv : t.regions) keys.push_back(kv.first);
 	std::sort(keys.begin(), keys.end());
 	Hasher r;
 	r.i(t.region_size);
 	r.f(t.vertex_spacing);
+	r.i(p_textures ? 1 : 0);
 	const size_t n = (size_t)t.region_size * t.region_size;
+	std::vector<uint32_t> holes;
 	for (uint64_t k : keys) {
 		const RegionView &rv = t.regions.at(k);
 		r.word(k);
 		if (rv.height) r.bytes(rv.height, n * sizeof(float));
-		if (rv.control) r.bytes(rv.control, n * sizeof(uint32_t));
+		if (!rv.control) continue;
+		if (p_textures) {
+			r.bytes(rv.control, n * sizeof(uint32_t));
+			continue;
+		}
+		holes.resize(n);
+		for (size_t i = 0; i < n; i++) holes[i] = rv.control[i] & 4u; // the hole bit (see sample, region_at)
+		r.bytes(holes.data(), n * sizeof(uint32_t));
 	}
 	return r.h;
 }

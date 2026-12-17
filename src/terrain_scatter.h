@@ -118,10 +118,12 @@ private:
 		std::vector<uint32_t> color;
 		std::vector<uint8_t> wet; // river wetness over the colour map, 0..255 (empty = none)
 		std::vector<uint16_t> rule; // texture rules: the rule word per pixel (empty = none)
+		bool rules_only = false; // only `rule` was worked out: apply_cell repaints it and leaves everything else
 	};
 	struct Batch {
 		std::shared_ptr<Snapshot> snap;
 		std::vector<Vector2i> cells;
+		std::vector<uint8_t> rules_only; // per cell: a rules-only job
 		std::vector<CellParts> results;
 		int64_t group_id = -1;
 		uint64_t started_usec = 0; // S2
@@ -159,6 +161,10 @@ private:
 	std::deque<Vector2i> pending;
 	std::set<std::pair<int, int>> pending_set;
 	std::set<std::pair<int, int>> dirty;
+	// texture rules changed and no layer reads textures: these cells only need their rule words repainted, no layer is
+	// placed again (a cell also in `dirty`, or holding this node's paint, is done in full instead)
+	std::set<std::pair<int, int>> rule_dirty;
+	std::set<std::pair<int, int>> pending_rules_only; // queued cells that are rules-only jobs
 	float dirty_timer = 0.f;
 	float volume_scan_timer = 0.f;
 	bool dirty_clear_only = false;
@@ -453,7 +459,11 @@ private:
 	void request_viewport_redraw();
 	void freeze_name_seeds(const Array &p_layers);
 	bool build_layers(Snapshot &p_snap, Object *p_assets, const Ref<ScatterProfile> &p_profile, VolumeScene &r_vs, TerrainArea *p_area = nullptr);
-	void queue_cell(int cx, int cz);
+	void queue_cell(int cx, int cz, bool p_rules_only = false);
+	// a texture filter of a layer here, or of a later node in the stack, sees the rule textures: rule edits then redo
+	// the cells in full
+	bool rules_reach_layers() const;
+	static void copy_rule_words(const Snapshot &p_snap, CellParts &r_out);
 	void start_next_batch();
 	void run_job(int p_index);
 	void apply_cell(const CellParts &p_res, Snapshot &p_snap, Object *p_data);
