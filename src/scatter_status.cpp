@@ -3,7 +3,6 @@
 #include "river_sound_marker.h"
 
 #include <cmath>
-#include <map>
 #include <set>
 
 #include <godot_cpp/classes/editor_interface.hpp>
@@ -218,9 +217,6 @@ ScatterStatusPanel::ScatterStatusPanel() {
 	stack_box = memnew(VBoxContainer);
 	stack_box->hide();
 	add_child(stack_box);
-	areas_box = memnew(VBoxContainer);
-	areas_box->hide();
-	add_child(areas_box);
 }
 
 // D7: "Stack" list, shown when more than one TerrainScatter uses this terrain. Rebuilt only when the stack changes, and
@@ -261,59 +257,6 @@ void ScatterStatusPanel::refresh_stack(TerrainScatter *p_ts) {
 	}
 }
 
-// Phase 4 A1: the node only manages; what is scattered lives on its areas. One row per area or path: name, mode and
-// profile ("shared" when several areas use the same one). Clicking selects it.
-void ScatterStatusPanel::refresh_areas(TerrainScatter *p_ts) {
-	std::vector<TerrainArea *> areas;
-	for (TerrainArea *v : p_ts->find_volumes()) areas.push_back(v);
-	for (TerrainPath *pth : p_ts->find_paths()) areas.push_back(pth);
-	std::map<uint64_t, int> users;
-	for (TerrainArea *v : areas)
-		if (v->get_profile().is_valid()) users[v->get_profile()->get_instance_id()]++;
-	auto mode_name = [](TerrainArea *v) -> String {
-		if (Object::cast_to<TerrainPath>(v)) return "Path";
-		if (v->is_sculpt()) return "Sculpt";
-		if (v->is_patch()) return "Patch";
-		if (v->is_scatter()) return v->is_protect() ? "Scatter + protect" : "Scatter";
-		if (v->is_protect()) return "Protect";
-		return "Hole";
-	};
-	auto profile_name = [&](TerrainArea *v) -> String {
-		const bool path = Object::cast_to<TerrainPath>(v) != nullptr;
-		if (!(v->is_scatter() || v->is_patch() || path)) return String();
-		Ref<ScatterProfile> p = v->get_profile();
-		if (p.is_null()) return path ? String() : String("no profile"); // 1.1: a path's profile is optional
-		String n = p->get_name();
-		if (n.is_empty() && !p->get_path().is_empty() && !p->get_path().contains("::")) n = p->get_path().get_file();
-		if (n.is_empty()) n = String("profile #") + String::num_uint64(p->get_instance_id() % 10000);
-		const int u = users[p->get_instance_id()];
-		return n + (u > 1 ? String(" (shared by ") + String::num_int64(u) + " areas)" : String());
-	};
-	String sig;
-	for (TerrainArea *v : areas) sig += String::num_uint64(v->get_instance_id()) + String(v->get_name()) + mode_name(v) + profile_name(v) + (v->get_enabled() ? "" : "x") + ";";
-	if (sig == areas_signature) return;
-	areas_signature = sig;
-	for (int i = areas_box->get_child_count() - 1; i >= 0; i--) areas_box->get_child(i)->queue_free();
-	areas_box->set_visible(!areas.empty());
-	if (areas.empty()) return;
-	Label *title = memnew(Label);
-	title->set_text("Areas and paths (what they scatter is set on each area):");
-	title->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	title->set_custom_minimum_size(Vector2(50, 0));
-	areas_box->add_child(title);
-	for (TerrainArea *v : areas) {
-		Button *sel = memnew(Button);
-		const String pn = profile_name(v);
-		sel->set_text(String(v->get_name()) + "  ·  " + mode_name(v) + (pn.is_empty() ? String() : String("  ·  ") + pn) + (v->get_enabled() ? String() : String("  ·  disabled")));
-		sel->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
-		sel->set_clip_text(true);
-		sel->set_tooltip_text("Select this area");
-		if (pn == "no profile") sel->add_theme_color_override("font_color", Color(1.f, 0.72f, 0.3f));
-		sel->connect("pressed", callable_mp(this, &ScatterStatusPanel::on_stack_select).bind(v->get_instance_id()));
-		areas_box->add_child(sel);
-	}
-}
-
 void ScatterStatusPanel::on_stack_select(uint64_t p_id) {
 	Node *n = Object::cast_to<Node>(UtilityFunctions::instance_from_id((int64_t)p_id));
 	// deferred: selecting another node rebuilds the inspector, which deletes this panel and the pressed button
@@ -348,7 +291,6 @@ void ScatterStatusPanel::refresh(bool p_warnings) {
 	}
 	if (p_warnings) {
 		refresh_stack(ts);
-		refresh_areas(ts);
 		const PackedStringArray w = scatter_collect_warnings(ts);
 		String text;
 		for (int i = 0; i < w.size(); i++) text += (i ? "\n" : "") + String("Warning: ") + w[i];

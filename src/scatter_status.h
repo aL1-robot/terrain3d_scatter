@@ -55,9 +55,6 @@ private:
 	Label *warnings = nullptr;
 	VBoxContainer *stack_box = nullptr; // D7: the TerrainScatter nodes on this terrain, in order
 	String stack_signature;
-	VBoxContainer *areas_box = nullptr; // Phase 4 A1: this node's areas and paths with their profiles (click to select)
-	String areas_signature;
-	void refresh_areas(TerrainScatter *p_ts);
 	void refresh_stack(TerrainScatter *p_ts);
 	void on_stack_select(uint64_t p_id);
 	void on_stack_pause(bool p_on, uint64_t p_id);
