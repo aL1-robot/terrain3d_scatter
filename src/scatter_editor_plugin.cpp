@@ -757,7 +757,7 @@ void ScatterEditorPlugin::refresh_warnings_label() {
 		return;
 	}
 	warnings_label->set_text(String("| ") + String::num_int64(w.size()) + (w.size() == 1 ? " warning" : " warnings"));
-	warnings_label->set_tooltip_text(String("\n").join(w) + "\n\nThe TerrainScatter inspector lists them too.");
+	warnings_label->set_tooltip_text(String("\n").join(w) + "\n\nThe nodes' warning icons in the Scene dock show them too.");
 }
 
 void ScatterEditorPlugin::on_outline_toggled(bool p_pressed) {
@@ -1267,6 +1267,8 @@ void ScatterEditorPlugin::_process(double p_delta) {
 	warnings_timer -= 0.1f;
 	if (warnings_timer <= 0.f) {
 		warnings_timer = 0.5f;
+		// the Scene dock's warning icons: layer edits don't reach the nodes, so look again (redraws only on a change)
+		if (TerrainScatter *wt = get_target()) wt->refresh_all_warnings();
 		refresh_warnings_label();
 		if (convert_button) convert_button->set_visible(!old_nodes().empty());
 	}

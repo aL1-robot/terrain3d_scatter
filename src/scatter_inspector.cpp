@@ -577,7 +577,7 @@ void ScatterInspectorPlugin::_parse_begin(Object *p_object) {
 		return;
 	}
 	if (Object::cast_to<ScatterProfile>(p_object)) return;
-	if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(p_object)) { // A2: status line at the top of the inspector
+	if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(p_object)) { // D7: the stack list at the top of the inspector (shown with several nodes on the terrain)
 		ScatterStatusPanel *panel = memnew(ScatterStatusPanel);
 		panel->setup(ts);
 		add_custom_control(panel);

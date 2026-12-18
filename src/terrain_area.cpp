@@ -18,6 +18,7 @@
 
 #include "core/outline_edit.h"
 #include "scatter_editor_plugin.h"
+#include "scatter_status.h"
 #include "sculpt_brushes.h"
 #include "terrain_scatter.h"
 #include <godot_cpp/classes/script.hpp>
@@ -231,6 +232,7 @@ PackedStringArray TerrainArea::_get_configuration_warnings() const {
 			if (l.is_valid() && !l->get_enabled()) w.push_back(String("The active paint layer '") + l->get_layer_name() + "' is off: turn it on to paint into it.");
 		}
 	}
+	scatter_add_layer_warnings(w, profile.ptr()); // editor only
 	return w;
 }
 

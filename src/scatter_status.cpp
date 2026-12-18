@@ -7,6 +7,7 @@
 
 #include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/editor_selection.hpp>
+#include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/check_box.hpp>
 #include <godot_cpp/classes/h_box_container.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
@@ -27,6 +28,21 @@ using namespace godot;
 static const Color BUSY_COLOR(1.f, 0.55f, 0.1f);
 
 // ------------------------------------------------------------------ warnings
+void scatter_add_layer_warnings(PackedStringArray &r_warnings, const ScatterProfile *p_profile) {
+	if (!p_profile || !Engine::get_singleton()->is_editor_hint()) return;
+	Object *assets = scatter_find_terrain_assets();
+	const Array ls = p_profile->get_layers();
+	for (int i = 0; i < ls.size(); i++) {
+		Ref<ScatterLayer> l = ls[i];
+		if (l.is_null() || !l->get_enabled()) continue;
+		for (const ScatterWarning &w : scatter_layer_warnings(l.ptr(), assets)) {
+			if (w.key.is_empty() && p_profile->has_isolated()) continue; // "hidden by Isolate": already said once by the node
+			const String text = String("Layer '") + l->get_layer_name() + "': " + w.text;
+			if (!r_warnings.has(text)) r_warnings.push_back(text);
+		}
+	}
+}
+
 PackedStringArray scatter_collect_warnings(TerrainScatter *p_scatter) {
 	PackedStringArray out;
 	if (!p_scatter || !p_scatter->is_inside_tree()) return out;
@@ -35,29 +51,12 @@ PackedStringArray scatter_collect_warnings(TerrainScatter *p_scatter) {
 	};
 	const PackedStringArray own = p_scatter->_get_configuration_warnings();
 	for (int i = 0; i < own.size(); i++) add(own[i]);
-
-	Object *assets = scatter_find_terrain_assets();
-	std::set<uint64_t> seen_layers;
-	auto add_profile = [&](const Ref<ScatterProfile> &p_profile) {
-		if (p_profile.is_null()) return;
-		Array ls = p_profile->get_layers();
-		for (int i = 0; i < ls.size(); i++) {
-			Ref<ScatterLayer> l = ls[i];
-			if (l.is_null() || !l->get_enabled() || !seen_layers.insert(l->get_instance_id()).second) continue;
-			for (const ScatterWarning &w : scatter_layer_warnings(l.ptr(), assets)) {
-				if (w.key.is_empty() && p_profile->has_isolated()) continue; // "hidden by Isolate": already said once by the node
-				add(String("Layer '") + l->get_layer_name() + "': " + w.text);
-			}
-		}
-	};
-	add_profile(p_scatter->get_profile());
 	TypedArray<Node> vols = p_scatter->find_children("*", "TerrainArea", true, false);
 	for (int i = 0; i < vols.size(); i++) {
 		TerrainArea *v = Object::cast_to<TerrainArea>((Object *)vols[i]);
 		if (!v) continue;
 		const PackedStringArray vw = v->_get_configuration_warnings();
 		for (int k = 0; k < vw.size(); k++) add(String("Volume '") + String(v->get_name()) + "': " + vw[k]);
-		add_profile(v->get_profile());
 	}
 	return out;
 }
@@ -183,37 +182,8 @@ void ScatterGizmoPlugin::_redraw(const Ref<EditorNode3DGizmo> &p_gizmo) {
 	p_gizmo->add_unscaled_billboard(get_material("scatter_icon", p_gizmo), 0.05f, busy ? BUSY_COLOR : Color(1, 1, 1));
 }
 
-// ------------------------------------------------------------------ inspector status panel
+// ------------------------------------------------------------------ inspector stack panel
 ScatterStatusPanel::ScatterStatusPanel() {
-	HBoxContainer *row = memnew(HBoxContainer);
-	Label *title = memnew(Label);
-	title->set_text("Status:");
-	row->add_child(title);
-	status = memnew(Label);
-	status->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-	status->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	status->set_custom_minimum_size(Vector2(50, 0));
-	row->add_child(status);
-	cancel = memnew(Button);
-	cancel->set_text("Cancel");
-	cancel->set_tooltip_text("Stop the running scatter. Cells already written stay as they are.");
-	cancel->connect("pressed", callable_mp(this, &ScatterStatusPanel::on_cancel));
-	cancel->hide();
-	row->add_child(cancel);
-	add_child(row);
-	progress = memnew(ProgressBar);
-	progress->set_min(0.0);
-	progress->set_max(1.0);
-	progress->set_show_percentage(false);
-	progress->set_custom_minimum_size(Vector2(0, 6));
-	progress->hide();
-	add_child(progress);
-	warnings = memnew(Label);
-	warnings->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	warnings->set_custom_minimum_size(Vector2(50, 0));
-	warnings->add_theme_color_override("font_color", Color(1.f, 0.68f, 0.3f));
-	warnings->hide();
-	add_child(warnings);
 	stack_box = memnew(VBoxContainer);
 	stack_box->hide();
 	add_child(stack_box);
@@ -269,52 +239,19 @@ void ScatterStatusPanel::on_stack_pause(bool p_on, uint64_t p_id) {
 
 void ScatterStatusPanel::setup(TerrainScatter *p_scatter) {
 	scatter_id = p_scatter ? p_scatter->get_instance_id() : 0;
-	refresh(true);
+	refresh();
 }
 
-void ScatterStatusPanel::refresh(bool p_warnings) {
-	TerrainScatter *ts = scatter_id ? Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id((int64_t)scatter_id)) : nullptr;
-	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
-	if (!ts) {
-		status->set_text("-");
-		return;
-	}
-	const String s = pl ? pl->status_for(ts) : String(ts->is_busy() ? "Scattering..." : "Idle");
-	if (status->get_text() != s) status->set_text(s);
-	const bool busy = ts->is_busy();
-	status->add_theme_color_override("font_color", busy ? BUSY_COLOR : Color(0.85f, 0.85f, 0.85f));
-	progress->set_visible(busy);
-	cancel->set_visible(busy);
-	if (busy) {
-		const int64_t total = ts->get_progress_total_cells();
-		progress->set_value(total > 0 ? (double)ts->get_progress_done_cells() / (double)total : 0.0);
-	}
-	if (p_warnings) {
-		refresh_stack(ts);
-		const PackedStringArray w = scatter_collect_warnings(ts);
-		String text;
-		for (int i = 0; i < w.size(); i++) text += (i ? "\n" : "") + String("Warning: ") + w[i];
-		if (warnings->get_text() != text) warnings->set_text(text);
-		warnings->set_visible(!text.is_empty());
-	}
-}
-
-void ScatterStatusPanel::on_cancel() {
-	TerrainScatter *ts = scatter_id ? Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id((int64_t)scatter_id)) : nullptr;
-	if (ts) ts->cancel_run();
-	refresh(false);
+void ScatterStatusPanel::refresh() {
+	if (TerrainScatter *ts = scatter_id ? Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id((int64_t)scatter_id)) : nullptr) refresh_stack(ts);
 }
 
 void ScatterStatusPanel::_notification(int p_what) {
 	if (p_what == NOTIFICATION_READY) set_process(true);
 	if (p_what == NOTIFICATION_PROCESS) {
-		const float dt = (float)get_process_delta_time();
-		timer -= dt;
-		warn_timer -= dt;
+		timer -= (float)get_process_delta_time();
 		if (timer > 0.f) return;
-		timer = 0.1f; // smooth progress bar
-		const bool w = warn_timer <= 0.f;
-		if (w) warn_timer = 0.5f; // warnings walk all layers: a little slower
-		refresh(w);
+		timer = 0.5f;
+		refresh();
 	}
 }

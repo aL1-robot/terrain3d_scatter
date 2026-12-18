@@ -4,6 +4,7 @@
 
 #include "terrain_area.h"
 #include "scatter_editor_plugin.h"
+#include "scatter_status.h"
 
 #include <algorithm>
 #include <climits>
@@ -999,6 +1000,7 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 	if ((!delta.empty() || !paint.empty() || !color.empty()) && get_delta_path().is_empty()) {
 		w.push_back("This node changed the terrain, but the terrain data has no directory yet, so the record of those changes (needed to move or remove them later) cannot be saved. Save the terrain data to a directory.");
 	}
+	scatter_add_layer_warnings(w, profile.ptr()); // editor only
 	return w;
 }
 
