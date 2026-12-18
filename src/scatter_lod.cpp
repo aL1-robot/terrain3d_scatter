@@ -172,7 +172,9 @@ bool is_cutout(const Ref<Material> &p_mat) {
 // many small separate pieces, which the simplifier can't reduce) keep fewer, larger cards instead (sc::reduce_leaves).
 // Their error (how far a grown card's edge moves) counts p_leaf_scale times (lod_pixel_error / lod_leaf_pixel_error):
 // thinning leaves keeps the crown's look (same coverage, same leaves), so it may move edges further than a simplifier.
-std::vector<Level> simplify(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, bool p_leaves, float p_leaf_scale, int p_levels, int &r_full_triangles) {
+// p_leaf_error_at > 0 (lod_leaf_distance): the scale is chosen instead so the first leaf step's error is that (it then
+// switches in at that distance); the sparser steps keep their spacing after it.
+std::vector<Level> simplify(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, bool p_leaves, float p_leaf_scale, float p_leaf_error_at, int p_levels, int &r_full_triangles) {
 	r_full_triangles = 0;
 	std::vector<Level> out;
 	Ref<ImporterMesh> im;
@@ -215,6 +217,15 @@ std::vector<Level> simplify(const Ref<Mesh> &p_mesh, const Ref<Material> &p_over
 		const sc::LeafCards cards = sc::find_cards(pos, idx);
 		if (!sc::is_leaf_cards(cards, (int)idx.size() / 3)) continue;
 		leaves[s] = sc::reduce_leaves(pos, idx, cards, { 0.5f, 0.25f, 0.125f });
+	}
+	if (p_leaf_error_at > 0.f) { // the first leaf step of any surface lands at the distance set
+		float first = 0.f;
+		for (const std::vector<sc::LeafLevel> &lf : leaves)
+			if (!lf.empty() && lf[0].error > 0.f) first = first > 0.f ? std::min(first, lf[0].error) : lf[0].error;
+		if (first > 0.f) p_leaf_scale = p_leaf_error_at / first;
+	}
+	for (int s = 0; s < (int)full.size(); s++) {
+		if (leaves[s].empty()) continue;
 		steps[s].clear();
 		for (const sc::LeafLevel &L : leaves[s]) steps[s].push_back({ L.error * p_leaf_scale, (int)L.idx.size() });
 	}
@@ -861,7 +872,9 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 	const float scale = std::max(0.01f, p_layer->get_scale_max()); // a bigger instance shows its error further away
 	const float px = std::max(0.1f, p_layer->get_lod_pixel_error());
 	const float leaf_scale = px / std::max(px, p_layer->get_lod_leaf_pixel_error()); // never stricter than the mesh levels
-	std::vector<Level> levels = simplify(mesh, p_asset->call("get_material_override"), p_layer->get_lod_leaf_reduction(), leaf_scale, std::min(8, std::max(0, p_layer->get_lod_mesh_levels())), full_tris);
+	// lod_leaf_distance: the error that switches in there (lod_switch_distance is proportional to the error)
+	const float leaf_err = p_layer->get_lod_leaf_distance() > 0.f ? p_layer->get_lod_leaf_distance() / (sc::lod_switch_distance(1.f, px) * scale) : 0.f;
+	std::vector<Level> levels = simplify(mesh, p_asset->call("get_material_override"), p_layer->get_lod_leaf_reduction(), leaf_scale, leaf_err, std::min(8, std::max(0, p_layer->get_lod_mesh_levels())), full_tris);
 
 	Ref<Material> override_mat = p_asset->call("get_material_override");
 	const bool want_imp = p_layer->get_lod_impostor() && override_mat.is_null();

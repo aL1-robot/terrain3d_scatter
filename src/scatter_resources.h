@@ -535,6 +535,7 @@ public:
 	SC_TOOL_PROP(int, lod_mesh_levels, 3)
 	SC_TOOL_PROP(bool, lod_leaf_reduction, true) // L3: leaf cards: fewer, larger cards instead of the simplifier
 	SC_TOOL_PROP(float, lod_leaf_pixel_error, 8.f)
+	SC_TOOL_PROP(float, lod_leaf_distance, 0.f) // where the first fewer-leaves level starts; 0 = from lod_leaf_pixel_error
 	SC_TOOL_PROP(float, lod_pixel_error, 1.f)
 	SC_TOOL_PROP(float, lod_view_distance, 0.f) // how far the generated levels are drawn; 0 = Auto
 	SC_TOOL_PROP(bool, lod_impostor, true)

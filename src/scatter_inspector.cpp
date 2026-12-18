@@ -207,10 +207,11 @@ std::vector<ScatterWarning> scatter_layer_warnings(const ScatterLayer *p_layer, 
 	// LOD: a voxel shell or impostor distance set by hand beyond where the asset stops being drawn is left out
 	if (const float end = p_layer->get_lod_view_distance(); end > 0.f) {
 		PackedStringArray beyond;
+		if (p_layer->get_lod_leaf_reduction() && p_layer->get_lod_leaf_distance() >= end) beyond.push_back(String("the fewer-leaves level (") + String::num(p_layer->get_lod_leaf_distance(), 0) + " m)");
 		if (p_layer->get_lod_voxel() && p_layer->get_lod_voxel_distance() >= end) beyond.push_back(String("the voxel shell (") + String::num(p_layer->get_lod_voxel_distance(), 0) + " m)");
 		if (p_layer->get_lod_impostor() && p_layer->get_lod_impostor_distance() >= end) beyond.push_back(String("the impostor (") + String::num(p_layer->get_lod_impostor_distance(), 0) + " m)");
 		if (!beyond.is_empty())
-			w.push_back({ "lod_view_distance", String(" and ").join(beyond) + " would start beyond lod_view_distance (" + String::num(end, 0) + " m), where the whole asset stops being drawn, so Generate LODs leaves " + (beyond.size() > 1 ? "them" : "it") + " out. Set lod_view_distance beyond " + (beyond.size() > 1 ? "them" : "it") + ", or 0 for Auto." });
+			w.push_back({ "lod_view_distance", String(", ").join(beyond) + " would start beyond lod_view_distance (" + String::num(end, 0) + " m), where the whole asset stops being drawn, so Generate LODs leaves " + (beyond.size() > 1 ? "them" : "it") + " out. Set lod_view_distance beyond " + (beyond.size() > 1 ? "them" : "it") + ", or 0 for Auto." });
 	}
 
 	// meshes

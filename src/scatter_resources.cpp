@@ -694,6 +694,7 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND_RANGE(ScatterLayer, lod_mesh_levels, Variant::INT, "0,8,1")
 	SC_BIND(ScatterLayer, lod_leaf_reduction, Variant::BOOL)
 	SC_BIND_RANGE(ScatterLayer, lod_leaf_pixel_error, Variant::FLOAT, "1,32,0.5,or_greater,suffix:px")
+	SC_BIND_RANGE(ScatterLayer, lod_leaf_distance, Variant::FLOAT, "0,2000,1,or_greater,suffix:m")
 	ADD_SUBGROUP("2. Voxel shell (middle)", "lod_voxel_");
 	SC_BIND(ScatterLayer, lod_voxel, Variant::BOOL)
 	SC_BIND_RANGE(ScatterLayer, lod_voxel_distance, Variant::FLOAT, "0,2000,1,or_greater,suffix:m")
