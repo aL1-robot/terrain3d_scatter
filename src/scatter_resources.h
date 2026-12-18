@@ -37,6 +37,12 @@ void scatter_refresh_item_labels(Object *p_owner);
 	T N = D; \
 	void set_##N(T v) { N = v; emit_changed(); } \
 	T get_##N() const { return N; }
+// A setting only an editor tool reads (Generate LODs): saved and undoable like the others, but it doesn't emit
+// `changed`, so editing it doesn't re-scatter.
+#define SC_TOOL_PROP(T, N, D) \
+	T N = D; \
+	void set_##N(T v) { N = v; } \
+	T get_##N() const { return N; }
 
 // D2 / D9: what avoid and attract rules have in common: the target layer and the dropdown of valid targets.
 // Not created directly.
@@ -524,22 +530,24 @@ public:
 	Array get_texture_override_masks() const { return texture_override_masks; }
 	std::vector<Ref<ScatterTextureOverrideMask>> get_rule_masks() const; // valid ones only
 
-	// L1 LOD: settings of "Generate LODs" (nothing happens until it is pressed)
-	SC_PROP(int, lod_mesh_levels, 3)
-	SC_PROP(bool, lod_leaf_reduction, true) // L3: leaf cards: fewer, larger cards instead of the simplifier
-	SC_PROP(float, lod_leaf_pixel_error, 8.f)
-	SC_PROP(float, lod_pixel_error, 1.f)
-	SC_PROP(bool, lod_impostor, true)
-	SC_PROP(float, lod_impostor_distance, 0.f)
-	SC_PROP(int, lod_impostor_views, 12)
-	SC_PROP(int, lod_impostor_resolution, 128)
-	SC_PROP(bool, lod_impostor_hemisphere, true)
-	SC_PROP(float, lod_impostor_inner_shade, 0.35f)
+	// L1 LOD: settings of "Generate LODs" (nothing happens until it is pressed). SC_TOOL_PROP: no `changed`, which
+	// would re-scatter the layer although placement doesn't use them.
+	SC_TOOL_PROP(int, lod_mesh_levels, 3)
+	SC_TOOL_PROP(bool, lod_leaf_reduction, true) // L3: leaf cards: fewer, larger cards instead of the simplifier
+	SC_TOOL_PROP(float, lod_leaf_pixel_error, 8.f)
+	SC_TOOL_PROP(float, lod_pixel_error, 1.f)
+	SC_TOOL_PROP(float, lod_view_distance, 0.f) // how far the generated levels are drawn; 0 = Auto
+	SC_TOOL_PROP(bool, lod_impostor, true)
+	SC_TOOL_PROP(float, lod_impostor_distance, 0.f)
+	SC_TOOL_PROP(int, lod_impostor_views, 12)
+	SC_TOOL_PROP(int, lod_impostor_resolution, 128)
+	SC_TOOL_PROP(bool, lod_impostor_hemisphere, true)
+	SC_TOOL_PROP(float, lod_impostor_inner_shade, 0.35f)
 	// L2 voxel shell: a closed 3D surface textured by the impostor's views, the level before the impostor (off: as before)
-	SC_PROP(bool, lod_voxel, false)
-	SC_PROP(int, lod_voxel_resolution, 32)
-	SC_PROP(float, lod_voxel_distance, 0.f)
-	SC_PROP(bool, lod_compress_textures, true)
+	SC_TOOL_PROP(bool, lod_voxel, false)
+	SC_TOOL_PROP(int, lod_voxel_resolution, 32)
+	SC_TOOL_PROP(float, lod_voxel_distance, 0.f)
+	SC_TOOL_PROP(bool, lod_compress_textures, true)
 	Dictionary generate_lods(Object *p_assets);
 	Dictionary remove_generated_lods(Object *p_assets);
 

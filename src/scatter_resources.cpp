@@ -686,21 +686,29 @@ void ScatterLayer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("make_wind_materials", "terrain_assets"), &ScatterLayer::make_wind_materials, DEFVAL(Variant()));
 	ClassDB::bind_method(D_METHOD("remove_wind_materials", "terrain_assets"), &ScatterLayer::remove_wind_materials, DEFVAL(Variant()));
 
-	ADD_GROUP("LOD", "lod_"); // L1: settings of the Generate LODs button (an editor tool; not used while scattering)
+	// L1: settings of the Generate LODs button (an editor tool; not used while scattering). Top to bottom in the order
+	// the levels take over as the camera moves away: mesh levels, voxel shell, impostor, then where drawing ends.
+	ADD_GROUP("LOD", "lod_");
+	SC_BIND_RANGE(ScatterLayer, lod_pixel_error, Variant::FLOAT, "0.25,20,0.05,or_greater,suffix:px") // every automatic distance
+	ADD_SUBGROUP("1. Mesh levels (close up)", "");
 	SC_BIND_RANGE(ScatterLayer, lod_mesh_levels, Variant::INT, "0,8,1")
 	SC_BIND(ScatterLayer, lod_leaf_reduction, Variant::BOOL)
 	SC_BIND_RANGE(ScatterLayer, lod_leaf_pixel_error, Variant::FLOAT, "1,32,0.5,or_greater,suffix:px")
-	SC_BIND_RANGE(ScatterLayer, lod_pixel_error, Variant::FLOAT, "0.25,20,0.05,or_greater,suffix:px")
+	ADD_SUBGROUP("2. Voxel shell (middle)", "lod_voxel_");
+	SC_BIND(ScatterLayer, lod_voxel, Variant::BOOL)
+	SC_BIND_RANGE(ScatterLayer, lod_voxel_distance, Variant::FLOAT, "0,2000,1,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, lod_voxel_resolution, Variant::INT, "16,128,1")
+	ADD_SUBGROUP("3. Impostor (far)", ""); // no prefix: lod_compress_textures must stay inside (a prefix ends the subgroup at the first name without it)
 	SC_BIND(ScatterLayer, lod_impostor, Variant::BOOL)
 	SC_BIND_RANGE(ScatterLayer, lod_impostor_distance, Variant::FLOAT, "0,2000,1,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, lod_impostor_views, Variant::INT, "4,32,1")
 	SC_BIND_RANGE(ScatterLayer, lod_impostor_resolution, Variant::INT, "32,512,16,suffix:px")
 	SC_BIND(ScatterLayer, lod_impostor_hemisphere, Variant::BOOL)
 	SC_BIND_RANGE(ScatterLayer, lod_impostor_inner_shade, Variant::FLOAT, "0,1,0.01")
-	SC_BIND(ScatterLayer, lod_voxel, Variant::BOOL)
-	SC_BIND_RANGE(ScatterLayer, lod_voxel_resolution, Variant::INT, "16,128,1")
-	SC_BIND_RANGE(ScatterLayer, lod_voxel_distance, Variant::FLOAT, "0,2000,1,or_greater,suffix:m")
-	SC_BIND(ScatterLayer, lod_compress_textures, Variant::BOOL)
+	SC_BIND(ScatterLayer, lod_compress_textures, Variant::BOOL) // the impostor's textures (the voxel shell uses them too)
+	ADD_SUBGROUP("4. End of drawing", "");
+	SC_BIND_RANGE(ScatterLayer, lod_view_distance, Variant::FLOAT, "0,5000,1,or_greater,suffix:m")
+	ADD_SUBGROUP("", "");
 	ClassDB::bind_method(D_METHOD("generate_lods", "terrain_assets"), &ScatterLayer::generate_lods, DEFVAL(Variant()));
 	ClassDB::bind_method(D_METHOD("remove_generated_lods", "terrain_assets"), &ScatterLayer::remove_generated_lods, DEFVAL(Variant()));
 }

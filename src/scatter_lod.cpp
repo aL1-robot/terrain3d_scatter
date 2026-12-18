@@ -847,10 +847,15 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 		orig["last_shadow_lod"] = p_asset->call("get_last_shadow_lod");
 		orig["fade_margin"] = p_asset->call("get_fade_margin");
 	}
-	// how far the asset was drawn: the range of its last LOD
+	// how far the asset was drawn: the range of its last LOD (Terrain3D's default for a mesh without LODs is 128 m)
 	const PackedFloat32Array oranges = orig["ranges"];
 	const int olast = std::min(9, std::max(0, (int)orig["last_lod"]));
-	const float view_end = oranges.size() > olast ? oranges[olast] : 128.f;
+	const float asset_end = oranges.size() > olast ? oranges[olast] : 128.f;
+	// levels may start only before view_end: lod_view_distance when set, else anywhere (Auto draws the asset further
+	// when a level starts beyond its own distance, below), so the user needn't raise the distance in Terrain3D first
+	const float by_hand = p_layer->get_lod_view_distance();
+	const float view_end = by_hand > 0.f ? by_hand : 1e30f;
+	const String no_room = by_hand > 0.f ? String("lod_view_distance is ") + String::num(by_hand, 0) + " m" : String("no LOD slot left");
 
 	int full_tris = 0;
 	const float scale = std::max(0.01f, p_layer->get_scale_max()); // a bigger instance shows its error further away
@@ -929,7 +934,7 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 	Ref<Texture2D> at, nt;
 	const bool add_shell = shell.mesh.is_valid() && shell_dist < view_end && chain.size() < 9;
 	const bool add_imp = want_imp && imp_dist < view_end && chain.size() + (add_shell ? 1 : 0) < 10;
-	if (shell.mesh.is_valid() && !add_shell) shell_note = String("no voxel shell: the asset is only drawn to ") + String::num(view_end, 0) + " m";
+	if (shell.mesh.is_valid() && !add_shell) shell_note = String("no voxel shell: ") + no_room;
 	if (add_shell || add_imp) { // the impostor's textures: the shell is painted with them too
 		const String folder = lod_folder(scene);
 		DirAccess::make_dir_recursive_absolute(folder);
@@ -956,16 +961,17 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 		chain.push_back(impostor_mesh(imp, at, nt, views, hemi, look));
 		parts.push_back(String("impostor (") + String::num(imp_dist, 0) + " m)");
 	} else if (want_imp) {
-		parts.push_back(String("no impostor: the asset is only drawn to ") + String::num(view_end, 0) + " m");
+		parts.push_back(String("no impostor: ") + no_room);
 	}
 	if (!shell_note.is_empty()) parts.push_back(shell_note);
 	if (chain.size() < 2) {
 		memdelete(src);
 		// say what was missing: the mesh levels, and the stand-ins that were off or didn't fit
-		String why = name + String(": nothing to add (too few triangles to simplify");
+		const bool cut = by_hand > 0.f && !levels.empty() && sc::lod_switch_distance(levels.front().error * scale, px) >= by_hand;
+		String why = name + String(": nothing to add (") + (cut ? String("every simplified level starts beyond lod_view_distance, ") + String::num(by_hand, 0) + " m" : String("too few triangles to simplify"));
 		if (!want_imp && !want_voxel) why += override_mat.is_valid() ? ", and no impostor or voxel shell for an asset with a material override" : ", and Lod Impostor and Lod Voxel are off";
-		else why += String(", and no ") + (want_imp && want_voxel ? "impostor or voxel shell" : want_imp ? "impostor" : "voxel shell") + " within its view distance of " + String::num(view_end, 0) + " m";
-		if (!shell_note.is_empty() && !shell_note.contains("view distance") && !shell_note.contains("only drawn")) why += String("; ") + shell_note;
+		else why += String(", and no ") + (want_imp && want_voxel ? "impostor or voxel shell" : want_imp ? "impostor" : "voxel shell") + " that fits (" + no_room + ")";
+		if (!shell_note.is_empty() && !shell_note.contains(no_room)) why += String("; ") + shell_note;
 		res["error"] = why + ")";
 		return res;
 	}
@@ -999,11 +1005,13 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 	p_asset->call("set_scene_file", packed);
 	const int last = (int)chain.size() - 1;
 	for (int k = 0; k < last; k++) p_asset->call("set_lod_range", k, starts[k]);
-	p_asset->call("set_lod_range", last, std::max(view_end, starts.back() + 1.f));
+	// the draw distance: by hand, or Auto: the asset's own when every level starts inside it, else 4x the last start
+	const float draw_end = by_hand > 0.f ? by_hand : (starts.back() < asset_end ? asset_end : 4.f * starts.back());
+	p_asset->call("set_lod_range", last, std::max(draw_end, starts.back() + 1.f));
 	p_asset->call("set_last_lod", last);
 	p_asset->call("set_last_shadow_lod", last); // the impostor faces the light in the shadow pass: its shadow has the right outline
 	p_asset->call("set_fade_margin", std::min(8.f, std::max(0.5f, 0.1f * starts.front())));
-	res["line"] = name + String(": ") + String(" -> ").join(parts);
+	res["line"] = name + String(": ") + String(" -> ").join(parts) + String(", drawn to ") + String::num(std::max(draw_end, starts.back() + 1.f), 0) + " m";
 	if (scatter_wind_has(p_asset)) { // W1: the wind materials go onto the new levels
 		scatter_wind_rebase(p_asset);
 		res["line"] = String(res["line"]) + " (wind materials kept)";

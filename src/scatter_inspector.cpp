@@ -204,6 +204,15 @@ std::vector<ScatterWarning> scatter_layer_warnings(const ScatterLayer *p_layer, 
 		w.push_back({ "", "Another layer is isolated, so this layer is hidden in the editor (its instances are cleared until Isolate is off)." });
 	}
 
+	// LOD: a voxel shell or impostor distance set by hand beyond where the asset stops being drawn is left out
+	if (const float end = p_layer->get_lod_view_distance(); end > 0.f) {
+		PackedStringArray beyond;
+		if (p_layer->get_lod_voxel() && p_layer->get_lod_voxel_distance() >= end) beyond.push_back(String("the voxel shell (") + String::num(p_layer->get_lod_voxel_distance(), 0) + " m)");
+		if (p_layer->get_lod_impostor() && p_layer->get_lod_impostor_distance() >= end) beyond.push_back(String("the impostor (") + String::num(p_layer->get_lod_impostor_distance(), 0) + " m)");
+		if (!beyond.is_empty())
+			w.push_back({ "lod_view_distance", String(" and ").join(beyond) + " would start beyond lod_view_distance (" + String::num(end, 0) + " m), where the whole asset stops being drawn, so Generate LODs leaves " + (beyond.size() > 1 ? "them" : "it") + " out. Set lod_view_distance beyond " + (beyond.size() > 1 ? "them" : "it") + ", or 0 for Auto." });
+	}
+
 	// meshes
 	const PackedInt32Array ids = p_layer->get_mesh_ids();
 	if (ids.is_empty()) {
@@ -636,8 +645,8 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		return true;
 	}
 	if (!Object::cast_to<ScatterLayer>(p_object)) return false;
-	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid", "attract", "ignore_soft_rules", "height_curve_to", "variant_weights", "ground_paint" };
-	if (p_name == "lod_mesh_levels") { // L1: the Generate LODs row at the top of the LOD group
+	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid", "attract", "ignore_soft_rules", "height_curve_to", "variant_weights", "ground_paint", "lod_view_distance" };
+	if (p_name == "lod_pixel_error") { // L1: the Generate LODs row at the top of the LOD group
 		ScatterLodTools *t = memnew(ScatterLodTools);
 		t->setup(Object::cast_to<ScatterLayer>(p_object));
 		add_custom_control(t);
