@@ -964,19 +964,19 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 		w.push_back(String("Isolate is on (") + String(", ").join(isolated) + "): only isolated layers are scattered, the other layers' instances are cleared until you turn Isolate off. Turn it off before saving the terrain.");
 	}
 	if (paused) w.push_back("pause_updates is on: edits are not re-scattered until you turn it off. Use scatter_all_now to scatter manually.");
-	{ // texture rules
+	{ // texture overrides
 		int enabled = 0, no_texture = 0;
-		for (int i = 0; i < texture_rules.size(); i++) {
-			const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)texture_rules[i]);
+		for (int i = 0; i < texture_overrides.size(); i++) {
+			const ScatterTextureOverride *r = Object::cast_to<ScatterTextureOverride>((Object *)texture_overrides[i]);
 			if (!r || !r->get_enabled()) continue;
 			enabled++;
 			if (r->get_texture() < 0 || r->get_texture() > 31) no_texture++;
 		}
-		if (enabled > 0 && !terrain_changes) w.push_back("texture_rules need terrain_changes on (Terrain changes group): the rules write into the terrain's control map like paint does.");
-		if (no_texture > 0) w.push_back(String::num_int64(no_texture) + " texture rule(s) have no texture picked, so they do nothing. Pick one in each rule's texture grid.");
-		if (live.unbaked && terrain_changes) w.push_back(String(live.bake_running ? "Texture rules are being baked." : "Texture rules changed and are not baked yet: the editor shows them live, but the terrain data, the game and layers' texture filters and rule masks still have the last bake. Press Bake texture rules (top of texture_rules) when you're done."));
-		// layers' texture rule masks that name no enabled rule: an "Only here" mask then places nothing
-		const PackedStringArray names = get_texture_rule_names();
+		if (enabled > 0 && !terrain_changes) w.push_back("texture_overrides need terrain_changes on (Terrain changes group): the overrides write into the terrain's control map like paint does.");
+		if (no_texture > 0) w.push_back(String::num_int64(no_texture) + " texture override(s) have no texture picked, so they do nothing. Pick one in each override's texture grid.");
+		if (live.unbaked && terrain_changes) w.push_back(String(live.bake_running ? "Texture overrides are being baked." : "Texture overrides changed and are not baked yet: the editor shows them live, but the terrain data, the game and layers' texture filters and override masks still have the last bake. Press Bake texture overrides (top of texture_overrides) when you're done."));
+		// layers' texture override masks that name no enabled rule: an "Only here" mask then places nothing
+		const PackedStringArray names = get_texture_override_names();
 		PackedStringArray missing;
 		auto scan = [&](const Ref<ScatterProfile> &p) {
 			if (p.is_null()) return;
@@ -984,9 +984,9 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 			for (int i = 0; i < ls.size(); i++) {
 				const ScatterLayer *l = Object::cast_to<ScatterLayer>((Object *)ls[i]);
 				if (!l || !l->get_enabled()) continue;
-				for (const Ref<ScatterTextureRuleMask> &m : l->get_rule_masks()) {
-					const String what = String("'") + l->get_layer_name() + "' (" + (m->get_rule_name().is_empty() ? String("no rule picked") : m->get_rule_name()) + ")";
-					if (!names.has(m->get_rule_name()) && !missing.has(what)) missing.push_back(what);
+				for (const Ref<ScatterTextureOverrideMask> &m : l->get_rule_masks()) {
+					const String what = String("'") + l->get_layer_name() + "' (" + (m->get_override_name().is_empty() ? String("none picked") : m->get_override_name()) + ")";
+					if (!names.has(m->get_override_name()) && !missing.has(what)) missing.push_back(what);
 				}
 			}
 		};
@@ -994,7 +994,7 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 		if (is_inside_tree())
 			for (TerrainArea *v : find_shapes()) scan(v->get_profile());
 		if (!missing.is_empty())
-			w.push_back(String("Texture rule masks of layer(s) ") + String(", ").join(missing) + " name no enabled texture rule of this node with a texture: an \"Only here\" mask then places nothing, a \"Never here\" mask does nothing. Pick a rule in the mask's rule_name.");
+			w.push_back(String("Texture override masks of layer(s) ") + String(", ").join(missing) + " name no enabled texture override of this node with a texture: an \"Only here\" mask then places nothing, a \"Never here\" mask does nothing. Pick one in the mask's override_name.");
 	}
 	if ((!delta.empty() || !paint.empty() || !color.empty()) && get_delta_path().is_empty()) {
 		w.push_back("This node changed the terrain, but the terrain data has no directory yet, so the record of those changes (needed to move or remove them later) cannot be saved. Save the terrain data to a directory.");
@@ -1077,7 +1077,7 @@ void TerrainScatter::resync_watchers() {
 			if (l.is_null()) continue;
 			add(l.ptr());
 			for (const Ref<ScatterRule> &r : l->get_rules()) add(r.ptr());
-			for (const Ref<ScatterTextureRuleMask> &m : l->get_rule_masks()) add(m.ptr());
+			for (const Ref<ScatterTextureOverrideMask> &m : l->get_rule_masks()) add(m.ptr());
 		}
 	};
 	add_profile(profile);
@@ -1110,7 +1110,7 @@ void TerrainScatter::on_settings_changed() {
 	// First, whatever the change: a rule or layer just added (to a streamed layer too) must be listened to, or editing
 	// it later changes nothing until the scene is reopened.
 	resync_watchers();
-	if (!is_read_only()) data_version = wanted_data_version(); // a texture rule mask added or removed
+	if (!is_read_only()) data_version = wanted_data_version(); // a texture override mask added or removed
 	refresh_warnings();
 	if (settings_change_is_stream_only()) { // S2: only streamed layers (and streamed ones that follow them) changed
 		if (debug_log) UtilityFunctions::print("TerrainScatter: only streamed layers changed; the stored layers are left as they are.");
@@ -1213,7 +1213,7 @@ void TerrainScatter::mark_dirty_all(const char *p_reason) {
 	for (const auto &kv : terrain_delta().cells) dirty.insert(kv.first); // F1: a change outside today's volumes is taken back
 	for (const auto &kv : terrain_paint().cells) dirty.insert(kv.first); // D2: the same for paint
 	for (const auto &kv : terrain_color().cells) dirty.insert(kv.first); // E1
-	// texture rules are redone when they change (mark_rules_dirty), not on every layer change; switched off (terrain
+	// texture overrides are redone when they change (mark_rules_dirty), not on every layer change; switched off (terrain
 	// changes off, no rule left) they are taken back here
 	if (!rules_active())
 		for (const auto &kv : paint.rule_cells) dirty.insert(kv.first);
@@ -1481,9 +1481,9 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		for (int k = 0; k < L.allowed_textures.size(); k++) p.allowed_tex.push_back(L.allowed_textures[k]);
 		for (int k = 0; k < L.forbidden_textures.size(); k++) p.forbidden_tex.push_back(L.forbidden_textures[k]);
 		p.tex_min_weight = L.texture_min_weight;
-		for (const Ref<ScatterTextureRuleMask> &m : L.get_rule_masks()) {
+		for (const Ref<ScatterTextureOverrideMask> &m : L.get_rule_masks()) {
 			sc::RuleMaskRef r;
-			r.group = mask_group(snap, m->get_rule_name());
+			r.group = mask_group(snap, m->get_override_name());
 			r.exclude = m->get_mode() == 1;
 			r.min_weight = m->get_min_weight();
 			p.rule_masks.push_back(r);
@@ -2211,7 +2211,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	snap->terrain.vertex_spacing = snap->vertex_spacing;
 	Variant assets_v = terrain->call("get_assets");
 	Object *assets = assets_v;
-	{ // texture rule masks: which names layers can use (mask_group)
+	{ // texture override masks: which names layers can use (mask_group)
 		rule_name_set.clear();
 		for (const String &n : baked_rule_names()) rule_name_set.insert(n); // layers see the last bake
 
@@ -2338,7 +2338,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 
 	if (p_with_terrain && stream_build) {
 		build_stream_terrain(*snap, data); // S1: the terrain as it is now (scatter_stream.cpp)
-		// texture rule masks of streamed layers: worked out on the finished terrain (the rule words themselves are
+		// texture override masks of streamed layers: worked out on the finished terrain (the rule words themselves are
 		// already in its control map), with their own cache
 		// (only when a streamed layer, or a layer it keeps clear of or near, directly or through others, has masks)
 		bool masks_streamed = false;
@@ -2386,7 +2386,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		std::vector<TerrainArea *> sculpts; // E1
 		if (terrain_changes_seen()) sculpts = find_sculpts();
 		snap->own_sculpt = !sculpts.empty();
-		// texture rules: the layers' texture filters see the rule textures like your own painting (only worked into
+		// texture overrides: the layers' texture filters see the rule textures like your own painting (only worked into
 		// the snapshot's copy of the control map when a layer has a texture filter)
 		const bool rules = rules_active();
 		bool rules_to_layers = false;
@@ -2453,7 +2453,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 // parameters. Equal keys mean equal results, so cells, batches and later edits share them through layer_cache.
 void TerrainScatter::assign_cache_keys(Snapshot &r_snap) {
 	// heights and holes for every layer; the texture fields only from the first layer with a texture filter on (they
-	// hold what texture rules and paint wrote, which changes on every rule edit while no other layer reads it)
+	// hold what texture overrides and paint wrote, which changes on every rule edit while no other layer reads it)
 	const uint64_t terrain_hash = sc::hash_terrain(r_snap.terrain, false);
 	uint64_t texture_hash = 0; // worked out once, when a layer needs it
 	auto textures = [&]() {
@@ -2493,7 +2493,7 @@ void TerrainScatter::assign_cache_keys(Snapshot &r_snap) {
 				chain = sc::splitmix64(chain ^ textures());
 				tex_in = true;
 			}
-			if (!masks_in && !L.rule_masks.empty()) { // texture rule masks: the rules and the ground they were worked out on
+			if (!masks_in && !L.rule_masks.empty()) { // texture override masks: the rules and the ground they were worked out on
 				chain = sc::splitmix64(chain ^ r_snap.rule_mask_hash ^ 0x6D61736Bu);
 				masks_in = true;
 			}
@@ -2742,9 +2742,9 @@ void TerrainScatter::scatter_all_impl(bool p_confirmed) {
 	// F1 / D2: cells that hold a terrain change or paint of this node, so changes outside today's shapes are taken back
 	for (const auto &kv : terrain_delta().cells) want.insert(kv.first);
 	for (const auto &kv : terrain_paint().cells) want.insert(kv.first);
-	for (const auto &kv : paint.rule_cells) want.insert(kv.first); // texture rules (taken back if they are off)
+	for (const auto &kv : paint.rule_cells) want.insert(kv.first); // texture overrides (taken back if they are off)
 	for (const auto &kv : terrain_color().cells) want.insert(kv.first);
-	if (rules_active()) { // texture rules cover every region
+	if (rules_active()) { // texture overrides cover every region
 		for (int i = 0; i < locs.size(); i++) {
 			const Vector2i l = locs[i];
 			for (int cz = 0; cz < rc; cz++)
@@ -2924,7 +2924,7 @@ void TerrainScatter::clear_all() {
 	}
 	if (terrain_writes_allowed() && !terrain_paint().empty()) { // D2
 		const int rs = (int)(int64_t)terrain->call("get_region_size");
-		std::set<std::pair<int, int>> keys; // paint and texture rules
+		std::set<std::pair<int, int>> keys; // paint and texture overrides
 		paint.cell_keys(keys);
 		for (const auto &k : keys) queue_paint_cell(k.first, k.second, nullptr, nullptr, rs);
 	}
@@ -3058,7 +3058,7 @@ void TerrainScatter::remove_scattered(Object *p_terrain) {
 		const int rs = (int)(int64_t)p_terrain->call("get_region_size");
 		std::set<std::pair<int, int>> cells, painted;
 		for (const auto &kv : delta.cells) cells.insert(kv.first);
-		paint.cell_keys(painted); // paint and texture rules
+		paint.cell_keys(painted); // paint and texture overrides
 		for (const auto &k : cells) write_delta_cell(k.first, k.second, zeros.data(), rs);
 		for (const auto &k : painted) queue_paint_cell(k.first, k.second, nullptr, nullptr, rs);
 		std::set<std::pair<int, int>> colored; // E1
@@ -3117,7 +3117,7 @@ void TerrainScatter::clear_area(const AABB &p_area) {
 }
 
 void TerrainScatter::on_maps_edited(const AABB &p_area) {
-	if (live.installed) { // live texture rules: sculpting or painting by hand
+	if (live.installed) { // live texture overrides: sculpting or painting by hand
 		Object *t = get_terrain();
 		if (t) {
 			const float size = (float)(double)t->call("get_region_size") * (float)(double)t->call("get_vertex_spacing");
@@ -3155,7 +3155,7 @@ void TerrainScatter::on_maps_edited(const AABB &p_area) {
 		if (b.size != Vector3() && x && z) mark_cells_dirty(cells_of(b), "terrain sculpted under a sculpt area");
 	}
 	mark_dependents(p_area);
-	if (rules_active()) { // texture rules follow the new ground (slopes and hollows look a little way around)
+	if (rules_active()) { // texture overrides follow the new ground (slopes and hollows look a little way around)
 		Object *terrain = get_terrain();
 		const float vs = terrain ? (float)(double)terrain->call("get_vertex_spacing") : 1.f;
 		const std::set<std::pair<int, int>> cells = cells_of(p_area.grow(build_rule_set(terrain).shape_reach() + 2.f * vs));
@@ -3174,7 +3174,7 @@ void TerrainScatter::on_maps_edited(const AABB &p_area) {
 }
 
 // ------------------------------------------------------------------ batches
-// texture rules: this cell's part of its region's rule words (none when the rules are off)
+// texture overrides: this cell's part of its region's rule words (none when the rules are off)
 void TerrainScatter::copy_rule_words(const Snapshot &p_snap, CellParts &r_out) {
 	if (p_snap.rule_words.empty()) return;
 	const int n = sc::PaintStore::N, per = p_snap.region_size / n;
@@ -3192,7 +3192,7 @@ void TerrainScatter::run_job(int p_index) {
 	out.cx = b->cells[p_index].x;
 	out.cz = b->cells[p_index].y;
 	if (b->stale && b->stale[p_index].load(std::memory_order_relaxed)) return; // A1.5: a newer change will redo this cell
-	if (b->rules_only[p_index]) { // texture rules changed, nothing else: only this cell's rule words
+	if (b->rules_only[p_index]) { // texture overrides changed, nothing else: only this cell's rule words
 		out.rules_only = true;
 		copy_rule_words(*b->snap, out);
 		return;
@@ -3571,8 +3571,8 @@ void TerrainScatter::_process(double p_delta) {
 		connect_volumes(); // pick up volumes added later
 		track_volumes(); // refresh footprints, notice removed / returned volumes
 		refresh_all_warnings();
-		// texture rules start from the material's autoshader: a change shows live and waits for Bake like a rule edit
-		if (!texture_rules.is_empty() || !baked_texture_rules.is_empty()) update_rules_baked_state();
+		// texture overrides start from the material's autoshader: a change shows live and waits for Bake like a rule edit
+		if (!texture_overrides.is_empty() || !baked_texture_overrides.is_empty()) update_rules_baked_state();
 	}
 	if (Engine::get_singleton()->is_editor_hint()) live_rules_process(p_delta);
 	process_removals(); // N1
@@ -3581,7 +3581,7 @@ void TerrainScatter::_process(double p_delta) {
 	if ((!dirty.empty() || !rule_dirty.empty()) && auto_update && !paused && !sculpt_live_id) { // E1: not while a stroke is being painted
 		dirty_timer -= (float)p_delta;
 		if (dirty_timer <= 0.f) {
-			// texture rules only: a cell that is dirty for another reason too, or holds this node's paint (painted over the
+			// texture overrides only: a cell that is dirty for another reason too, or holds this node's paint (painted over the
 			// rule words, so it is worked out again with them), is done in full; the others only get their rule words
 			std::vector<std::pair<int, int>> rule_cells;
 			if (!rule_dirty.empty()) {
@@ -3592,7 +3592,7 @@ void TerrainScatter::_process(double p_delta) {
 					else rule_cells.push_back(c);
 				}
 				rule_dirty.clear();
-				if (debug_log && !rule_cells.empty()) UtilityFunctions::print("TerrainScatter '", get_name(), "': ", (int64_t)rule_cells.size(), " cell(s) get their texture rules repainted only (no layer is placed again).");
+				if (debug_log && !rule_cells.empty()) UtilityFunctions::print("TerrainScatter '", get_name(), "': ", (int64_t)rule_cells.size(), " cell(s) get their texture overrides repainted only (no layer is placed again).");
 			}
 			const bool dragging = !dirty.empty() && preview_while_dragging && change_streak >= DRAG_MIN_STREAK && (now_usec - last_change_usec) < DRAG_WINDOW_USEC;
 			cascade_dirty(dirty); // D7: later nodes whose rules point at this node redo these cells too
@@ -3990,7 +3990,7 @@ void TerrainScatter::end_recording(const String &p_suffix) {
 			const sc::PaintCell *pc = p_store.find(kv.first.first, kv.first.second);
 			after.had = pc != nullptr;
 			if (pc) after.cell = *pc;
-			const sc::RuleCell *rc = p_store.find_rule(kv.first.first, kv.first.second); // texture rules
+			const sc::RuleCell *rc = p_store.find_rule(kv.first.first, kv.first.second); // texture overrides
 			after.had_rule = rc != nullptr;
 			if (rc) after.rule = *rc;
 			r_before[kv.first] = std::move(kv.second);
@@ -4083,7 +4083,7 @@ void TerrainScatter::_apply_undo_snapshot(int64_t p_id, bool p_use_after) {
 			px[kv.first] = &kv.second.pixels;
 			if (kv.second.had) r_store.cells[kv.first] = kv.second.cell;
 			else r_store.cells.erase(kv.first);
-			if (kv.second.had_rule) r_store.rule_cells[kv.first] = kv.second.rule; // texture rules
+			if (kv.second.had_rule) r_store.rule_cells[kv.first] = kv.second.rule; // texture overrides
 			else r_store.rule_cells.erase(kv.first);
 		}
 		write_control_cells(terrain, px, p_color);
@@ -4491,7 +4491,7 @@ void TerrainScatter::load_paint() {
 			paint = sc::PaintStore();
 		}
 	}
-	// texture rules: "SCTR", version, size of the record, then the record compressed (zstd)
+	// texture overrides: "SCTR", version, size of the record, then the record compressed (zstd)
 	const String rpath = get_rules_path();
 	if (rpath.is_empty() || !FileAccess::file_exists(rpath)) return;
 	const PackedByteArray rb = FileAccess::get_file_as_bytes(rpath);
@@ -4507,7 +4507,7 @@ void TerrainScatter::load_paint() {
 		}
 	}
 	if (!ok && !note_newer_file(raw, "SCTR", rpath)) {
-		UtilityFunctions::push_warning(String("TerrainScatter: could not read the texture-rule record '") + rpath + "'. Textures the rules wrote stay in the terrain as if you had painted them.");
+		UtilityFunctions::push_warning(String("TerrainScatter: could not read the texture-override record '") + rpath + "'. Textures the overrides wrote stay in the terrain as if you had painted them.");
 		paint.rule_cells.clear();
 	}
 }
@@ -4518,7 +4518,7 @@ void TerrainScatter::save_paint() {
 	if (!file_flush) return; // N1: kept in memory until the scene (and with it the terrain) is saved: flush_data_files
 	const String path = get_paint_path();
 	if (path.is_empty()) return; // the delta's warning covers it
-	const String rpath = get_rules_path(); // texture rules: their own file, compressed (a whole terrain's worth)
+	const String rpath = get_rules_path(); // texture overrides: their own file, compressed (a whole terrain's worth)
 	if (paint.rule_cells.empty()) {
 		if (FileAccess::file_exists(rpath)) DirAccess::remove_absolute(rpath);
 	} else {
@@ -4536,7 +4536,7 @@ void TerrainScatter::save_paint() {
 		DirAccess::make_dir_recursive_absolute(rpath.get_base_dir());
 		Ref<FileAccess> f = FileAccess::open(rpath, FileAccess::WRITE);
 		if (f.is_null()) {
-			UtilityFunctions::push_warning(String("TerrainScatter: could not write the texture-rule record '") + rpath + "'.");
+			UtilityFunctions::push_warning(String("TerrainScatter: could not write the texture-override record '") + rpath + "'.");
 			return;
 		}
 		f->store_buffer(out);
@@ -4576,7 +4576,7 @@ void TerrainScatter::queue_paint_cell(int p_cx, int p_cz, const int *p_tex, cons
 	if (p_tex)
 		for (int k = 0; k < sc::PaintStore::PIXELS && !any; k++) any = p_tex[k] >= 0;
 	const bool patch = p_mask && !p_mask->empty(); // E1
-	bool rule = false; // texture rules
+	bool rule = false; // texture overrides
 	if (p_rule && p_rule->size() == (size_t)sc::PaintStore::PIXELS)
 		for (int k = 0; k < sc::PaintStore::PIXELS && !rule; k++) rule = (*p_rule)[k] != sc::ctl::RULE_NONE;
 	if (!any && !patch && !rule && !paint.find(p_cx, p_cz) && !paint.find_rule(p_cx, p_cz)) return; // nothing to paint, nothing to take back
@@ -4613,8 +4613,8 @@ TerrainScatter::AutoShade TerrainScatter::get_autoshade(Object *p_terrain) {
 	return r;
 }
 
-// ------------------------------------------------------------------ texture rules
-// A stack of ScatterTextureRule over Terrain3D's autoshader (core/texture_rules.h). Worked out per region when a snapshot
+// ------------------------------------------------------------------ texture overrides
+// A stack of ScatterTextureOverride over Terrain3D's autoshader (core/texture_rules.h). Worked out per region when a snapshot
 // is built, kept by content (the rules, the region's and its neighbours' heights and holes, the paths and protect areas),
 // so only regions whose ground or rules changed are redone. Each cell then writes its part with the paint (apply_cell),
 // on autoshaded pixels only. Written in the editor only, like every terrain change: a game draws what was saved (and works
@@ -4625,7 +4625,7 @@ bool TerrainScatter::rules_reach_layers() const {
 		const Array ls = p->get_layers();
 		for (int i = 0; i < ls.size(); i++) {
 			const ScatterLayer *l = Object::cast_to<ScatterLayer>((Object *)ls[i]);
-			if (l && (!l->get_allowed_textures().is_empty() || !l->get_forbidden_textures().is_empty() || !l->get_texture_rule_masks().is_empty())) return true;
+			if (l && (!l->get_allowed_textures().is_empty() || !l->get_forbidden_textures().is_empty() || !l->get_texture_override_masks().is_empty())) return true;
 		}
 		return false;
 	};
@@ -4650,14 +4650,14 @@ bool TerrainScatter::rules_reach_layers() const {
 
 bool TerrainScatter::rules_active() {
 	if (!terrain_changes_seen()) return false;
-	for (int i = 0; i < baked_texture_rules.size(); i++) {
-		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)baked_texture_rules[i]);
+	for (int i = 0; i < baked_texture_overrides.size(); i++) {
+		const ScatterTextureOverride *r = Object::cast_to<ScatterTextureOverride>((Object *)baked_texture_overrides[i]);
 		if (r && r->get_enabled() && r->get_texture() >= 0 && r->get_texture() < 32) return true;
 	}
 	return false;
 }
 
-PackedStringArray TerrainScatter::get_texture_rule_names() const {
+PackedStringArray TerrainScatter::get_texture_override_names() const {
 	Object *terrain = get_terrain();
 	Object *assets = nullptr;
 	if (terrain) {
@@ -4665,8 +4665,8 @@ PackedStringArray TerrainScatter::get_texture_rule_names() const {
 		assets = a;
 	}
 	PackedStringArray out;
-	for (int i = 0; i < texture_rules.size(); i++) {
-		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)texture_rules[i]);
+	for (int i = 0; i < texture_overrides.size(); i++) {
+		const ScatterTextureOverride *r = Object::cast_to<ScatterTextureOverride>((Object *)texture_overrides[i]);
 		if (!r || !r->get_enabled() || r->get_texture() < 0 || r->get_texture() > 31) continue;
 		const String n = r->mask_name(assets);
 		if (!out.has(n)) out.push_back(n);
@@ -4682,8 +4682,8 @@ std::vector<String> TerrainScatter::baked_rule_names() const {
 		assets = a;
 	}
 	std::vector<String> out;
-	for (int i = 0; i < baked_texture_rules.size(); i++) {
-		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)baked_texture_rules[i]);
+	for (int i = 0; i < baked_texture_overrides.size(); i++) {
+		const ScatterTextureOverride *r = Object::cast_to<ScatterTextureOverride>((Object *)baked_texture_overrides[i]);
 		if (!r || !r->get_enabled() || r->get_texture() < 0 || r->get_texture() > 31) continue;
 		const String n = r->mask_name(assets);
 		if (std::find(out.begin(), out.end(), n) == out.end()) out.push_back(n);
@@ -4719,8 +4719,8 @@ sc::TextureRuleSet TerrainScatter::build_rule_set(Object *p_terrain, const std::
 		set.auto_base = as.base;
 		set.auto_over = as.over;
 	}
-	for (int i = 0; i < baked_texture_rules.size(); i++) { // what is written is always the last bake
-		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)baked_texture_rules[i]);
+	for (int i = 0; i < baked_texture_overrides.size(); i++) { // what is written is always the last bake
+		const ScatterTextureOverride *r = Object::cast_to<ScatterTextureOverride>((Object *)baked_texture_overrides[i]);
 		if (!r || !r->get_enabled() || r->get_texture() < 0 || r->get_texture() > 31) continue;
 		sc::TextureRule t;
 		scatter_core_rule(r, t);
@@ -4793,7 +4793,7 @@ void TerrainScatter::build_rule_words(Snapshot &r_snap, Object *p_terrain, std::
 		rule_job_snap = &r_snap;
 		rule_job_out.assign(todo.size(), nullptr);
 		rule_job_masks.assign(todo.size(), nullptr);
-		const int64_t gid = WorkerThreadPool::get_singleton()->add_group_task(callable_mp(this, &TerrainScatter::run_rule_region), (int)todo.size(), -1, true, "TerrainScatter texture rules");
+		const int64_t gid = WorkerThreadPool::get_singleton()->add_group_task(callable_mp(this, &TerrainScatter::run_rule_region), (int)todo.size(), -1, true, "TerrainScatter texture overrides");
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(gid);
 		for (size_t i = 0; i < todo.size(); i++) next[todo[i]] = { keys[i], rule_job_out[i], rule_job_masks[i] };
 		rule_jobs.clear();
@@ -4801,11 +4801,11 @@ void TerrainScatter::build_rule_words(Snapshot &r_snap, Object *p_terrain, std::
 		rule_job_masks.clear();
 		rule_job_set = nullptr;
 		rule_job_snap = nullptr;
-		if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': texture rules worked out for ", (int64_t)todo.size(), " region(s) in ", (Time::get_singleton()->get_ticks_usec() - t0) / 1000.0, " ms (", (int64_t)(ground.size() - todo.size()), " unchanged).");
+		if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': texture overrides worked out for ", (int64_t)todo.size(), " region(s) in ", (Time::get_singleton()->get_ticks_usec() - t0) / 1000.0, " ms (", (int64_t)(ground.size() - todo.size()), " unchanged).");
 	}
 	r_cache = std::move(next);
 	for (const auto &kv : r_cache) r_snap.rule_words[kv.first] = kv.second.words;
-	if (set.groups > 0) { // the layers' texture rule masks read this
+	if (set.groups > 0) { // the layers' texture override masks read this
 		sc::Hasher mh; // every region's key covers the rules (with their groups), paths, protect areas and ground
 		for (const auto &kv : r_cache) {
 			mh.i(kv.first.first);
@@ -4824,8 +4824,8 @@ void TerrainScatter::build_rule_words(Snapshot &r_snap, Object *p_terrain, std::
 	}
 }
 
-void TerrainScatter::set_texture_rules(const Array &p_rules) {
-	texture_rules = p_rules;
+void TerrainScatter::set_texture_overrides(const Array &p_rules) {
+	texture_overrides = scatter_upgrade_overrides(p_rules); // old scenes: ScatterTextureRule -> ScatterTextureOverride
 	connect_rules();
 	on_rules_changed();
 }
@@ -4836,8 +4836,8 @@ void TerrainScatter::connect_rules() {
 	for (Ref<Resource> &r : rule_watched)
 		if (r.is_valid() && r->is_connected("changed", cb)) r->disconnect("changed", cb);
 	rule_watched.clear();
-	for (int i = 0; i < texture_rules.size(); i++) {
-		Ref<Resource> r = texture_rules[i];
+	for (int i = 0; i < texture_overrides.size(); i++) {
+		Ref<Resource> r = texture_overrides[i];
 		if (r.is_null() || r->is_connected("changed", cb)) continue;
 		r->connect("changed", cb);
 		rule_watched.push_back(r);
@@ -4874,10 +4874,10 @@ void TerrainScatter::mark_rules_dirty(const char *p_reason) {
 	}
 	if (was_empty) dirty_timer = SETTINGS_THROTTLE_SEC;
 	else dirty_timer = std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
-	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': ", p_reason, ", ", (int64_t)(rule_dirty.size() - before), " cell(s) newly marked for texture rules.");
+	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': ", p_reason, ", ", (int64_t)(rule_dirty.size() - before), " cell(s) newly marked for texture overrides.");
 }
 
-// The data version this node's saved data needs (plugin_version.h): a scene without texture rules stays readable and
+// The data version this node's saved data needs (plugin_version.h): a scene without texture overrides stays readable and
 // editable by the plugin versions before them.
 int TerrainScatter::wanted_data_version() const {
 	auto masks = [](const Ref<ScatterProfile> &p) {
@@ -4885,7 +4885,7 @@ int TerrainScatter::wanted_data_version() const {
 		const Array ls = p->get_layers();
 		for (int i = 0; i < ls.size(); i++) {
 			const ScatterLayer *l = Object::cast_to<ScatterLayer>((Object *)ls[i]);
-			if (l && !l->get_texture_rule_masks().is_empty()) return true;
+			if (l && !l->get_texture_override_masks().is_empty()) return true;
 		}
 		return false;
 	};
@@ -4894,8 +4894,8 @@ int TerrainScatter::wanted_data_version() const {
 		for (TerrainArea *v : find_shapes()) uses_masks = uses_masks || masks(v->get_profile());
 		for (TerrainPath *pth : find_paths()) uses_masks = uses_masks || masks(pth->get_profile());
 	}
-	// layers' texture rule masks: an older plugin would scatter those layers everywhere and write that
-	if (uses_masks || !texture_rules.is_empty() || !baked_texture_rules.is_empty() || !paint.rule_cells.empty()) return T3DS_DATA_VERSION;
+	// layers' texture override masks: an older plugin would scatter those layers everywhere and write that
+	if (uses_masks || !texture_overrides.is_empty() || !baked_texture_overrides.is_empty() || !paint.rule_cells.empty()) return T3DS_DATA_VERSION;
 	return T3DS_DATA_VERSION_NO_RULES;
 }
 
@@ -4938,7 +4938,7 @@ void TerrainScatter::flush_controls(Object *p_terrain) {
 				const sc::PaintCell *pc = paint.find(j.cx, j.cz);
 				u.had = pc != nullptr;
 				if (pc) u.cell = *pc;
-				const sc::RuleCell *rc = paint.find_rule(j.cx, j.cz); // texture rules
+				const sc::RuleCell *rc = paint.find_rule(j.cx, j.cz); // texture overrides
 				u.had_rule = rc != nullptr;
 				if (rc) u.rule = *rc;
 				recorder.paint_before[cell] = std::move(u);
@@ -4953,7 +4953,7 @@ void TerrainScatter::flush_controls(Object *p_terrain) {
 					uint32_t under = paint.base_word(j.cx, j.cz, k, cur[k]);
 					if (!j.mask.empty()) under = (under & ~j.mask[k]) | (j.bits[k] & j.mask[k]); // E1
 					if (!sc::ctl::is_auto(under)) continue;
-					if (!j.rule.empty() && j.rule[k] != sc::ctl::RULE_NONE) continue; // a texture rule takes it out of the autoshader
+					if (!j.rule.empty() && j.rule[k] != sc::ctl::RULE_NONE) continue; // a texture override takes it out of the autoshader
 					if (!hh) {
 						Ref<Image> hm = region->call("get_height_map");
 						if (hm.is_null() || hm->get_format() != Image::FORMAT_RF || hm->get_width() != rs) break;
@@ -5002,7 +5002,7 @@ void TerrainScatter::flush_controls(Object *p_terrain) {
 			locs.insert({ l.x, l.y });
 		}
 		if (!hole_regions.empty()) update_collision(p_terrain, hole_regions);
-		live_rules_regions_changed(locs, false); // live texture rules: which pixels they may draw on
+		live_rules_regions_changed(locs, false); // live texture overrides: which pixels they may draw on
 	}
 }
 
@@ -5063,7 +5063,7 @@ void TerrainScatter::write_control_cells(Object *p_terrain, const std::map<std::
 }
 
 PackedByteArray TerrainScatter::_get_paint_data() const {
-	const std::string raw = paint.serialize_all(); // paint and texture rules
+	const std::string raw = paint.serialize_all(); // paint and texture overrides
 	PackedByteArray bytes;
 	bytes.resize((int64_t)raw.size());
 	memcpy(bytes.ptrw(), raw.data(), raw.size());
@@ -5290,20 +5290,23 @@ void TerrainScatter::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile", PROPERTY_HINT_RESOURCE_TYPE, "ScatterProfile", PROPERTY_USAGE_NONE), "set_profile", "get_profile");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_update"), "set_auto_update", "get_auto_update");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "scatter_on_ready"), "set_scatter_on_ready", "get_scatter_on_ready");
-	ClassDB::bind_method(D_METHOD("set_texture_rules", "rules"), &TerrainScatter::set_texture_rules);
-	ClassDB::bind_method(D_METHOD("get_texture_rules"), &TerrainScatter::get_texture_rules);
-	ClassDB::bind_method(D_METHOD("get_texture_rule_names"), &TerrainScatter::get_texture_rule_names);
-	ClassDB::bind_method(D_METHOD("set_baked_texture_rules", "rules"), &TerrainScatter::set_baked_texture_rules);
-	ClassDB::bind_method(D_METHOD("get_baked_texture_rules"), &TerrainScatter::get_baked_texture_rules);
+	ClassDB::bind_method(D_METHOD("set_texture_overrides", "overrides"), &TerrainScatter::set_texture_overrides);
+	ClassDB::bind_method(D_METHOD("get_texture_overrides"), &TerrainScatter::get_texture_overrides);
+	ClassDB::bind_method(D_METHOD("get_texture_override_names"), &TerrainScatter::get_texture_override_names);
+	ClassDB::bind_method(D_METHOD("set_baked_texture_overrides", "overrides"), &TerrainScatter::set_baked_texture_overrides);
+	ClassDB::bind_method(D_METHOD("get_baked_texture_overrides"), &TerrainScatter::get_baked_texture_overrides);
 	ClassDB::bind_method(D_METHOD("set_baked_autoshade", "values"), &TerrainScatter::set_baked_autoshade);
 	ClassDB::bind_method(D_METHOD("get_baked_autoshade"), &TerrainScatter::get_baked_autoshade);
-	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "baked_texture_rules", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_baked_texture_rules", "get_baked_texture_rules");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "baked_texture_overrides", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_baked_texture_overrides", "get_baked_texture_overrides");
+	// the names before the rename to texture overrides, so scenes saved with them load
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "baked_texture_rules", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_baked_texture_overrides", "get_baked_texture_overrides");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "texture_rules", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_texture_overrides", "get_texture_overrides");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "baked_autoshade", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_baked_autoshade", "get_baked_autoshade");
-	ClassDB::bind_method(D_METHOD("bake_texture_rules"), &TerrainScatter::bake_texture_rules);
-	ClassDB::bind_method(D_METHOD("is_texture_rules_baked"), &TerrainScatter::is_texture_rules_baked);
-	ClassDB::bind_method(D_METHOD("is_texture_rules_baking"), &TerrainScatter::is_texture_rules_baking);
-	ADD_GROUP("Texture rules", "");
-	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "texture_rules", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterTextureRule"), "set_texture_rules", "get_texture_rules");
+	ClassDB::bind_method(D_METHOD("bake_texture_overrides"), &TerrainScatter::bake_texture_overrides);
+	ClassDB::bind_method(D_METHOD("is_texture_overrides_baked"), &TerrainScatter::is_texture_overrides_baked);
+	ClassDB::bind_method(D_METHOD("is_texture_overrides_baking"), &TerrainScatter::is_texture_overrides_baking);
+	ADD_GROUP("Texture overrides", "");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "texture_overrides", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterTextureOverride"), "set_texture_overrides", "get_texture_overrides");
 	ADD_GROUP("", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "whole_terrain_without_volumes", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_whole_terrain_without_volumes", "get_whole_terrain_without_volumes");
 	// Phase 4 F7: saved with the scene, not shown: the data version this node was last opened with (see plugin_version.h)

@@ -83,13 +83,13 @@ void ScatterCollisionEntry::update_label() {
 
 void ScatterCollisionEntry::_validate_property(PropertyInfo &p_property) const { scatter_label_validate(this, auto_label, p_property); }
 
-ScatterTextureRule::ScatterTextureRule() {
-	scatter_label_watch(this, callable_mp(this, &ScatterTextureRule::update_label));
+ScatterTextureOverride::ScatterTextureOverride() {
+	scatter_label_watch(this, callable_mp(this, &ScatterTextureOverride::update_label));
 	update_label();
 }
 
 // The texture's name ("Rock").
-void ScatterTextureRule::update_label() {
+void ScatterTextureOverride::update_label() {
 	if (!Engine::get_singleton()->is_editor_hint()) return;
 	if (texture_label_id != texture) {
 		texture_label_id = texture;
@@ -98,40 +98,70 @@ void ScatterTextureRule::update_label() {
 	scatter_label_set(this, auto_label, texture_label);
 }
 
-String ScatterTextureRule::mask_name(Object *p_assets) const {
+String ScatterTextureOverride::mask_name(Object *p_assets) const {
 	const String cur = get_name();
 	if (!cur.is_empty() && cur != auto_label) return cur;
 	return scatter_texture_name(p_assets, texture);
 }
 
-ScatterTextureRuleMask::ScatterTextureRuleMask() {
-	scatter_label_watch(this, callable_mp(this, &ScatterTextureRuleMask::update_label));
+// p_old (an old-named stand-in) as p_new's class: the settings it was loaded with, and its name.
+template <typename L>
+static Variant scatter_copy_as(const L *p_old, const Ref<Resource> &n) {
+	if (!p_old->get_name().is_empty()) n->set_name(p_old->get_name()); // empty: the label (the texture's name) is made as usual
+	n->set_local_to_scene(p_old->is_local_to_scene());
+	const Array keys = p_old->values.keys();
+	for (int i = 0; i < keys.size(); i++) n->set(keys[i], p_old->values[keys[i]]); // rule_name: still bound on the mask
+	return n;
+}
+
+Array scatter_upgrade_overrides(const Array &p_items) {
+	bool any = false;
+	for (int i = 0; i < p_items.size() && !any; i++) {
+		const Object *o = p_items[i];
+		any = Object::cast_to<ScatterTextureRule>(o) || Object::cast_to<ScatterTextureRuleMask>(o);
+	}
+	if (!any) return p_items;
+	Array out = p_items.duplicate(); // keeps the array's element type
+	for (int i = 0; i < out.size(); i++) {
+		const Object *o = out[i];
+		if (const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>(o)) out[i] = scatter_copy_as(r, memnew(ScatterTextureOverride));
+		else if (const ScatterTextureRuleMask *m = Object::cast_to<ScatterTextureRuleMask>(o)) out[i] = scatter_copy_as(m, memnew(ScatterTextureOverrideMask));
+	}
+	return out;
+}
+
+ScatterTextureOverrideMask::ScatterTextureOverrideMask() {
+	scatter_label_watch(this, callable_mp(this, &ScatterTextureOverrideMask::update_label));
 	update_label();
 }
 
 // "Only: Rock" / "Never: Rock"
-void ScatterTextureRuleMask::update_label() {
+void ScatterTextureOverrideMask::update_label() {
 	if (!Engine::get_singleton()->is_editor_hint()) return;
-	scatter_label_set(this, auto_label, String(mode == 1 ? "Never: " : "Only: ") + (rule_name.is_empty() ? String("(no rule)") : rule_name));
+	scatter_label_set(this, auto_label, String(mode == 1 ? "Never: " : "Only: ") + (override_name.is_empty() ? String("(none)") : override_name));
 }
 
-void ScatterTextureRuleMask::_bind_methods() {
-	SC_BIND(ScatterTextureRuleMask, rule_name, Variant::STRING)
-	ClassDB::bind_method(D_METHOD("set_mode", "value"), &ScatterTextureRuleMask::set_mode);
-	ClassDB::bind_method(D_METHOD("get_mode"), &ScatterTextureRuleMask::get_mode);
+void ScatterTextureOverrideMask::_bind_methods() {
+	SC_BIND(ScatterTextureOverrideMask, override_name, Variant::STRING)
+	// renamed from rule_name: old scenes still set it
+	ClassDB::bind_method(D_METHOD("set_rule_name", "value"), &ScatterTextureOverrideMask::set_override_name);
+	ClassDB::bind_method(D_METHOD("get_rule_name"), &ScatterTextureOverrideMask::get_override_name);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "rule_name", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_rule_name", "get_rule_name");
+	ClassDB::bind_method(D_METHOD("set_mode", "value"), &ScatterTextureOverrideMask::set_mode);
+	ClassDB::bind_method(D_METHOD("get_mode"), &ScatterTextureOverrideMask::get_mode);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Only here,Never here"), "set_mode", "get_mode");
-	SC_BIND_RANGE(ScatterTextureRuleMask, min_weight, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterTextureOverrideMask, min_weight, Variant::FLOAT, "0,1,0.01")
 }
 
-// rule_name: a dropdown of the texture rule names of the TerrainScatter that scatters this layer (of every TerrainScatter
+// override_name: a dropdown of the texture override names of the TerrainScatter that scatters this layer (of every TerrainScatter
 // in the scene when that isn't known yet). Typing another name is still possible.
-void ScatterTextureRuleMask::_validate_property(PropertyInfo &p_property) const {
+void ScatterTextureOverrideMask::_validate_property(PropertyInfo &p_property) const {
 	scatter_label_validate(this, auto_label, p_property);
-	if (p_property.name != StringName("rule_name") || !Engine::get_singleton()->is_editor_hint()) return;
+	if (p_property.name != StringName("override_name") || !Engine::get_singleton()->is_editor_hint()) return;
 	PackedStringArray names;
 	auto add = [&](TerrainScatter *ts) {
 		if (!ts) return;
-		const PackedStringArray n = ts->get_texture_rule_names();
+		const PackedStringArray n = ts->get_texture_override_names();
 		for (int i = 0; i < n.size(); i++)
 			if (!names.has(n[i])) names.push_back(n[i]);
 	};
@@ -266,43 +296,43 @@ void ScatterGroundPaint::_bind_methods() {
 	SC_BIND(ScatterGroundPaint, clear_other_paint, Variant::BOOL)
 }
 
-void ScatterTextureRule::_bind_methods() {
-	SC_BIND(ScatterTextureRule, enabled, Variant::BOOL)
-	SC_BIND(ScatterTextureRule, texture, Variant::INT)
-	SC_BIND_RANGE(ScatterTextureRule, strength, Variant::FLOAT, "0,1,0.01")
+void ScatterTextureOverride::_bind_methods() {
+	SC_BIND(ScatterTextureOverride, enabled, Variant::BOOL)
+	SC_BIND(ScatterTextureOverride, texture, Variant::INT)
+	SC_BIND_RANGE(ScatterTextureOverride, strength, Variant::FLOAT, "0,1,0.01")
 	ADD_GROUP("Height", "height_");
-	SC_BIND_RANGE(ScatterTextureRule, height_min, Variant::FLOAT, "-1000,5000,0.1,or_less,or_greater,suffix:m")
-	SC_BIND_RANGE(ScatterTextureRule, height_max, Variant::FLOAT, "-1000,5000,0.1,or_less,or_greater,suffix:m")
-	SC_BIND_RANGE(ScatterTextureRule, height_falloff, Variant::FLOAT, "0,200,0.1,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTextureOverride, height_min, Variant::FLOAT, "-1000,5000,0.1,or_less,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTextureOverride, height_max, Variant::FLOAT, "-1000,5000,0.1,or_less,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTextureOverride, height_falloff, Variant::FLOAT, "0,200,0.1,or_greater,suffix:m")
 	ADD_GROUP("Slope", "slope_");
-	SC_BIND_RANGE(ScatterTextureRule, slope_min, Variant::FLOAT, "0,90,0.1,suffix:deg")
-	SC_BIND_RANGE(ScatterTextureRule, slope_max, Variant::FLOAT, "0,90,0.1,suffix:deg")
-	SC_BIND_RANGE(ScatterTextureRule, slope_falloff, Variant::FLOAT, "0,45,0.1,suffix:deg")
+	SC_BIND_RANGE(ScatterTextureOverride, slope_min, Variant::FLOAT, "0,90,0.1,suffix:deg")
+	SC_BIND_RANGE(ScatterTextureOverride, slope_max, Variant::FLOAT, "0,90,0.1,suffix:deg")
+	SC_BIND_RANGE(ScatterTextureOverride, slope_falloff, Variant::FLOAT, "0,45,0.1,suffix:deg")
 	ADD_GROUP("Facing", "facing_");
-	SC_BIND_RANGE(ScatterTextureRule, facing_amount, Variant::FLOAT, "0,1,0.01")
-	SC_BIND_RANGE(ScatterTextureRule, facing_direction, Variant::FLOAT, "0,360,1,suffix:deg")
+	SC_BIND_RANGE(ScatterTextureOverride, facing_amount, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterTextureOverride, facing_direction, Variant::FLOAT, "0,360,1,suffix:deg")
 	ADD_GROUP("Ground shape", "");
-	ClassDB::bind_method(D_METHOD("set_ground_shape", "value"), &ScatterTextureRule::set_ground_shape);
-	ClassDB::bind_method(D_METHOD("get_ground_shape"), &ScatterTextureRule::get_ground_shape);
+	ClassDB::bind_method(D_METHOD("set_ground_shape", "value"), &ScatterTextureOverride::set_ground_shape);
+	ClassDB::bind_method(D_METHOD("get_ground_shape"), &ScatterTextureOverride::get_ground_shape);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "ground_shape", PROPERTY_HINT_ENUM, "Any,Hollows,Ridges"), "set_ground_shape", "get_ground_shape");
-	SC_BIND_RANGE(ScatterTextureRule, shape_depth, Variant::FLOAT, "0.05,10,0.01,or_greater,suffix:m")
-	SC_BIND_RANGE(ScatterTextureRule, shape_radius, Variant::FLOAT, "1,32,0.5,suffix:m")
+	SC_BIND_RANGE(ScatterTextureOverride, shape_depth, Variant::FLOAT, "0.05,10,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTextureOverride, shape_radius, Variant::FLOAT, "1,32,0.5,suffix:m")
 	ADD_GROUP("Paths", "");
-	ClassDB::bind_method(D_METHOD("set_near_paths", "value"), &ScatterTextureRule::set_near_paths);
-	ClassDB::bind_method(D_METHOD("get_near_paths"), &ScatterTextureRule::get_near_paths);
+	ClassDB::bind_method(D_METHOD("set_near_paths", "value"), &ScatterTextureOverride::set_near_paths);
+	ClassDB::bind_method(D_METHOD("get_near_paths"), &ScatterTextureOverride::get_near_paths);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "near_paths", PROPERTY_HINT_ENUM, "Anywhere,Near paths,Away from paths"), "set_near_paths", "get_near_paths");
-	SC_BIND_ENUM(ScatterTextureRule, path_kind, "Roads and rivers,Roads,Rivers")
-	SC_BIND_RANGE(ScatterTextureRule, path_distance, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
-	SC_BIND_RANGE(ScatterTextureRule, path_falloff, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
+	SC_BIND_ENUM(ScatterTextureOverride, path_kind, "Roads and rivers,Roads,Rivers")
+	SC_BIND_RANGE(ScatterTextureOverride, path_distance, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTextureOverride, path_falloff, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
 	ADD_GROUP("Noise", "noise_");
-	SC_BIND_RANGE(ScatterTextureRule, noise_amount, Variant::FLOAT, "0,1,0.01")
-	SC_BIND_RANGE(ScatterTextureRule, noise_scale, Variant::FLOAT, "0.5,200,0.1,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTextureOverride, noise_amount, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterTextureOverride, noise_scale, Variant::FLOAT, "0.5,200,0.1,or_greater,suffix:m")
 	ADD_GROUP("", "");
-	SC_BIND(ScatterTextureRule, seed, Variant::INT)
+	SC_BIND(ScatterTextureOverride, seed, Variant::INT)
 }
 
 // Ground shape and path settings show only when the rule uses them. Hidden values stay in the file.
-void ScatterTextureRule::_validate_property(PropertyInfo &p_property) const {
+void ScatterTextureOverride::_validate_property(PropertyInfo &p_property) const {
 	const StringName n = p_property.name;
 	bool hide = false;
 	if (n == StringName("shape_depth") || n == StringName("shape_radius")) hide = ground_shape == 0;
@@ -355,13 +385,13 @@ void ScatterLayer::set_terrain_influence(const Ref<ScatterTerrainInfluence> &v) 
 
 void ScatterLayer::relink_rules() {
 	for (const Ref<ScatterRule> &r : get_rules()) r->owner_layer_id = (int64_t)get_instance_id();
-	for (const Ref<ScatterTextureRuleMask> &m : get_rule_masks()) m->owner_layer_id = (int64_t)get_instance_id();
+	for (const Ref<ScatterTextureOverrideMask> &m : get_rule_masks()) m->owner_layer_id = (int64_t)get_instance_id();
 }
 
-std::vector<Ref<ScatterTextureRuleMask>> ScatterLayer::get_rule_masks() const {
-	std::vector<Ref<ScatterTextureRuleMask>> out;
-	for (int i = 0; i < texture_rule_masks.size(); i++) {
-		Ref<ScatterTextureRuleMask> m = texture_rule_masks[i];
+std::vector<Ref<ScatterTextureOverrideMask>> ScatterLayer::get_rule_masks() const {
+	std::vector<Ref<ScatterTextureOverrideMask>> out;
+	for (int i = 0; i < texture_override_masks.size(); i++) {
+		Ref<ScatterTextureOverrideMask> m = texture_override_masks[i];
 		if (m.is_valid()) out.push_back(m);
 	}
 	return out;
@@ -583,9 +613,10 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND(ScatterLayer, allowed_textures, Variant::PACKED_INT32_ARRAY)
 	SC_BIND(ScatterLayer, forbidden_textures, Variant::PACKED_INT32_ARRAY)
 	SC_BIND_RANGE(ScatterLayer, texture_min_weight, Variant::FLOAT, "0,1,0.01")
-	ClassDB::bind_method(D_METHOD("set_texture_rule_masks", "value"), &ScatterLayer::set_texture_rule_masks);
-	ClassDB::bind_method(D_METHOD("get_texture_rule_masks"), &ScatterLayer::get_texture_rule_masks);
-	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "texture_rule_masks", PROPERTY_HINT_TYPE_STRING, typed_array_hint("ScatterTextureRuleMask")), "set_texture_rule_masks", "get_texture_rule_masks");
+	ClassDB::bind_method(D_METHOD("set_texture_override_masks", "value"), &ScatterLayer::set_texture_override_masks);
+	ClassDB::bind_method(D_METHOD("get_texture_override_masks"), &ScatterLayer::get_texture_override_masks);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "texture_override_masks", PROPERTY_HINT_TYPE_STRING, typed_array_hint("ScatterTextureOverrideMask")), "set_texture_override_masks", "get_texture_override_masks");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "texture_rule_masks", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_texture_override_masks", "get_texture_override_masks"); // the old name
 	SC_BIND(ScatterLayer, noise_enabled, Variant::BOOL)
 	SC_BIND_RANGE(ScatterLayer, noise_frequency, Variant::FLOAT, "0.0001,2,0.0001,or_greater,suffix:/m")
 	SC_BIND_RANGE(ScatterLayer, noise_threshold, Variant::FLOAT, "0,1,0.01")

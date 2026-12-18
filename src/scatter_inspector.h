@@ -50,7 +50,7 @@ public:
 
 private:
 	int kind = KIND_MESH;
-	bool single = false; // an int property: one id, or -1 for none (ScatterTextureRule.texture)
+	bool single = false; // an int property: one id, or -1 for none (ScatterTextureOverride.texture)
 	VBoxContainer *box = nullptr;
 	Label *info = nullptr;
 	HFlowContainer *flow = nullptr;
@@ -208,7 +208,7 @@ public:
 	ScatterLayerList();
 };
 
-// Live texture rules: the "Bake texture rules" row above TerrainScatter.texture_rules, with whether they are baked.
+// Live texture overrides: the "Bake texture overrides" row above TerrainScatter.texture_overrides, with whether they are baked.
 class ScatterRuleBakeRow : public HBoxContainer {
 	GDCLASS(ScatterRuleBakeRow, HBoxContainer);
 

@@ -112,8 +112,8 @@ static void redraw_label_buttons() {
 	for (int i = 0; i < pickers.size(); i++) {
 		EditorResourcePicker *p = Object::cast_to<EditorResourcePicker>((Object *)pickers[i]);
 		const Ref<Resource> r = p ? p->get_edited_resource() : Ref<Resource>();
-		if (r.is_valid() && (Object::cast_to<ScatterTextureRule>(r.ptr()) || Object::cast_to<ScatterRule>(r.ptr()) || Object::cast_to<ScatterCollisionEntry>(r.ptr()) ||
-									Object::cast_to<ScatterAreaRule>(r.ptr()) || Object::cast_to<ScatterPathRule>(r.ptr()) || Object::cast_to<ScatterPaintLayer>(r.ptr()) || Object::cast_to<ScatterTextureRuleMask>(r.ptr())))
+		if (r.is_valid() && (Object::cast_to<ScatterTextureOverride>(r.ptr()) || Object::cast_to<ScatterRule>(r.ptr()) || Object::cast_to<ScatterCollisionEntry>(r.ptr()) ||
+									Object::cast_to<ScatterAreaRule>(r.ptr()) || Object::cast_to<ScatterPathRule>(r.ptr()) || Object::cast_to<ScatterPaintLayer>(r.ptr()) || Object::cast_to<ScatterTextureOverrideMask>(r.ptr())))
 			p->set_edited_resource(r); // redraws the button's text from resource_name
 	}
 }
@@ -136,7 +136,7 @@ void scatter_refresh_item_labels(Object *p_owner) {
 		const Array a = v;
 		for (int j = 0; j < a.size(); j++) {
 			Object *o = a[j];
-			if (ScatterTextureRule *t = Object::cast_to<ScatterTextureRule>(o)) t->refresh_label();
+			if (ScatterTextureOverride *t = Object::cast_to<ScatterTextureOverride>(o)) t->refresh_label();
 			else if (ScatterCollisionEntry *c = Object::cast_to<ScatterCollisionEntry>(o)) c->refresh_label();
 		}
 	}
@@ -487,7 +487,7 @@ void ScatterAssetPicker::refresh(bool p_force_rebuild) {
 	} else if (count == 0) {
 		info->set_text(mesh ? "Terrain3D has no meshes yet. Add them in the Terrain3D asset dock, then pick them here." : "Terrain3D has no textures yet. Add them in the Terrain3D asset dock, then pick them here.");
 	} else if (value.is_empty()) {
-		if (single) info->set_text("Click the texture this rule puts on the ground.");
+		if (single) info->set_text("Click the texture this override puts on the ground.");
 		else info->set_text(mesh ? "Click the meshes this layer places (several = random variants)." : "Click textures to select them. None selected = no texture limit.");
 	} else {
 		info->set_text(String());
@@ -558,7 +558,7 @@ void ScatterAssetPicker::on_ids_focus_exited() {
 
 // ------------------------------------------------------------------ inspector plugin
 bool ScatterInspectorPlugin::_can_handle(Object *p_object) const {
-	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterRule>(p_object) || Object::cast_to<ScatterGroundPaint>(p_object) || Object::cast_to<ScatterTextureRule>(p_object) || Object::cast_to<TerrainArea>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
+	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterRule>(p_object) || Object::cast_to<ScatterGroundPaint>(p_object) || Object::cast_to<ScatterTextureOverride>(p_object) || Object::cast_to<TerrainArea>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
 			Object::cast_to<TerrainScatter>(p_object) || Object::cast_to<TerrainCollider>(p_object);
 }
 
@@ -589,7 +589,7 @@ void ScatterInspectorPlugin::_parse_begin(Object *p_object) {
 }
 
 bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_type, const String &p_name, PropertyHint p_hint_type, const String &p_hint_string, BitField<PropertyUsageFlags> p_usage_flags, bool p_wide) {
-	if (Object::cast_to<TerrainScatter>(p_object) && p_name == "texture_rules") { // live texture rules: Bake
+	if (Object::cast_to<TerrainScatter>(p_object) && p_name == "texture_overrides") { // live texture overrides: Bake
 		ScatterRuleBakeRow *row = memnew(ScatterRuleBakeRow);
 		row->setup(p_object);
 		add_custom_control(row);
@@ -620,7 +620,7 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		add_property_editor(p_name, picker);
 		return true;
 	}
-	if (Object::cast_to<ScatterTextureRule>(p_object)) { // texture rules: the rule's texture from thumbnails
+	if (Object::cast_to<ScatterTextureOverride>(p_object)) { // texture overrides: the rule's texture from thumbnails
 		if (p_type != Variant::INT || p_name != "texture") return false;
 		ScatterAssetPicker *picker = memnew(ScatterAssetPicker);
 		picker->set_kind(ScatterAssetPicker::KIND_TEXTURE);
@@ -1260,11 +1260,11 @@ void ScatterLayerList::apply_preset(const String &p_name) {
 	if (!layers.empty()) commit_rows(String("Apply scatter preset: ") + p_name, layers);
 }
 
-// ------------------------------------------------------------------ live texture rules: Bake
+// ------------------------------------------------------------------ live texture overrides: Bake
 ScatterRuleBakeRow::ScatterRuleBakeRow() {
 	bake = memnew(Button);
-	bake->set_text("Bake texture rules");
-	bake->set_tooltip_text("Texture rules show live while you edit them (in the editor only, like Terrain3D's autoshader). Bake writes them into the terrain's control map: then the game, the saved terrain data and layers' texture filters and rule masks have them.\nOne undo step (Ctrl+Z puts the previous bake back).");
+	bake->set_text("Bake texture overrides");
+	bake->set_tooltip_text("Texture overrides show live while you edit them (in the editor only, like Terrain3D's autoshader). Bake writes them into the terrain's control map: then the game, the saved terrain data and layers' texture filters and override masks have them.\nOne undo step (Ctrl+Z puts the previous bake back).");
 	add_child(bake);
 	bake->connect("pressed", callable_mp(this, &ScatterRuleBakeRow::on_bake));
 	info = memnew(Label);
@@ -1286,13 +1286,13 @@ static void rule_bake_run(uint64_t p_node_id) {
 	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
 	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
 	if (!ur) {
-		ts->bake_texture_rules();
+		ts->bake_texture_overrides();
 		return;
 	}
-	ur->create_action("Bake texture rules", UndoRedo::MERGE_DISABLE, ts);
-	ur->add_do_method(ts, "bake_texture_rules");
+	ur->create_action("Bake texture overrides", UndoRedo::MERGE_DISABLE, ts);
+	ur->add_do_method(ts, "bake_texture_overrides");
 	ur->add_undo_method(ts, "set_baked_autoshade", ts->get_baked_autoshade());
-	ur->add_undo_method(ts, "set_baked_texture_rules", ts->get_baked_texture_rules());
+	ur->add_undo_method(ts, "set_baked_texture_overrides", ts->get_baked_texture_overrides());
 	ur->commit_action();
 }
 
@@ -1302,19 +1302,19 @@ void ScatterRuleBakeRow::on_bake() { callable_mp_static(&rule_bake_run).bind(nod
 void ScatterRuleBakeRow::refresh() {
 	TerrainScatter *ts = Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id((int64_t)node_id));
 	if (!ts) return;
-	const bool baked = ts->is_texture_rules_baked(), baking = ts->is_texture_rules_baking();
+	const bool baked = ts->is_texture_overrides_baked(), baking = ts->is_texture_overrides_baking();
 	bake->set_disabled(baked || baking);
 	String t;
 	Color c(1, 1, 1, 0.7f);
 	if (baking) t = "Baking...";
-	else if (baked) t = ts->get_texture_rules().is_empty() ? String("No texture rules") : String("Baked");
+	else if (baked) t = ts->get_texture_overrides().is_empty() ? String("No texture overrides") : String("Baked");
 	else {
 		t = "Live, not baked yet";
 		c = Color(1.f, 0.8f, 0.35f);
 	}
 	if (info->get_text() != t) {
 		info->set_text(t);
-		info->set_tooltip_text(baked ? String("The terrain has these rules.") : String("You see the rules live in the editor; the terrain data, the game and layers' texture filters and rule masks still have the last bake."));
+		info->set_tooltip_text(baked ? String("The terrain has these overrides.") : String("You see the overrides live in the editor; the terrain data, the game and layers' texture filters and override masks still have the last bake."));
 	}
 	info->set_modulate(c);
 }

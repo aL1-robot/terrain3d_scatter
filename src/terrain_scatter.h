@@ -32,8 +32,8 @@ using namespace godot;
 // Procedural scattering on top of Terrain3D. Generation runs in C++ worker threads straight from the
 // terrain's height/control maps (no raycasts); results are written into Terrain3D's own instancer storage,
 // so they are culled, LOD'd and saved with the terrain exactly like hand-painted instances.
-// The engine-free form of a texture rule (scatter_live_rules.cpp). False when it does nothing (off, no texture).
-bool scatter_core_rule(const ScatterTextureRule *p_rule, sc::TextureRule &r_out);
+// The engine-free form of a texture override (scatter_live_rules.cpp). False when it does nothing (off, no texture).
+bool scatter_core_rule(const ScatterTextureOverride *p_rule, sc::TextureRule &r_out);
 
 class TerrainScatter : public Node3D {
 	GDCLASS(TerrainScatter, Node3D);
@@ -98,9 +98,9 @@ private:
 		bool own_paths = false; // this node has paths (cells without a PathCell then get none)
 		std::shared_ptr<const sc::PathField> scatter_paths; // paths the layers react to (this and earlier nodes)
 		std::shared_ptr<const sc::PathField> wet_paths; // this node's paths, when one of them wets its banks
-		// texture rules: per region, the rule word of every pixel (ctl::RULE_NONE = none). Empty = no rules.
+		// texture overrides: per region, the rule word of every pixel (ctl::RULE_NONE = none). Empty = no rules.
 		std::map<std::pair<int, int>, std::shared_ptr<const std::vector<uint16_t>>> rule_words;
-		// texture rule masks: the rule names the layers' masks use (index = mask group) and where each group shows
+		// texture override masks: the rule names the layers' masks use (index = mask group) and where each group shows
 		std::vector<String> mask_groups;
 		std::shared_ptr<const sc::RuleMaskView> rule_masks;
 		uint64_t rule_mask_hash = 0; // what rule_masks was worked out from (0 = none): part of the layer cache keys
@@ -124,7 +124,7 @@ private:
 		std::vector<uint8_t> color_on; // E1: their colour map pixels (empty = none)
 		std::vector<uint32_t> color;
 		std::vector<uint8_t> wet; // river wetness over the colour map, 0..255 (empty = none)
-		std::vector<uint16_t> rule; // texture rules: the rule word per pixel (empty = none)
+		std::vector<uint16_t> rule; // texture overrides: the rule word per pixel (empty = none)
 		bool rules_only = false; // only `rule` was worked out: apply_cell repaints it and leaves everything else
 	};
 	struct Batch {
@@ -168,7 +168,7 @@ private:
 	std::deque<Vector2i> pending;
 	std::set<std::pair<int, int>> pending_set;
 	std::set<std::pair<int, int>> dirty;
-	// texture rules changed and no layer reads textures: these cells only need their rule words repainted, no layer is
+	// texture overrides changed and no layer reads textures: these cells only need their rule words repainted, no layer is
 	// placed again (a cell also in `dirty`, or holding this node's paint, is done in full instead)
 	std::set<std::pair<int, int>> rule_dirty;
 	std::set<std::pair<int, int>> pending_rules_only; // queued cells that are rules-only jobs
@@ -214,7 +214,7 @@ private:
 		std::vector<uint32_t> pixels;
 		bool had = false;
 		sc::PaintCell cell;
-		bool had_rule = false; // texture rules
+		bool had_rule = false; // texture overrides
 		sc::RuleCell rule;
 	};
 	using PaintCells = std::map<std::pair<int, int>, PaintUndo>;
@@ -328,7 +328,7 @@ private:
 		std::vector<int> tex;
 		std::vector<float> blend;
 		std::vector<uint32_t> mask, bits; // E1
-		std::vector<uint16_t> rule; // texture rules
+		std::vector<uint16_t> rule; // texture overrides
 	};
 	std::map<std::pair<int, int>, std::vector<PaintJob>> paint_jobs; // region -> cells waiting to be painted
 	String get_paint_path() const;
@@ -336,15 +336,15 @@ private:
 	void save_paint();
 	void queue_paint_cell(int p_cx, int p_cz, const int *p_tex, const float *p_blend, int p_region_size, const std::vector<uint32_t> *p_mask = nullptr, const std::vector<uint32_t> *p_bits = nullptr,
 			const std::vector<uint16_t> *p_rule = nullptr);
-	// Texture rules (TerrainScatter.texture_rules): a stack of ScatterTextureRule that replaces Terrain3D's two-texture
+	// Texture overrides (TerrainScatter.texture_overrides): a stack of ScatterTextureOverride that replaces Terrain3D's two-texture
 	// autoshader where the terrain is autoshaded. Worked out per region (cached by content) when a snapshot is built,
 	// written with the paint (the rule record lives in `paint`, its file is scatter_terrain_rules_<uid>.dat).
-	Array texture_rules;
+	Array texture_overrides;
 	std::vector<Ref<Resource>> rule_watched;
-	// Live texture rules (scatter_live_rules.cpp). Editing texture_rules writes nothing: the editor's terrain shader shows
-	// them per pixel. "Bake" copies them into baked_texture_rules (and the autoshader settings into baked_autoshade);
-	// only the baked copy is written into the control map and seen by layers' texture filters and rule masks.
-	Array baked_texture_rules; // copies of the rules, saved with the scene (hidden)
+	// Live texture overrides (scatter_live_rules.cpp). Editing texture_overrides writes nothing: the editor's terrain shader shows
+	// them per pixel. "Bake" copies them into baked_texture_overrides (and the autoshader settings into baked_autoshade);
+	// only the baked copy is written into the control map and seen by layers' texture filters and override masks.
+	Array baked_texture_overrides; // copies of the rules, saved with the scene (hidden)
 	PackedFloat32Array baked_autoshade; // slope, height reduction, base, overlay at the bake (empty = the material's now)
 	struct LiveRules {
 		bool installed = false; // the terrain shader has the rules
@@ -689,18 +689,18 @@ public:
 	Ref<ScatterProfile> make_starter_profile(Object *p_terrain) const;
 	Ref<ScatterProfile> make_starter_profile_bound() const;
 	static void warn_starter_meshes(const Ref<ScatterProfile> &p_profile);
-	void set_texture_rules(const Array &p_rules);
-	Array get_texture_rules() const { return texture_rules; }
-	void set_baked_texture_rules(const Array &p_rules);
-	Array get_baked_texture_rules() const { return baked_texture_rules; }
+	void set_texture_overrides(const Array &p_rules);
+	Array get_texture_overrides() const { return texture_overrides; }
+	void set_baked_texture_overrides(const Array &p_rules);
+	Array get_baked_texture_overrides() const { return baked_texture_overrides; }
 	void set_baked_autoshade(const PackedFloat32Array &p_v) { baked_autoshade = p_v; }
 	PackedFloat32Array get_baked_autoshade() const { return baked_autoshade; }
-	// Bake: writes the texture rules as they are now into the terrain (the editor's Bake button does this as an undo step).
-	void bake_texture_rules();
-	bool is_texture_rules_baked();
-	bool is_texture_rules_baking() const { return live.bake_running; }
-	// The names layers' texture rule masks can use (ScatterTextureRule::mask_name of every enabled rule with a texture).
-	PackedStringArray get_texture_rule_names() const;
+	// Bake: writes the texture overrides as they are now into the terrain (the editor's Bake button does this as an undo step).
+	void bake_texture_overrides();
+	bool is_texture_overrides_baked();
+	bool is_texture_overrides_baking() const { return live.bake_running; }
+	// The names layers' texture override masks can use (ScatterTextureOverride::mask_name of every enabled rule with a texture).
+	PackedStringArray get_texture_override_names() const;
 	void set_auto_update(bool v) { auto_update = v; }
 	bool get_auto_update() const { return auto_update; }
 	void set_scatter_on_ready(bool v) { scatter_on_ready = v; }

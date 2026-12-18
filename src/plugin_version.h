@@ -16,10 +16,10 @@ const char *t3ds_build_stamp(); // "built <date time>, commit <hash>[ + uncommit
 // 2 (P2): a paint area's strokes may be kept in a file (scatter_strokes_<id>.dat) instead of in the scene.
 // 3 (0.9.0): the data files are in subfolders of the data folder (scatter_records, scatter_terrain_changes,
 //   scatter_paint_strokes, scatter_path_meshes), and path meshes are files the scene refers to.
-// 4 (0.10.0): texture rules (TerrainScatter.texture_rules, their record scatter_terrain_rules_<id>.dat). Only a scene that
-//   uses them (or layers' texture rule masks, ScatterLayer.texture_rule_masks) is marked 4; one without stays 3, so the plugin versions before it can still open and edit it.
+// 4 (0.10.0): texture overrides (TerrainScatter.texture_overrides, their record scatter_terrain_rules_<id>.dat). Only a scene that
+//   uses them (or layers' texture override masks, ScatterLayer.texture_override_masks) is marked 4; one without stays 3, so the plugin versions before it can still open and edit it.
 constexpr int T3DS_DATA_VERSION = 4;
 constexpr int T3DS_DATA_VERSION_NO_RULES = 3;
 // Highest version of the binary sidecar files ("SCTD" terrain delta, "SCTP" paint and colour, "SCSK" strokes, "SCTR"
-// texture rules) this plugin reads.
+// texture overrides) this plugin reads.
 constexpr uint32_t T3DS_SIDECAR_VERSION = 1;

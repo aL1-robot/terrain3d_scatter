@@ -31,7 +31,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerPicker);
 		GDREGISTER_INTERNAL_CLASS(ScatterVariantImport);
 		GDREGISTER_INTERNAL_CLASS(ScatterLodTools); // L1
-		GDREGISTER_INTERNAL_CLASS(ScatterRuleBakeRow); // live texture rules
+		GDREGISTER_INTERNAL_CLASS(ScatterRuleBakeRow); // live texture overrides
 		GDREGISTER_INTERNAL_CLASS(ScatterWindTools); // W1
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerRow); // B5c layer list
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerList);
@@ -49,7 +49,9 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(ScatterAttractRule);
 	GDREGISTER_CLASS(ScatterTerrainInfluence);
 	GDREGISTER_CLASS(ScatterGroundPaint);
-	GDREGISTER_CLASS(ScatterTextureRule);
+	GDREGISTER_CLASS(ScatterTextureOverride);
+	GDREGISTER_CLASS(ScatterTextureOverrideMask);
+	GDREGISTER_CLASS(ScatterTextureRule); // the old names, so scenes saved with them load (exposed: the loader needs that)
 	GDREGISTER_CLASS(ScatterTextureRuleMask);
 	GDREGISTER_CLASS(ScatterCollisionShape);
 	GDREGISTER_CLASS(ScatterCollisionEntry);

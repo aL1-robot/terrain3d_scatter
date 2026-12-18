@@ -1,7 +1,7 @@
-// Live texture rules: while texture rules are edited, the editor's terrain shader works them out per pixel, like
+// Live texture overrides: while texture overrides are edited, the editor's terrain shader works them out per pixel, like
 // Terrain3D's own autoshader, so a slider moves the textures on the next frame. Nothing is written until Bake, which
-// copies the rules into baked_texture_rules; only those are written into the control map (terrain_scatter.cpp), and
-// layers' texture filters and rule masks see them.
+// copies the rules into baked_texture_overrides; only those are written into the control map (terrain_scatter.cpp), and
+// layers' texture filters and override masks see them.
 //
 // How: the rule maths of core/texture_rules.h, mirrored in GLSL (texture_rules_glsl below), is added to Terrain3D's
 // terrain shader on the rendering server only (RenderingServer::shader_set_code on Terrain3D's shader RID): no
@@ -29,9 +29,9 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 void path_layer_rules(const TerrainPath *p_path, const TerrainScatter *p_for, sc::PathDef &r_def);
 
 static constexpr int LIVE_MAX_RULES = 32;
-static const char *LIVE_MARK = "// Terrain3D Scatter: live texture rules";
+static const char *LIVE_MARK = "// Terrain3D Scatter: live texture overrides";
 
-bool scatter_core_rule(const ScatterTextureRule *r, sc::TextureRule &t) {
+bool scatter_core_rule(const ScatterTextureOverride *r, sc::TextureRule &t) {
 	if (!r || !r->get_enabled() || r->get_texture() < 0 || r->get_texture() > 31) return false;
 	t.texture = r->get_texture();
 	t.strength = r->get_strength();
@@ -59,7 +59,7 @@ bool scatter_core_rule(const ScatterTextureRule *r, sc::TextureRule &t) {
 // ------------------------------------------------------------------ shader code
 // Mirrors texture_rule_weight / texture_rules_stack / rule_fbm / the live map encodings of core/texture_rules.h.
 static const char *GLSL_TOP = R"(
-// Terrain3D Scatter: live texture rules (added by the plugin while its texture rules are not baked; never saved)
+// Terrain3D Scatter: live texture overrides (added by the plugin while its texture overrides are not baked; never saved)
 uniform int _sc_rule_count = 0;
 uniform vec4 _sc_ra[32]; // texture, strength, height min, height max
 uniform vec4 _sc_rb[32]; // height falloff, slope min, slope max, slope falloff
@@ -218,7 +218,7 @@ uint sc_texture_rules(vec3 pos, vec4 fl, vec4 sh) {
 // Right before Terrain3D decodes the control words: vertices where the rules may draw get the rules' word (the other
 // control bits, e.g. UV rotation, stay).
 static const char *GLSL_APPLY = R"(
-	// Terrain3D Scatter: live texture rules (where the last bake wrote and where the autoshader draws)
+	// Terrain3D Scatter: live texture overrides (where the last bake wrote and where the autoshader draws)
 	if (region_uv.z > -1.0) {
 		uvec4 sc_on = uvec4(
 			index[0].z >= 0 ? uint(texelFetch(_sc_rule_mask, index[0], 0).r > 0.5) : 0u,
@@ -250,7 +250,7 @@ static String inject_rules(const String &p_code) {
 uint64_t TerrainScatter::rule_settings_hash(const Array &p_rules, const float *p_autoshade) {
 	sc::TextureRuleSet set;
 	for (int i = 0; i < p_rules.size(); i++) {
-		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)p_rules[i]);
+		const ScatterTextureOverride *r = Object::cast_to<ScatterTextureOverride>((Object *)p_rules[i]);
 		sc::TextureRule t;
 		if (scatter_core_rule(r, t)) set.rules.push_back(t);
 	}
@@ -262,8 +262,8 @@ uint64_t TerrainScatter::rule_settings_hash(const Array &p_rules, const float *p
 	}
 	sc::Hasher h;
 	h.word(set.hash());
-	for (int i = 0; i < p_rules.size(); i++) { // names: rule masks find rules by them
-		const ScatterTextureRule *r = Object::cast_to<ScatterTextureRule>((Object *)p_rules[i]);
+	for (int i = 0; i < p_rules.size(); i++) { // names: override masks find rules by them
+		const ScatterTextureOverride *r = Object::cast_to<ScatterTextureOverride>((Object *)p_rules[i]);
 		if (!r || !r->get_enabled()) continue;
 		const CharString n = r->mask_name(nullptr).utf8();
 		h.bytes(n.get_data(), n.length());
@@ -275,8 +275,8 @@ void TerrainScatter::update_rules_baked_state() {
 	Object *t = get_terrain();
 	const AutoShade as = t ? get_autoshade(t) : AutoShade();
 	const float now[4] = { as.slope, as.reduction, (float)as.base, (float)as.over };
-	const uint64_t lh = rule_settings_hash(texture_rules, now);
-	const uint64_t bh = rule_settings_hash(baked_texture_rules, baked_autoshade.size() == 4 ? baked_autoshade.ptr() : now);
+	const uint64_t lh = rule_settings_hash(texture_overrides, now);
+	const uint64_t bh = rule_settings_hash(baked_texture_overrides, baked_autoshade.size() == 4 ? baked_autoshade.ptr() : now);
 	if (lh != live.live_hash) live.params_dirty = true;
 	live.live_hash = lh;
 	live.baked_hash = bh;
@@ -287,39 +287,39 @@ void TerrainScatter::update_rules_baked_state() {
 	}
 }
 
-bool TerrainScatter::is_texture_rules_baked() {
+bool TerrainScatter::is_texture_overrides_baked() {
 	update_rules_baked_state();
 	return !live.unbaked;
 }
 
 // Scenes from before Bake: the rules in the scene are what the terrain has (when there is a record of what they wrote).
 void TerrainScatter::migrate_baked_rules() {
-	if (!baked_texture_rules.is_empty() || texture_rules.is_empty()) return;
+	if (!baked_texture_overrides.is_empty() || texture_overrides.is_empty()) return;
 	load_paint();
 	if (paint.rule_cells.empty()) return;
 	Array copy;
-	for (int i = 0; i < texture_rules.size(); i++) {
-		Ref<Resource> r = texture_rules[i];
+	for (int i = 0; i < texture_overrides.size(); i++) {
+		Ref<Resource> r = texture_overrides[i];
 		copy.push_back(r.is_valid() ? Variant(r->duplicate()) : Variant());
 	}
-	baked_texture_rules = copy; // baked_autoshade stays empty: the material's settings, as before
+	baked_texture_overrides = copy; // baked_autoshade stays empty: the material's settings, as before
 }
 
-void TerrainScatter::set_baked_texture_rules(const Array &p_rules) {
-	baked_texture_rules = p_rules;
+void TerrainScatter::set_baked_texture_overrides(const Array &p_rules) {
+	baked_texture_overrides = scatter_upgrade_overrides(p_rules); // old scenes: ScatterTextureRule -> ScatterTextureOverride
 	if (!is_inside_tree()) return; // loading
 	if (!is_read_only()) data_version = wanted_data_version();
 	update_rules_baked_state();
 	if (Engine::get_singleton()->is_editor_hint()) live.bake_running = true; // the live view stays until it is written
-	mark_rules_dirty("texture rules baked");
+	mark_rules_dirty("texture overrides baked");
 	refresh_warnings();
 }
 
-void TerrainScatter::bake_texture_rules() {
+void TerrainScatter::bake_texture_overrides() {
 	if (refuse_writes()) return;
 	Array copy;
-	for (int i = 0; i < texture_rules.size(); i++) {
-		Ref<Resource> r = texture_rules[i];
+	for (int i = 0; i < texture_overrides.size(); i++) {
+		Ref<Resource> r = texture_overrides[i];
 		copy.push_back(r.is_valid() ? Variant(r->duplicate()) : Variant());
 	}
 	Object *t = get_terrain();
@@ -330,7 +330,7 @@ void TerrainScatter::bake_texture_rules() {
 	a.push_back((float)as.base);
 	a.push_back((float)as.over);
 	baked_autoshade = a;
-	set_baked_texture_rules(copy);
+	set_baked_texture_overrides(copy);
 }
 
 // ------------------------------------------------------------------ the live view
@@ -411,9 +411,9 @@ bool TerrainScatter::live_rules_build_maps(Object *p_terrain, bool p_all) {
 	// what the live rules look at: shape radii (up to 4), whether any is near paths
 	std::vector<float> radii;
 	bool paths_used = false;
-	for (int i = 0; i < texture_rules.size(); i++) {
+	for (int i = 0; i < texture_overrides.size(); i++) {
 		sc::TextureRule t;
-		if (!scatter_core_rule(Object::cast_to<ScatterTextureRule>((Object *)texture_rules[i]), t)) continue;
+		if (!scatter_core_rule(Object::cast_to<ScatterTextureOverride>((Object *)texture_overrides[i]), t)) continue;
 		if (t.near_paths != 0) paths_used = true;
 		if (t.ground_shape == 0) continue;
 		const float r = std::min(sc::TEXTURE_RULE_MAX_RADIUS, std::max(vs, t.shape_radius));
@@ -509,7 +509,7 @@ bool TerrainScatter::live_rules_build_maps(Object *p_terrain, bool p_all) {
 		live_jobs.fields.resize(n);
 		live_jobs.shapes.resize(n);
 	}
-	const int64_t gid = WorkerThreadPool::get_singleton()->add_group_task(callable_mp(this, &TerrainScatter::live_map_job), (int)n, -1, true, "TerrainScatter live texture rules");
+	const int64_t gid = WorkerThreadPool::get_singleton()->add_group_task(callable_mp(this, &TerrainScatter::live_map_job), (int)n, -1, true, "TerrainScatter live texture overrides");
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(gid);
 	// to the GPU
 	std::map<std::pair<int, int>, int> layer_of;
@@ -558,7 +558,7 @@ bool TerrainScatter::live_rules_build_maps(Object *p_terrain, bool p_all) {
 		}
 	}
 	live_jobs = LiveJobs();
-	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': live texture rule maps for ", (int64_t)n, " region(s) (", (int64_t)field_regs.size(), " with ground) in ", (Time::get_singleton()->get_ticks_usec() - t0) / 1000.0, " ms.");
+	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': live texture override maps for ", (int64_t)n, " region(s) (", (int64_t)field_regs.size(), " with ground) in ", (Time::get_singleton()->get_ticks_usec() - t0) / 1000.0, " ms.");
 	return true;
 }
 
@@ -582,9 +582,9 @@ void TerrainScatter::live_rules_push_params(Object *p_terrain) {
 	E.fill(0.f);
 	seeds.fill(0);
 	int n = 0;
-	for (int i = 0; i < texture_rules.size() && n < LIVE_MAX_RULES; i++) {
+	for (int i = 0; i < texture_overrides.size() && n < LIVE_MAX_RULES; i++) {
 		sc::TextureRule t;
-		if (!scatter_core_rule(Object::cast_to<ScatterTextureRule>((Object *)texture_rules[i]), t)) continue;
+		if (!scatter_core_rule(Object::cast_to<ScatterTextureOverride>((Object *)texture_overrides[i]), t)) continue;
 		int slot = 0;
 		const float r = std::min(sc::TEXTURE_RULE_MAX_RADIUS, std::max(1e-3f, t.shape_radius));
 		for (int k = 1; k < (int)live.radii.size(); k++)
@@ -642,7 +642,7 @@ bool TerrainScatter::live_rules_install(Object *p_terrain) {
 		static bool warned = false;
 		if (!warned && !code.is_empty()) { // empty: no renderer (headless), nothing to show anyway
 			warned = true;
-			UtilityFunctions::push_warning("TerrainScatter: Terrain3D's terrain shader isn't the one the live texture rules know (no autoshader and control decoding found), so edits show only after Bake texture rules.");
+			UtilityFunctions::push_warning("TerrainScatter: Terrain3D's terrain shader isn't the one the live texture overrides know (no autoshader and control decoding found), so edits show only after Bake texture overrides.");
 		}
 		return false;
 	}
@@ -655,7 +655,7 @@ bool TerrainScatter::live_rules_install(Object *p_terrain) {
 	live.delay = 0.f;
 	live.params_hash = 0;
 	live_rules_push_params(p_terrain);
-	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': texture rules are shown live (not baked).");
+	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': texture overrides are shown live (not baked).");
 	return true;
 }
 
@@ -696,7 +696,7 @@ void TerrainScatter::live_rules_uninstall() {
 	live.fields_key = 0;
 	live.ground_dirty.clear();
 	live.mask_dirty.clear();
-	if (was && debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': texture rules baked; the live view is off.");
+	if (was && debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': texture overrides baked; the live view is off.");
 }
 
 void TerrainScatter::live_rules_process(double p_delta) {
@@ -743,9 +743,9 @@ void TerrainScatter::live_rules_process(double p_delta) {
 		std::vector<float> radii;
 		bool paths_used = false;
 		const float vs = (float)(double)terrain->call("get_vertex_spacing");
-		for (int i = 0; i < texture_rules.size(); i++) {
+		for (int i = 0; i < texture_overrides.size(); i++) {
 			sc::TextureRule t;
-			if (!scatter_core_rule(Object::cast_to<ScatterTextureRule>((Object *)texture_rules[i]), t)) continue;
+			if (!scatter_core_rule(Object::cast_to<ScatterTextureOverride>((Object *)texture_overrides[i]), t)) continue;
 			paths_used = paths_used || t.near_paths != 0;
 			const float r = std::min(sc::TEXTURE_RULE_MAX_RADIUS, std::max(vs, t.shape_radius));
 			if (t.ground_shape != 0 && radii.size() < 4 && std::find(radii.begin(), radii.end(), r) == radii.end()) radii.push_back(r);

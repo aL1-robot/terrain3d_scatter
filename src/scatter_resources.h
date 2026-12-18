@@ -15,8 +15,8 @@
 
 using namespace godot;
 
-// Editor: Godot shows an array item (texture rule, avoid rule, path rule...) as a button with the resource's name, or
-// its class name when it has none ("ScatterTextureRule" five times). These keep resource_name set to a short summary
+// Editor: Godot shows an array item (texture override, avoid rule, path rule...) as a button with the resource's name, or
+// its class name when it has none ("ScatterTextureOverride" five times). These keep resource_name set to a short summary
 // of the item (its texture, mesh or layer name: "Rock") while the name is empty or still that summary, so a name typed in the inspector
 // wins. The summary is not saved (scenes stay as they are) and is set with signals blocked: a rename is not an edit
 // and must not re-scatter. Nothing of this runs in a game.
@@ -227,11 +227,11 @@ protected:
 	static void _bind_methods();
 };
 
-// Texture rules (TerrainScatter.texture_rules): one rule of the stack that replaces Terrain3D's two-texture autoshader.
+// Texture overrides (TerrainScatter.texture_overrides): one rule of the stack that replaces Terrain3D's two-texture autoshader.
 // Where its conditions hold (height, slope, facing, hollows / ridges, near paths, noise) its texture covers the rules
 // before it. Written into the terrain's control map at scatter time, only where the terrain is autoshaded.
-class ScatterTextureRule : public Resource {
-	GDCLASS(ScatterTextureRule, Resource);
+class ScatterTextureOverride : public Resource {
+	GDCLASS(ScatterTextureOverride, Resource);
 
 public:
 	SC_PROP(bool, enabled, true)
@@ -260,10 +260,10 @@ public:
 	SC_PROP(float, noise_scale, 20.f)
 	SC_PROP(int, seed, 0)
 
-	ScatterTextureRule();
+	ScatterTextureOverride();
 	void update_label();
 	void refresh_label() { texture_label_id = -2; update_label(); }
-	// The name layers' texture rule masks use: the Name you typed (resource_name), else the texture's name in p_assets.
+	// The name layers' texture override masks use: the Name you typed (resource_name), else the texture's name in p_assets.
 	// Rules with the same name form one mask. The same in the editor and in a game (the summary label isn't saved).
 	String mask_name(Object *p_assets) const;
 
@@ -275,23 +275,23 @@ protected:
 	void _validate_property(PropertyInfo &p_property) const;
 };
 
-// A layer's mask from the TerrainScatter's texture rules: the layer is placed only where the named rule's texture shows
+// A layer's mask from the TerrainScatter's texture overrides: the layer is placed only where the named rule's texture shows
 // (or never there). "Shows" is after the rules below it in the list cover it. Density follows how much it shows; below
 // min_weight it counts as nothing. Several masks: the layer goes where any "Only" mask shows, minus every "Never" mask.
-class ScatterTextureRuleMask : public Resource {
-	GDCLASS(ScatterTextureRuleMask, Resource);
+class ScatterTextureOverrideMask : public Resource {
+	GDCLASS(ScatterTextureOverrideMask, Resource);
 
 public:
-	SC_PROP(String, rule_name, String())
+	SC_PROP(String, override_name, String())
 	int mode = 0; // 0 Only here, 1 Never here
 	void set_mode(int v) { mode = v; emit_changed(); }
 	int get_mode() const { return mode; }
 	SC_PROP(float, min_weight, 0.f)
 
-	// weak link (instance id) to the layer that holds this mask, set by ScatterLayer (for the rule_name dropdown)
+	// weak link (instance id) to the layer that holds this mask, set by ScatterLayer (for the override_name dropdown)
 	int64_t owner_layer_id = 0;
 
-	ScatterTextureRuleMask();
+	ScatterTextureOverrideMask();
 	void update_label();
 
 protected:
@@ -299,6 +299,46 @@ protected:
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;
 };
+
+// The old names of the two classes above (they were "texture rules" before 0.10.0 was released). Only here so scenes saved
+// with them load (a scene's class must exist, and be exposed, for the loader to create it): they only keep the values the
+// scene sets. The arrays that hold them swap them for the new classes as they are set (scatter_upgrade_overrides), so the
+// next save writes the new names. Not subclasses of the new ones, so the inspector's "New" menus don't offer them.
+#define SCATTER_LEGACY_RESOURCE(OLD)                                                                              \
+	class OLD : public Resource {                                                                                 \
+		GDCLASS(OLD, Resource);                                                                                   \
+                                                                                                                  \
+	public:                                                                                                       \
+		Dictionary values; /* every setting the scene set, by name */                                             \
+                                                                                                                  \
+	protected:                                                                                                    \
+		static void _bind_methods() {}                                                                            \
+		static bool own(const StringName &p_name) {                                                               \
+			const String n = p_name;                                                                              \
+			return !n.begins_with("resource_") && n != "script" && n != "metadata/_custom_type_script";          \
+		}                                                                                                         \
+		bool _set(const StringName &p_name, const Variant &p_value) {                                             \
+			if (!own(p_name)) return false;                                                                       \
+			values[p_name] = p_value;                                                                             \
+			return true;                                                                                          \
+		}                                                                                                         \
+		bool _get(const StringName &p_name, Variant &r_ret) const {                                               \
+			if (!own(p_name) || !values.has(p_name)) return false;                                                \
+			r_ret = values[p_name];                                                                               \
+			return true;                                                                                          \
+		}                                                                                                         \
+		void _get_property_list(List<PropertyInfo> *p_list) const { /* kept if saved or duplicated as it is */    \
+			const Array keys = values.keys();                                                                     \
+			for (int i = 0; i < keys.size(); i++)                                                                 \
+				p_list->push_back(PropertyInfo(values[keys[i]].get_type(), keys[i], PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE)); \
+		}                                                                                                         \
+	};
+SCATTER_LEGACY_RESOURCE(ScatterTextureRule)
+SCATTER_LEGACY_RESOURCE(ScatterTextureRuleMask)
+#undef SCATTER_LEGACY_RESOURCE
+// p_items with every ScatterTextureRule / ScatterTextureRuleMask replaced by a ScatterTextureOverride / ...Mask with the same
+// settings and name. Returns p_items itself when there is none (the usual case).
+Array scatter_upgrade_overrides(const Array &p_items);
 
 class ScatterProfile;
 
@@ -478,11 +518,11 @@ public:
 	Array get_attract() const { return attract; }
 	// D2: soft avoid rules of this layer act like hard ones (full size, full density, no overlap).
 	SC_PROP(bool, ignore_soft_rules, false)
-	// Array of ScatterTextureRuleMask: where the TerrainScatter's texture rules show, this layer is placed (or not).
-	Array texture_rule_masks = Array();
-	void set_texture_rule_masks(Array v) { texture_rule_masks = v; relink_rules(); emit_changed(); }
-	Array get_texture_rule_masks() const { return texture_rule_masks; }
-	std::vector<Ref<ScatterTextureRuleMask>> get_rule_masks() const; // valid ones only
+	// Array of ScatterTextureOverrideMask: where the TerrainScatter's texture overrides show, this layer is placed (or not).
+	Array texture_override_masks = Array();
+	void set_texture_override_masks(Array v) { texture_override_masks = scatter_upgrade_overrides(v); relink_rules(); emit_changed(); }
+	Array get_texture_override_masks() const { return texture_override_masks; }
+	std::vector<Ref<ScatterTextureOverrideMask>> get_rule_masks() const; // valid ones only
 
 	// L1 LOD: settings of "Generate LODs" (nothing happens until it is pressed)
 	SC_PROP(int, lod_mesh_levels, 3)
