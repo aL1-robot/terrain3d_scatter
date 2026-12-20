@@ -4560,6 +4560,92 @@ int main() {
 		CHECK(std::fabs(arc(in).back() - 34.0) < 0.05 && dist(in) > 2.95, "bent meshes: the inner line of a tight bend has no loop and keeps its distance");
 		CHECK(std::fabs(arc(out).back() - (40.0 + 4.712)) < 0.05 && dist(out) > 2.95, "bent meshes: the outer line goes round the corner, not across it");
 		CHECK(in.front().z > 2.9 && out.front().z < -2.9, "bent meshes: + is left of the path's direction, as for layers along a path");
+		// corners: a right angle between two samples, and a wide bend
+		std::vector<Pt> chop;
+		for (int i = 0; i <= 20; i++) chop.push_back({ i * 0.5 + 0.2, 0, 0 }); // the corner itself is at x = 10.45
+		for (int i = 0; i <= 20; i++) chop.push_back({ 10.45, 0.25 + i * 0.5, 0 });
+		std::vector<float> dl(chop.size(), 3.f), dr(chop.size(), -3.f);
+		std::vector<Pt> sl = chop, sr = chop;
+		sharpen_corners(sl, dl, 0.7, 0.75);
+		sharpen_corners(sr, dr, 0.7, 0.75);
+		auto corners_of = [](const std::vector<Pt> &p_l) {
+			std::vector<Pt> o;
+			for (const Pt &a : p_l)
+				if (a.corner) o.push_back(a);
+			return o;
+		};
+		const std::vector<Pt> c0 = corners_of(sl), cL = corners_of(simplify(densify(offset_line(sl, dl), 0.25), 0.02, true)), cR = corners_of(simplify(densify(offset_line(sr, dr), 0.25), 0.02, true));
+		CHECK(c0.size() == 1 && std::fabs(c0[0].x - 10.45) < 1e-6 && std::fabs(c0[0].z) < 1e-6 && sl.size() == dl.size(), "path pieces: a corner chopped by the sampling is put back where the lines meet");
+		CHECK(cL.size() == 1 && std::hypot(cL[0].x - 13.45, cL[0].z + 3.0) < 0.01 && cR.size() == 1 && std::hypot(cR[0].x - 7.45, cR[0].z - 3.0) < 0.01,
+				"path pieces: beside the path, the corner is where both sides' lines meet, outside and inside");
+		std::vector<Pt> wide;
+		for (int i = 0; i <= 60; i++) wide.push_back({ 5 * std::sin(i * 0.05), 5 - 5 * std::cos(i * 0.05), 0 });
+		std::vector<float> dw(wide.size(), 0.f);
+		sharpen_corners(wide, dw, 0.7, 0.75);
+		CHECK(corners_of(wide).empty() && wide.size() == 61, "path pieces: a bend of 5 m radius is no corner");
+		// layout: post 0.2 between panels of 3, on 20 m with a corner at 8
+		auto gapless = [](const std::vector<Placed> &p, double p_to) {
+			double at = 0.0;
+			for (const Placed &q : p) {
+				if (std::fabs(q.from - at) > 1e-6 || !(q.length > 0.0)) return false;
+				at = q.from + q.length;
+			}
+			return std::fabs(at - p_to) < 1e-6;
+		};
+		auto order = [](const std::vector<Placed> &p) {
+			std::string o;
+			for (const Placed &q : p) o += (char)('0' + q.id);
+			return o;
+		};
+		const Item panel{ 1, 3.0, true }, gate{ 2, 2.0, false }, post{ 3, 0.2, false }, tower{ 4, 1.0, false };
+		Set fence;
+		fence.middle = { panel };
+		fence.between = fence.start = fence.end = fence.corner = post;
+		const std::vector<Placed> fp = layout(20.0, { 8.0 }, fence, true);
+		bool posts = true;
+		for (const Placed &q : fp) posts = posts && (q.id != 3 || q.length == 0.2);
+		CHECK(gapless(fp, 20.0) && posts && order(fp) == "3131313131313", "path pieces: post, panel, post: no gaps, no double posts at the corner or the ends, posts keep their size");
+		bool at_corner = false;
+		for (const Placed &q : fp) at_corner = at_corner || (q.role == 4 && std::fabs(q.from + 0.5 * q.length - 8.0) < 1e-9);
+		CHECK(at_corner, "path pieces: the corner piece is centred on the corner");
+		Set wall;
+		wall.middle = { panel, panel, gate };
+		wall.start = wall.end = tower;
+		const std::vector<Placed> wp = layout(26.0, {}, wall, true);
+		bool gates = true;
+		for (const Placed &q : wp) gates = gates && (q.id != 2 || q.length == 2.0);
+		CHECK(gapless(wp, 26.0) && gates && order(wp) == "41121121124", "path pieces: middles come in turn, and one that keeps its shape is not stretched");
+		const std::vector<Placed> np = layout(12.0, {}, wall, false);
+		CHECK(order(np) == "41124" && np[1].length == 3.0 && np.back().from == 9.0, "path pieces: without stretching, the end piece follows the last middle that fits");
+		CHECK(order(layout(1.5, { 0.7 }, wall, true)) == "41" && layout(0.5, {}, wall, true).size() == 1 && layout(20.0, { 5.0, 5.4 }, { {}, {}, {}, {}, tower }, true).size() == 1,
+				"path pieces: on a path too short for all of them the end, then the start is left out; corners that overlap count once");
+		bool as_before = true; // one mesh without pieces: the same count and lengths as fit_pieces
+		for (int i = 1; i < 400; i++) {
+			const double L = i * 0.173;
+			for (bool st : { true, false }) {
+				const Fit f = fit_pieces(L, 3.7, st);
+				const std::vector<Placed> p = layout(L, {}, { { { 0, 3.7, true } }, {}, {}, {}, {} }, st);
+				as_before = as_before && (int)p.size() == f.count && (p.empty() || std::fabs(p.back().from + p.back().length - f.count * f.length) < 1e-9);
+			}
+		}
+		CHECK(as_before, "path pieces: a single mesh is laid out as before");
+		// a piece placed unbent, and one mirrored
+		Surf one, two;
+		one.stride = two.stride = 1;
+		Piece c;
+		c.length = c.size = 4.f;
+		c.y = 5.f;
+		place(box, c, 10.0, 20.0, 0.0, 1.0, one); // its length along +z
+		place(mirrored(box, 0.f, 4.f), c, 10.0, 20.0, 0.0, 1.0, two);
+		float lo[3] = { 99, 99, 99 }, hi[3] = { -99, -99, -99 };
+		for (int i = 0; i < one.count(); i++)
+			for (int k = 0; k < 3; k++) {
+				lo[k] = std::min(lo[k], one.pos[(size_t)i * 3 + k]);
+				hi[k] = std::max(hi[k], one.pos[(size_t)i * 3 + k]);
+			}
+		CHECK(std::fabs(lo[0] - 9.9f) < 1e-4f && std::fabs(hi[0] - 10.1f) < 1e-4f && lo[1] == 5.f && hi[1] == 6.f && std::fabs(lo[2] - 18.f) < 1e-4f && std::fabs(hi[2] - 22.f) < 1e-4f && normals_agree(one) && std::fabs(volume(one) - 0.8) < 1e-4,
+				"path pieces: a piece that keeps its shape stands centred on its spot, along the line");
+		CHECK(normals_agree(two) && std::fabs(volume(two) - 0.8) < 1e-4, "path pieces: a mirrored piece is not inside out");
 		std::vector<Pt> hill;
 		for (int i = 0; i <= 40; i++) hill.push_back({ i * 0.5, 0, i * 0.1f });
 		smooth_heights(hill, 4.0);

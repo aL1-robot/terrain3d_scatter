@@ -6,7 +6,7 @@
 	<description>
 		Used in [member TerrainPath.path_meshes]. The mesh is placed end to end along the path, and every piece bends with the curve and the ground, without gaps or kinks between them. It is cut by itself where the line bends, so a plain box works as well as a finely divided model. Uprights stay vertical on a slope.
 		The mesh should stand on Y = 0 and be as long as one piece along X or Z. With the length along X, its +Z side faces the path, on both sides of it (with the length along Z, its -X side); turn it round with [member flip].
-		The meshes are built in the editor and saved with the scene, so a running game only draws them. They do not change the terrain and do not keep scatter away. For separate objects at regular distances (trees, lamp posts) use a [ScatterProfile] in the path's [member TerrainArea.profile] instead.
+		The meshes are built in the editor and saved with the scene, so a running game only draws them. They do not change the terrain and do not keep scatter away. For posts between the panels, gates, ends and corners add [member pieces]. For separate objects at regular distances (trees, lamp posts) use a [ScatterProfile] in the path's [member TerrainArea.profile] instead.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -19,6 +19,9 @@
 		</member>
 		<member name="collision_layer" type="int" setter="set_collision_layer" getter="get_collision_layer" default="1">
 			The physics layers the meshes are on.
+		</member>
+		<member name="corner_angle" type="float" setter="set_corner_angle" getter="get_corner_angle" default="40.0">
+			With a Corner or Between piece in [member pieces]: how many degrees the path has to turn at one spot (within about a metre) to count as a corner. Wide bends are no corners, the meshes just follow them. For a real corner set the point's [b]Handles[/b] to Sharp.
 		</member>
 		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
 			Off: this mesh is not built.
@@ -41,7 +44,7 @@
 			Replaces the mesh's own materials. Empty = the mesh's own.
 		</member>
 		<member name="mesh" type="Resource" setter="set_mesh" getter="get_mesh">
-			The mesh of one piece: a [Mesh], or a scene such as a [code].glb[/code], whose meshes are used together.
+			The mesh of one piece: a [Mesh], or a scene such as a [code].glb[/code], whose meshes are used together. Not used when [member pieces] has Middle pieces.
 		</member>
 		<member name="mesh_scale" type="float" setter="set_mesh_scale" getter="get_mesh_scale" default="1.0">
 			Size of the mesh.
@@ -51,6 +54,9 @@
 		</member>
 		<member name="piece_length" type="float" setter="set_piece_length" getter="get_piece_length" default="0.0">
 			How long one piece is along the path, in metres: the mesh is stretched or squeezed to it. 0 = the mesh's own length.
+		</member>
+		<member name="pieces" type="ScatterPathPiece[]" setter="set_pieces" getter="get_pieces" default="[]">
+			Other meshes in the row, one [ScatterPathPiece] each: posts between the panels, a start, an end, corners, a gate every few panels. Empty = [member mesh] all along.
 		</member>
 		<member name="sides" type="int" setter="set_sides" getter="get_sides" default="0">
 			[b]Both sides[/b] (0), [b]Left[/b] (1) or [b]Right[/b] (2) of the path, seen in its direction from its first point to its last, or on the [b]Centre line[/b] (3).

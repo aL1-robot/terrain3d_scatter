@@ -14,6 +14,59 @@ using namespace godot;
 
 struct PathMeshSource; // the mesh's triangles in the piece's axes (path_meshes.cpp)
 
+// A mesh slot of a rule or piece: the mesh, and its triangles, read once (reading them back from the graphics card is slow).
+struct PathMeshSlot {
+	Ref<Resource> mesh; // a Mesh, or a scene whose MeshInstance3Ds are used
+	void set(const Ref<Resource> &v, const Callable &p_on_changed);
+	bool changed(); // the mesh says it changed: false when only reading it made it say so
+	std::shared_ptr<const PathMeshSource> get_source(); // null when it has no triangles
+	std::vector<Ref<Material>> materials() const; // of each of the source's surfaces
+	String label() const;
+
+private:
+	std::shared_ptr<const PathMeshSource> source;
+	bool reading = false;
+};
+
+// A mesh with its own place in the row (ScatterPathMesh.pieces): a post, a gate, a wall's end, a corner tower.
+class ScatterPathPiece : public Resource {
+	GDCLASS(ScatterPathPiece, Resource);
+
+public:
+	enum Role {
+		ROLE_MIDDLE = 0, // fills the row; several take turns
+		ROLE_BETWEEN = 1, // between every two middles, and at ends and corners without a piece of their own
+		ROLE_START = 2, // at the path's first point
+		ROLE_END = 3, // at its last
+		ROLE_CORNER = 4, // where the path turns sharply
+	};
+	enum Fit {
+		FIT_AUTO = 0, // Between and Corner keep their shape, the others bend
+		FIT_BEND = 1,
+		FIT_KEEP = 2, // neither bent nor stretched
+	};
+	int role = ROLE_MIDDLE;
+	void set_role(int v) { role = v; emit_changed(); notify_property_list_changed(); }
+	int get_role() const { return role; }
+	PathMeshSlot slot;
+	void set_mesh(const Ref<Resource> &v) { slot.set(v, callable_mp(this, &ScatterPathPiece::on_mesh_changed)); emit_changed(); }
+	Ref<Resource> get_mesh() const { return slot.mesh; }
+	SC_PROP(int, repeat, 1) // Middle: how many in a row before the next one's turn
+	SC_PROP(float, length, 0.f) // m along the path; 0 = the mesh's own
+	SC_PROP(int, length_axis, 0) // 0 the longer of X and Z, 1 X, 2 Z
+	SC_PROP(int, fit, FIT_AUTO)
+	bool keeps_shape() const { return fit == FIT_KEEP || (fit == FIT_AUTO && (role == ROLE_BETWEEN || role == ROLE_CORNER)); }
+
+	ScatterPathPiece();
+	void update_label();
+
+protected:
+	String auto_label;
+	void on_mesh_changed() { if (slot.changed()) emit_changed(); }
+	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
+};
+
 // One mesh repeated along a TerrainPath and bent to follow it (TerrainPath.path_meshes): a wall, a kerb, a rail.
 class ScatterPathMesh : public Resource {
 	GDCLASS(ScatterPathMesh, Resource);
@@ -25,9 +78,13 @@ public:
 		GROUND_PATH = 2, // at the path's own height (a pipe or handrail in the air)
 	};
 	SC_PROP(bool, enabled, true)
-	Ref<Resource> mesh; // a Mesh, or a scene whose MeshInstance3Ds are used
-	void set_mesh(const Ref<Resource> &v);
-	Ref<Resource> get_mesh() const { return mesh; }
+	PathMeshSlot slot;
+	void set_mesh(const Ref<Resource> &v) { slot.set(v, callable_mp(this, &ScatterPathMesh::on_mesh_changed)); emit_changed(); }
+	Ref<Resource> get_mesh() const { return slot.mesh; }
+	Array pieces; // ScatterPathPiece
+	void set_pieces(const Array &v);
+	Array get_pieces() const { return pieces; }
+	SC_PROP(float, corner_angle, 40.f) // degrees the path turns at one spot to count as a corner
 	SC_PROP(Ref<Material>, material, Ref<Material>()) // empty = the mesh's own
 	SC_PROP(int, sides, 0) // 0 Both sides, 1 Left, 2 Right, 3 Centre line (as ScatterLayer.path_sides)
 	SC_PROP(float, offset, 0.5f) // m from the edge of the path's flat part
@@ -50,17 +107,18 @@ public:
 
 	ScatterPathMesh();
 	void update_label();
-	// The mesh's triangles, read once (reading them back from the graphics card is slow); null when it has none.
-	std::shared_ptr<const PathMeshSource> get_source();
-	// The material of each of the source's surfaces.
-	std::vector<Ref<Material>> surface_materials() const;
-	int mesh_edits = 0; // how often the mesh itself changed since it was loaded (a BoxMesh's size)
+	bool has_piece(int p_role) const;
+	bool has_corners() const { return has_piece(ScatterPathPiece::ROLE_CORNER) || has_piece(ScatterPathPiece::ROLE_BETWEEN); }
+	// The materials of source 0 (mesh) or 1.. (pieces): see ScatterPathMeshData.chunks, "surfaces".
+	std::vector<Ref<Material>> source_materials(int p_source) const;
+	static constexpr int SOURCE_STEP = 1024; // a surface is stored as source x this + its index
 
 protected:
-	std::shared_ptr<const PathMeshSource> source;
 	String auto_label;
-	bool reading = false; // in get_source
-	void on_mesh_changed();
+	int shown_state = 0; // which settings the pieces hide
+	void on_mesh_changed() { if (slot.changed()) emit_changed(); }
+	void on_piece_changed();
+	void update_shown();
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;
 };
@@ -72,7 +130,7 @@ class ScatterPathMeshData : public Resource {
 public:
 	// One Dictionary per drawn part, about 32 m of one rule's mesh on one side: "mesh" (ArrayMesh, around "origin",
 	// without materials), "origin" (Vector3, world), "rule" (index in path_meshes), "surfaces" (PackedInt32Array: the
-	// source surface of each of the mesh's).
+	// source surface of each of the mesh's: ScatterPathMesh::SOURCE_STEP x source + surface).
 	Array chunks;
 	void set_chunks(const Array &v) { chunks = v; }
 	Array get_chunks() const { return chunks; }

@@ -32,11 +32,12 @@ struct PathMeshSource {
 	struct Surface {
 		sc::bent::Surf s; // x = the mesh's own length axis (see along_z), extra: colour 4, UV 2, UV2 2
 		bool color = false, uv = false, uv2 = false;
-		int index = 0; // among all surfaces of the source (surface_materials)
+		int index = 0; // among all surfaces of the source (PathMeshSlot::materials)
 	};
 	std::vector<Surface> surfaces; // as modelled: X, Y, Z
 	float lo[3] = { 0, 0, 0 }, hi[3] = { 0, 0, 0 };
 	int64_t vertices = 0;
+	uint64_t content = 0; // hash of the triangles: tells whether the mesh really changed
 };
 
 // ------------------------------------------------------------------ the rule
@@ -89,44 +90,32 @@ struct Hasher { // FNV-1a over the raw values
 
 } // namespace
 
-ScatterPathMesh::ScatterPathMesh() {
-	scatter_label_watch(this, callable_mp(this, &ScatterPathMesh::update_label));
-	update_label();
-}
-
-// Item label in the path's list (see scatter_label_set): the mesh's name.
-void ScatterPathMesh::update_label() {
-	String n = "(no mesh)";
-	if (mesh.is_valid()) {
-		n = mesh->get_path().is_empty() || mesh->get_path().contains("::") ? mesh->get_name() : mesh->get_path().get_file().get_basename();
-		if (n.is_empty()) n = mesh->get_class();
-	}
-	scatter_label_set(this, auto_label, n);
-}
-
-void ScatterPathMesh::set_mesh(const Ref<Resource> &v) {
-	const Callable cb = callable_mp(this, &ScatterPathMesh::on_mesh_changed);
-	if (mesh.is_valid() && mesh->is_connected("changed", cb)) mesh->disconnect("changed", cb);
+void PathMeshSlot::set(const Ref<Resource> &v, const Callable &p_on_changed) {
+	if (mesh.is_valid() && mesh->is_connected("changed", p_on_changed)) mesh->disconnect("changed", p_on_changed);
 	mesh = v;
-	if (mesh.is_valid()) mesh->connect("changed", cb);
+	if (mesh.is_valid()) mesh->connect("changed", p_on_changed);
 	source.reset();
-	emit_changed();
 }
 
-void ScatterPathMesh::on_mesh_changed() {
-	if (reading) return; // a BoxMesh says so when it is first read: nothing changed
+bool PathMeshSlot::changed() {
+	if (reading) return false; // a BoxMesh says so when it is first read: nothing changed
 	source.reset();
-	mesh_edits++;
-	emit_changed();
+	return true;
 }
 
-std::vector<Ref<Material>> ScatterPathMesh::surface_materials() const {
+String PathMeshSlot::label() const {
+	if (mesh.is_null()) return "(no mesh)";
+	const String n = mesh->get_path().is_empty() || mesh->get_path().contains("::") ? mesh->get_name() : mesh->get_path().get_file().get_basename();
+	return n.is_empty() ? mesh->get_class() : n;
+}
+
+std::vector<Ref<Material>> PathMeshSlot::materials() const {
 	std::vector<Ref<Material>> out;
 	for (const Part &p : parts_of(mesh)) out.insert(out.end(), p.materials.begin(), p.materials.end());
 	return out;
 }
 
-std::shared_ptr<const PathMeshSource> ScatterPathMesh::get_source() {
+std::shared_ptr<const PathMeshSource> PathMeshSlot::get_source() {
 	if (source || mesh.is_null()) return source;
 	reading = true;
 	auto S = std::make_shared<PathMeshSource>();
@@ -186,21 +175,115 @@ std::shared_ptr<const PathMeshSource> ScatterPathMesh::get_source() {
 	}
 	reading = false;
 	if (S->surfaces.empty()) return nullptr;
+	Hasher h;
+	for (const PathMeshSource::Surface &o : S->surfaces) {
+		for (const std::vector<float> *v : { &o.s.pos, &o.s.nrm, &o.s.tan, &o.s.extra }) h.bytes(v->data(), v->size() * sizeof(float));
+		h.bytes(o.s.idx.data(), o.s.idx.size() * sizeof(int));
+		for (int v : { o.index, (int)o.color, (int)o.uv, (int)o.uv2 }) h.add((int32_t)v);
+	}
+	S->content = h.h;
 	source = S;
 	return source;
+}
+
+// ---- a piece
+ScatterPathPiece::ScatterPathPiece() {
+	scatter_label_watch(this, callable_mp(this, &ScatterPathPiece::update_label));
+	update_label();
+}
+
+void ScatterPathPiece::update_label() {
+	static const char *ROLES[] = { "Middle", "Between", "Start", "End", "Corner" };
+	scatter_label_set(this, auto_label, String(ROLES[std::min(4, std::max(0, role))]) + ": " + slot.label());
+}
+
+void ScatterPathPiece::_validate_property(PropertyInfo &p_property) const {
+	scatter_label_validate(this, auto_label, p_property);
+	if (p_property.name == StringName("repeat") && role != ROLE_MIDDLE) p_property.usage = PROPERTY_USAGE_STORAGE;
+}
+
+// ---- the rule
+ScatterPathMesh::ScatterPathMesh() {
+	scatter_label_watch(this, callable_mp(this, &ScatterPathMesh::update_label));
+	update_label();
+}
+
+// Item label in the path's list (see scatter_label_set): the mesh's name (of its first middle piece when it has any).
+void ScatterPathMesh::update_label() {
+	String n = slot.label();
+	for (int i = 0; i < pieces.size(); i++) {
+		const Ref<ScatterPathPiece> p = pieces[i];
+		if (p.is_null() || (p->role != ScatterPathPiece::ROLE_MIDDLE && slot.mesh.is_valid())) continue;
+		n = p->slot.label();
+		break;
+	}
+	scatter_label_set(this, auto_label, n);
+}
+
+void ScatterPathMesh::set_pieces(const Array &v) {
+	const Callable cb = callable_mp(this, &ScatterPathMesh::on_piece_changed);
+	for (int i = 0; i < pieces.size(); i++) {
+		const Ref<ScatterPathPiece> p = pieces[i];
+		if (p.is_valid() && p->is_connected("changed", cb)) p->disconnect("changed", cb);
+	}
+	pieces = v;
+	for (int i = 0; i < pieces.size(); i++) {
+		const Ref<ScatterPathPiece> p = pieces[i];
+		if (p.is_valid() && !p->is_connected("changed", cb)) p->connect("changed", cb);
+	}
+	on_piece_changed();
+}
+
+void ScatterPathMesh::on_piece_changed() {
+	update_shown();
+	emit_changed();
+}
+
+// The inspector is rebuilt only when other settings show: not while a slider of a piece is dragged.
+void ScatterPathMesh::update_shown() {
+	const int state = (has_piece(ScatterPathPiece::ROLE_MIDDLE) ? 1 : 0) | (has_corners() ? 2 : 0);
+	if (state == shown_state) return;
+	shown_state = state;
+	notify_property_list_changed();
+}
+
+bool ScatterPathMesh::has_piece(int p_role) const {
+	for (int i = 0; i < pieces.size(); i++) {
+		const Ref<ScatterPathPiece> p = pieces[i];
+		if (p.is_valid() && p->role == p_role) return true;
+	}
+	return false;
+}
+
+std::vector<Ref<Material>> ScatterPathMesh::source_materials(int p_source) const {
+	if (p_source == 0) return slot.materials();
+	const Ref<ScatterPathPiece> p = p_source <= pieces.size() ? pieces[p_source - 1] : Variant();
+	return p.is_valid() ? p->slot.materials() : std::vector<Ref<Material>>();
 }
 
 void ScatterPathMesh::_validate_property(PropertyInfo &p_property) const {
 	scatter_label_validate(this, auto_label, p_property);
 	const StringName n = p_property.name; // settings without an effect are hidden (they stay in the file)
 	if (n == StringName("smoothing") && ground_mode != GROUND_FOLLOW) p_property.usage = PROPERTY_USAGE_STORAGE;
+	if ((n == StringName("mesh") || n == StringName("piece_length") || n == StringName("length_axis")) && (shown_state & 1)) p_property.usage = PROPERTY_USAGE_STORAGE; // the Middle pieces take its place
+	if (n == StringName("corner_angle") && !(shown_state & 2)) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("collision_layer") && !collision) p_property.usage = PROPERTY_USAGE_STORAGE;
 }
 
-#define PM_BIND(NAME, INFO) \
-	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &ScatterPathMesh::set_##NAME); \
-	ClassDB::bind_method(D_METHOD("get_" #NAME), &ScatterPathMesh::get_##NAME); \
+#define PM_BIND_IN(CLASS, NAME, INFO) \
+	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &CLASS::set_##NAME); \
+	ClassDB::bind_method(D_METHOD("get_" #NAME), &CLASS::get_##NAME); \
 	ADD_PROPERTY(INFO, "set_" #NAME, "get_" #NAME);
+#define PM_BIND(NAME, INFO) PM_BIND_IN(ScatterPathMesh, NAME, INFO)
+
+void ScatterPathPiece::_bind_methods() {
+	PM_BIND_IN(ScatterPathPiece, role, PropertyInfo(Variant::INT, "role", PROPERTY_HINT_ENUM, "Middle,Between,Start,End,Corner"))
+	PM_BIND_IN(ScatterPathPiece, mesh, PropertyInfo(Variant::OBJECT, "mesh", PROPERTY_HINT_RESOURCE_TYPE, "Mesh,PackedScene"))
+	PM_BIND_IN(ScatterPathPiece, repeat, PropertyInfo(Variant::INT, "repeat", PROPERTY_HINT_RANGE, "1,50,1,or_greater"))
+	PM_BIND_IN(ScatterPathPiece, length, PropertyInfo(Variant::FLOAT, "length", PROPERTY_HINT_RANGE, "0,50,0.05,or_greater,suffix:m"))
+	PM_BIND_IN(ScatterPathPiece, length_axis, PropertyInfo(Variant::INT, "length_axis", PROPERTY_HINT_ENUM, "Automatic,X,Z"))
+	PM_BIND_IN(ScatterPathPiece, fit, PropertyInfo(Variant::INT, "fit", PROPERTY_HINT_ENUM, "Automatic,Bend with the path,Keep its shape"))
+}
 
 void ScatterPathMesh::_bind_methods() {
 	PM_BIND(enabled, PropertyInfo(Variant::BOOL, "enabled"))
@@ -215,6 +298,8 @@ void ScatterPathMesh::_bind_methods() {
 	PM_BIND(mesh_scale, PropertyInfo(Variant::FLOAT, "mesh_scale", PROPERTY_HINT_RANGE, "0.05,10,0.01,or_greater,suffix:x"))
 	PM_BIND(piece_length, PropertyInfo(Variant::FLOAT, "piece_length", PROPERTY_HINT_RANGE, "0,50,0.05,or_greater,suffix:m"))
 	PM_BIND(stretch_to_fit, PropertyInfo(Variant::BOOL, "stretch_to_fit"))
+	PM_BIND(pieces, PropertyInfo(Variant::ARRAY, "pieces", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPathPiece"))
+	PM_BIND(corner_angle, PropertyInfo(Variant::FLOAT, "corner_angle", PROPERTY_HINT_RANGE, "10,120,1,suffix:deg"))
 	ADD_GROUP("Ground", "");
 	PM_BIND(ground_mode, PropertyInfo(Variant::INT, "ground_mode", PROPERTY_HINT_ENUM, "Follow the ground,Level pieces,Path height"))
 	PM_BIND(smoothing, PropertyInfo(Variant::FLOAT, "smoothing", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m"))
@@ -287,7 +372,7 @@ void TerrainPath::show_path_meshes() {
 	const Ref<World3D> world = get_world_3d();
 	if (world.is_null()) return;
 	const bool game = !Engine::get_singleton()->is_editor_hint();
-	std::vector<std::vector<Ref<Material>>> materials((size_t)path_meshes.size());
+	std::unordered_map<int64_t, std::vector<Ref<Material>>> materials; // per rule and source
 	const Array chunks = path_mesh_data->get_chunks();
 	for (int i = 0; i < chunks.size(); i++) {
 		const Dictionary c = chunks[i];
@@ -303,11 +388,15 @@ void TerrainPath::show_path_meshes() {
 		rs->instance_attach_object_instance_id(s.instance, get_instance_id()); // clicking it selects the path
 		rs->instance_geometry_set_cast_shadows_setting(s.instance, r->get_cast_shadows() ? RenderingServer::SHADOW_CASTING_SETTING_ON : RenderingServer::SHADOW_CASTING_SETTING_OFF);
 		if (r->get_view_distance() > 0.f) rs->instance_geometry_set_visibility_range(s.instance, 0.f, r->get_view_distance(), 0.f, 0.f, RenderingServer::VISIBILITY_RANGE_FADE_DISABLED);
-		std::vector<Ref<Material>> &mats = materials[ri];
-		if (mats.empty()) mats = r->surface_materials();
 		const PackedInt32Array from = c.get("surfaces", PackedInt32Array());
 		for (int k = 0; k < m->get_surface_count() && k < from.size(); k++) {
-			const Ref<Material> mat = r->get_material().is_valid() ? r->get_material() : (from[k] < (int)mats.size() ? mats[from[k]] : Ref<Material>());
+			Ref<Material> mat = r->get_material();
+			if (mat.is_null()) {
+				const int source = from[k] / ScatterPathMesh::SOURCE_STEP, surface = from[k] % ScatterPathMesh::SOURCE_STEP;
+				const auto f = materials.try_emplace(((int64_t)ri << 32) | source);
+				if (f.second) f.first->second = r->source_materials(source);
+				if (surface < (int)f.first->second.size()) mat = f.first->second[surface];
+			}
 			if (mat.is_valid()) {
 				rs->instance_set_surface_override_material(s.instance, k, mat->get_rid());
 				s.materials.push_back(mat); // kept alive while it is drawn
@@ -348,11 +437,21 @@ void TerrainPath::preview_path_meshes() {
 struct PathMeshJob {
 	struct Strip {
 		int rule = 0;
-		std::vector<PathMeshSource::Surface> src; // x along, z to the right
+		struct Mold { // one mesh of the row
+			std::vector<PathMeshSource::Surface> src; // x along, z to the right; the indices as stored (SOURCE_STEP)
+			sc::bent::Piece piece; // what its pieces have in common
+			bool keep = false; // placed as it is, not bent
+			bool used = false;
+		};
+		struct Spot {
+			int mold;
+			double from, length;
+			bool corner;
+			float y; // Level pieces and those that keep their shape: the height it stands at
+		};
 		sc::bent::Line line;
-		sc::bent::Fit fit;
-		sc::bent::Piece piece; // what its pieces have in common
-		std::vector<float> level_y; // Level pieces: each one's height
+		std::vector<Mold> molds;
+		std::vector<Spot> spots;
 	};
 	struct Part {
 		std::shared_ptr<const Strip> strip;
@@ -371,19 +470,44 @@ void TerrainPath::run_path_mesh_part(int p_index) {
 	using namespace sc::bent;
 	PathMeshJob::Part &part = path_mesh_job->parts[(size_t)p_index];
 	const PathMeshJob::Strip &S = *part.strip;
-	const int g = S.line.segment_at(0.5 * (part.first + part.last) * S.fit.length);
+	const double start = S.spots[(size_t)part.first].from, stop = S.spots[(size_t)part.last - 1].from + S.spots[(size_t)part.last - 1].length;
+	const int g = S.line.segment_at(0.5 * (start + stop));
 	part.origin = Vector3(std::round(S.line.p[g].x), std::round(S.line.p[g].y), std::round(S.line.p[g].z)); // whole metres: exact
-	for (const PathMeshSource::Surface &sf : S.src) {
+	auto on_line = [&](double p_s) {
+		const int i = S.line.segment_at(p_s);
+		const Line::Seg &e = S.line.seg[i];
+		return Vector2((float)(S.line.p[i].x - part.origin.x + e.fx * (p_s - S.line.s[i])), (float)(S.line.p[i].z - part.origin.z + e.fz * (p_s - S.line.s[i])));
+	};
+	std::vector<std::pair<const PathMeshSource::Surface *, int>> todo;
+	for (size_t m = 0; m < S.molds.size(); m++)
+		for (const PathMeshSource::Surface &sf : S.molds[m].src) todo.push_back({ &sf, (int)m });
+	for (const auto &t : todo) {
+		const PathMeshSource::Surface &sf = *t.first;
+		const PathMeshJob::Strip::Mold &mold = S.molds[(size_t)t.second];
 		Surf o;
 		o.stride = sf.s.stride;
 		for (int p = part.first; p < part.last; p++) {
-			Piece c = S.piece;
-			c.from = p * S.fit.length;
+			const PathMeshJob::Strip::Spot &at = S.spots[(size_t)p];
+			if (at.mold != t.second) continue;
+			Piece c = mold.piece;
+			c.from = at.from;
+			c.length = at.length;
 			c.ox = part.origin.x;
 			c.oy = part.origin.y;
 			c.oz = part.origin.z;
-			if (c.level) c.y = S.level_y[(size_t)p];
-			bend(sf.s, S.line, c, o);
+			c.y = at.y;
+			if (!mold.keep) {
+				bend(sf.s, S.line, c, o);
+				continue;
+			}
+			// as it is: on the straight line between its ends; on a corner, on the corner itself and facing half way
+			const Vector2 a = on_line(at.from), b = on_line(at.from + at.length);
+			const Vector2 mid = at.corner ? on_line(at.from + 0.5 * at.length) : 0.5f * (a + b);
+			Vector2 dir = b - a;
+			if (dir.length() < 1e-4f) dir = Vector2((float)S.line.seg[g].fx, (float)S.line.seg[g].fz);
+			dir = dir.normalized();
+			c.ox = c.oz = 0.0; // (on_line is around the origin already)
+			place(sf.s, c, mid.x, mid.y, dir.x, dir.y, o);
 		}
 		const int vc = o.count();
 		if (o.idx.empty()) continue;
@@ -444,11 +568,19 @@ void TerrainPath::rebuild_path_meshes() {
 	const uint64_t t0 = Time::get_singleton()->get_ticks_usec();
 	TerrainScatter *ts = get_scatter();
 
+	struct Source { // one mesh of a rule
+		int id; // 0 the rule's mesh, 1.. its pieces
+		int role, repeat;
+		bool keep, along_z;
+		float length; // m, 0 = the mesh's own
+		std::shared_ptr<const PathMeshSource> src;
+	};
+	std::vector<std::unique_ptr<std::vector<Source>>> rule_sources;
 	struct Strip { // one rule on one side
 		int rule;
 		ScatterPathMesh *r;
-		std::shared_ptr<const PathMeshSource> src;
-		bool along_z;
+		const std::vector<Source> *sources;
+		bool reversed; // the line runs against the path
 		std::vector<Pt> line;
 	};
 	std::vector<Strip> strips;
@@ -474,15 +606,31 @@ void TerrainPath::rebuild_path_meshes() {
 	const PackedVector3Array cl = get_enabled() && !path_meshes.is_empty() ? get_centerline(0.5f) : PackedVector3Array();
 	const int n = cl.size();
 	const std::vector<float> ws = n >= 2 ? widths_along(n) : std::vector<float>();
-	int edits = 0;
 	for (int i = 0; i < path_meshes.size() && n >= 2; i++) {
 		Ref<ScatterPathMesh> r = path_meshes[i];
 		if (r.is_null()) continue;
-		edits += r->mesh_edits;
 		if (!r->get_enabled()) continue;
-		const std::shared_ptr<const PathMeshSource> src = r->get_source();
-		if (!src) continue;
-		const bool along_z = r->get_length_axis() == 2 || (r->get_length_axis() == 0 && src->hi[2] - src->lo[2] > src->hi[0] - src->lo[0]);
+		auto sources = std::make_unique<std::vector<Source>>();
+		auto add_source = [&](int p_id, PathMeshSlot &p_slot, int p_role, int p_repeat, bool p_keep, int p_axis, float p_length) {
+			const std::shared_ptr<const PathMeshSource> src = p_slot.get_source();
+			if (!src) return;
+			const bool along_z = p_axis == 2 || (p_axis == 0 && src->hi[2] - src->lo[2] > src->hi[0] - src->lo[0]);
+			const int ax = along_z ? 2 : 0;
+			if (src->hi[ax] - src->lo[ax] < 0.005f) {
+				UtilityFunctions::push_warning(String("TerrainPath '") + String(get_name()) + "': the mesh '" + p_slot.label() + "' in path_meshes[" + String::num_int64(i) + "] is flat along its length axis; choose another length_axis.");
+				return;
+			}
+			sources->push_back({ p_id, p_role, p_repeat, p_keep, along_z, p_length, src });
+		};
+		const Array pcs = r->get_pieces();
+		if (!r->has_piece(ScatterPathPiece::ROLE_MIDDLE)) add_source(0, r->slot, ScatterPathPiece::ROLE_MIDDLE, 1, false, r->get_length_axis(), r->get_piece_length());
+		for (int q = 0; q < pcs.size(); q++) {
+			const Ref<ScatterPathPiece> p = pcs[q];
+			if (p.is_valid()) add_source(q + 1, p->slot, p->get_role(), std::max(1, p->get_repeat()), p->keeps_shape(), p->get_length_axis(), p->get_length());
+		}
+		if (sources->empty()) continue;
+		const bool plain = pcs.is_empty(); // the mesh alone
+		const bool corners = r->has_corners();
 		const int sides = std::min(3, std::max(0, r->get_sides()));
 		for (int k = 0; k < 2; k++) {
 			const bool left = k == 0;
@@ -494,10 +642,12 @@ void TerrainPath::rebuild_path_meshes() {
 				c[q] = { cl[q].x, cl[q].z, (float)cl[q].y - lift };
 				if (sides != 3) d[q] = (left ? 1.f : -1.f) * (0.5f * ws[q] + r->get_offset());
 			}
+			if (corners) sharpen_corners(c, d, Math::deg_to_rad(std::max(5.f, r->get_corner_angle())), 0.75);
 			std::vector<Pt> line = densify(offset_line(c, d), 0.25); // the ground is sampled at each: it may crease within a metre
 			if (line.size() < 2) continue;
 			// the mesh's +Z side faces right of the way it runs: toward the path on both sides
-			if ((sides == 2 || (sides == 0 && !left)) != r->get_flip()) std::reverse(line.begin(), line.end());
+			const bool reversed = (sides == 2 || (sides == 0 && !left)) != r->get_flip();
+			if (reversed) std::reverse(line.begin(), line.end());
 			if (r->get_ground_mode() != ScatterPathMesh::GROUND_PATH) {
 				std::vector<uint8_t> has(line.size(), 0);
 				for (size_t q = 0; q < line.size(); q++) {
@@ -521,96 +671,147 @@ void TerrainPath::rebuild_path_meshes() {
 			}
 			h.add((int32_t)i);
 			h.add((int32_t)r->get_ground_mode());
-			h.add((int32_t)along_z);
+			if (plain) h.add((int32_t)(*sources)[0].along_z);
 			h.add((int32_t)r->get_stretch_to_fit());
 			for (float f : { r->get_height_offset(), r->get_mesh_scale(), r->get_piece_length() }) h.add(f);
-			h.add(src->lo);
-			h.add(src->hi);
-			h.add(src->vertices);
+			for (const Source &q : *sources) {
+				if (!plain) {
+					for (int v : { q.id, q.role, q.repeat, (int)q.keep, (int)q.along_z }) h.add((int32_t)v);
+					h.add(q.length);
+				}
+				h.add(q.src->lo);
+				h.add(q.src->hi);
+				h.add(q.src->vertices);
+				h.add(q.src->content);
+			}
+			if (!plain || !r->get_stretch_to_fit()) h.add((int32_t)reversed);
 			for (const Pt &q : line) {
 				h.add((float)q.x);
 				h.add((float)q.z);
 				h.add(q.y);
+				if (q.corner) h.add((int32_t)-1);
 			}
-			strips.push_back({ i, r.ptr(), src, along_z, std::move(line) });
+			strips.push_back({ i, r.ptr(), sources.get(), reversed, std::move(line) });
 		}
+		rule_sources.push_back(std::move(sources));
 	}
 	const int64_t sig = (int64_t)h.h;
-	if (path_mesh_data.is_valid() && path_mesh_data->get_signature() == sig && edits == path_mesh_edits) {
+	if (path_mesh_data.is_valid() && path_mesh_data->get_signature() == sig) {
 		show_path_meshes(); // (a material, shadows, ... may have changed)
 		return;
 	}
-	path_mesh_edits = edits;
 
 	PathMeshJob job;
 	job.lods = !preview_build;
 	int pieces = 0;
 	for (const Strip &S : strips) {
 		const float scale = std::max(0.01f, S.r->get_mesh_scale());
-		const int ax = S.along_z ? 2 : 0;
-		const float size = S.src->hi[ax] - S.src->lo[ax];
-		if (size < 0.005f) {
-			UtilityFunctions::push_warning(String("TerrainPath '") + String(get_name()) + "': the mesh of path_meshes[" + String::num_int64(S.rule) + "] is flat along its length axis; choose another length_axis.");
-			continue;
+		const bool level = S.r->get_ground_mode() == ScatterPathMesh::GROUND_LEVEL, stretch = S.r->get_stretch_to_fit();
+		float reach = 0.f;
+		for (const Source &q : *S.sources) {
+			const int cr = q.along_z ? 0 : 2;
+			reach = std::max(reach, std::max(std::fabs(q.src->lo[cr]), std::fabs(q.src->hi[cr])) * scale);
 		}
-		const bool level = S.r->get_ground_mode() == ScatterPathMesh::GROUND_LEVEL;
-		const int cr = S.along_z ? 0 : 2;
-		const Line line = make_line(simplify(S.line, 0.02, !level), std::max(std::fabs(S.src->lo[cr]), std::fabs(S.src->hi[cr])) * scale);
-		const double want = S.r->get_piece_length() > 0.f ? std::max(0.05f, S.r->get_piece_length()) : size * scale;
-		const Fit fit = fit_pieces(line.length(), want, S.r->get_stretch_to_fit());
-		if (fit.count <= 0) continue;
-		if ((double)fit.count * (double)S.src->vertices > 6e6) {
-			UtilityFunctions::push_warning(String("TerrainPath '") + String(get_name()) + "': path_meshes[" + String::num_int64(S.rule) + "] would need " + String::num_int64(fit.count) +
-					" pieces of " + String::num_int64(S.src->vertices) + " vertices: too many, so it is not built. Use a simpler mesh or longer pieces.");
+		auto strip = std::make_shared<PathMeshJob::Strip>();
+		strip->rule = S.rule;
+		strip->line = make_line(simplify(S.line, 0.02, !level), reach);
+		const Line &line = strip->line;
+		const double total = line.length();
+		if (!(total > 0.0)) continue;
+		// which mesh goes where. Molds: every source, and after them the same turned round for the ends of a line that
+		// runs against the path (its start piece still joins the wall with the same side).
+		const int count = (int)S.sources->size();
+		Set set;
+		for (int q = 0; q < count; q++) {
+			const Source &o = (*S.sources)[(size_t)q];
+			const int ax = o.along_z ? 2 : 0;
+			const Item item{ q, o.length > 0.f ? std::max(0.05, (double)o.length) : (double)(o.src->hi[ax] - o.src->lo[ax]) * scale, o.role == ScatterPathPiece::ROLE_MIDDLE && !o.keep };
+			if (o.role == ScatterPathPiece::ROLE_MIDDLE) set.middle.insert(set.middle.end(), (size_t)std::min(1000, o.repeat), item);
+			Item *slot = o.role == ScatterPathPiece::ROLE_BETWEEN ? &set.between : o.role == ScatterPathPiece::ROLE_START ? &set.start : o.role == ScatterPathPiece::ROLE_END ? &set.end : o.role == ScatterPathPiece::ROLE_CORNER ? &set.corner : nullptr;
+			if (slot && slot->id < 0) *slot = item; // (the first of its role)
+		}
+		for (Item *e : { &set.start, &set.end, &set.corner })
+			if (e->id < 0) *e = set.between;
+		// laid out in the path's direction, so that start is its first point on both sides. A single stretched mesh fills
+		// the line evenly either way and is laid out along the line.
+		const bool turned = S.reversed && (count > 1 || (*S.sources)[0].id != 0 || !stretch);
+		std::vector<double> corners;
+		for (size_t q = 1; q + 1 < line.p.size(); q++)
+			if (line.p[q].corner) corners.push_back(turned ? total - line.s[q] : line.s[q]);
+		if (turned) std::reverse(corners.begin(), corners.end());
+		std::vector<Placed> row = layout(total, corners, set, stretch);
+		if (turned) {
+			for (Placed &q : row) q.from = total - q.from - q.length;
+			std::reverse(row.begin(), row.end());
+		}
+		if (row.empty()) continue;
+		double vertices = 0.0;
+		for (const Placed &q : row) vertices += (double)(*S.sources)[(size_t)q.id].src->vertices;
+		if (vertices > 6e6) {
+			UtilityFunctions::push_warning(String("TerrainPath '") + String(get_name()) + "': path_meshes[" + String::num_int64(S.rule) + "] would need " + String::num_int64((int64_t)row.size()) +
+					" pieces with " + String::num_int64((int64_t)(vertices / 1e6)) + " million vertices: too many, so it is not built. Use simpler meshes or longer pieces.");
 			continue;
 		}
 		const std::vector<double> ground_at = arc(S.line);
-		const double ratio = ground_at.back() / line.length(); // the reduced line is a hair shorter
-		// the source in the piece's axes: x along, z to the right
-		auto strip = std::make_shared<PathMeshJob::Strip>();
-		for (const PathMeshSource::Surface &f : S.src->surfaces) {
-			PathMeshSource::Surface t = f;
-			Surf &s = t.s;
-			if (S.along_z) { // a quarter turn: z becomes along, -x right
-				auto turn = [](std::vector<float> &v, int p_stride) {
-					for (size_t i = 0; i + 2 < v.size(); i += p_stride) {
-						const float x = v[i];
-						v[i] = v[i + 2];
-						v[i + 2] = -x;
-					}
-				};
-				turn(s.pos, 3);
-				turn(s.nrm, 3);
-				turn(s.tan, 4);
+		const double ratio = ground_at.back() / total; // the reduced line is a hair shorter
+		auto height_at = [&](double p_s) {
+			const double at = std::min(ground_at.back(), std::max(0.0, p_s * ratio));
+			const size_t q = std::min(ground_at.size() - 1, std::max<size_t>(1, std::upper_bound(ground_at.begin(), ground_at.end(), at) - ground_at.begin()));
+			const double l = ground_at[q] - ground_at[q - 1];
+			return (float)(S.line[q - 1].y + (S.line[q].y - S.line[q - 1].y) * (l > 0.0 ? (at - ground_at[q - 1]) / l : 0.0));
+		};
+		auto lowest = [&](double p_from, double p_to, double p_margin) { // (the line has a point at least every 0.25 m)
+			float y = p_margin > 0.0 ? INFINITY : std::min(height_at(p_from), height_at(p_to));
+			const double a = p_from * ratio - p_margin, b = p_to * ratio + p_margin;
+			for (size_t q = std::lower_bound(ground_at.begin(), ground_at.end(), a) - ground_at.begin(); q < ground_at.size() && ground_at[q] <= b; q++) y = std::min(y, S.line[q].y);
+			return y;
+		};
+		strip->molds.resize((size_t)count * 2);
+		for (const Placed &q : row) {
+			const bool mirror = turned && (q.role == 2 || q.role == 3);
+			const Source &o = (*S.sources)[(size_t)q.id];
+			PathMeshJob::Strip::Spot spot{ q.id + (mirror ? count : 0), q.from, q.length, q.role == 4, 0.f };
+			if (level) spot.y = lowest(q.from, q.from + q.length, 0.3); // the lowest ground under it: no gap below
+			else if (o.keep) spot.y = S.r->get_ground_mode() == ScatterPathMesh::GROUND_PATH ? height_at(q.from + 0.5 * q.length) : lowest(q.from, q.from + q.length, 0.0);
+			strip->spots.push_back(spot);
+			PathMeshJob::Strip::Mold &m = strip->molds[(size_t)spot.mold];
+			if (m.used) continue;
+			m.used = true;
+			m.keep = o.keep;
+			const int ax = o.along_z ? 2 : 0;
+			m.piece.x0 = o.src->lo[ax];
+			m.piece.size = o.src->hi[ax] - o.src->lo[ax];
+			m.piece.scale = scale;
+			m.piece.lift = S.r->get_height_offset();
+			m.piece.level = level;
+			for (const PathMeshSource::Surface &f : o.src->surfaces) { // in the piece's axes: x along, z to the right
+				PathMeshSource::Surface t = f;
+				t.index = o.id * ScatterPathMesh::SOURCE_STEP + std::min(f.index, ScatterPathMesh::SOURCE_STEP - 1);
+				if (o.along_z) { // a quarter turn: z becomes along, -x right
+					auto turn = [](std::vector<float> &v, int p_stride) {
+						for (size_t i = 0; i + 2 < v.size(); i += p_stride) {
+							const float x = v[i];
+							v[i] = v[i + 2];
+							v[i + 2] = -x;
+						}
+					};
+					turn(t.s.pos, 3);
+					turn(t.s.nrm, 3);
+					turn(t.s.tan, 4);
+				}
+				if (mirror) t.s = mirrored(t.s, o.src->lo[ax], o.src->hi[ax]);
+				m.src.push_back(std::move(t));
 			}
-			strip->src.push_back(std::move(t));
 		}
-		strip->rule = S.rule;
-		strip->fit = fit;
-		strip->piece.length = fit.length;
-		strip->piece.x0 = S.src->lo[ax];
-		strip->piece.size = size;
-		strip->piece.scale = scale;
-		strip->piece.lift = S.r->get_height_offset();
-		strip->piece.level = level;
-		if (level) { // each at the lowest ground under it: no gap below
-			for (int p = 0; p < fit.count; p++) {
-				const double a = p * fit.length * ratio, b = a + fit.length * ratio;
-				float y = INFINITY;
-				for (size_t q = std::lower_bound(ground_at.begin(), ground_at.end(), a - 0.3) - ground_at.begin(); q < ground_at.size() && ground_at[q] <= b + 0.3; q++) y = std::min(y, S.line[q].y);
-				strip->level_y.push_back(y); // (the line has a point at least every 0.25 m)
-			}
-		}
-		strip->line = line;
-		const int per_part = std::max(1, (int)std::ceil(32.0 / fit.length - 1e-6)); // about 32 m: culling and LOD work on them
-		for (int first = 0; first < fit.count; first += per_part) {
+		for (int first = 0, i = 0; i < (int)row.size(); i++) { // parts of about 32 m: culling and LOD work on them
+			if (i + 1 < (int)row.size() && row[(size_t)i].from + row[(size_t)i].length - row[(size_t)first].from < 32.0 - 1e-6) continue;
 			PathMeshJob::Part part;
 			part.strip = strip;
 			part.first = first;
-			part.last = std::min(fit.count, first + per_part);
+			part.last = first = i + 1;
 			job.parts.push_back(std::move(part));
 		}
-		pieces += fit.count;
+		pieces += (int)row.size();
 	}
 	if (!job.parts.empty()) { // the bending and the LODs, on all cores; the meshes themselves are made here
 		path_mesh_job = &job;

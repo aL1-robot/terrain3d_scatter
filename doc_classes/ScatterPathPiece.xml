@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterPathPiece" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A mesh with its own place in the row of a [ScatterPathMesh]: a post, a gate, the end of a wall, a corner tower.
+	</brief_description>
+	<description>
+		Used in [member ScatterPathMesh.pieces]. Between its start, its corners and its end, the path is filled with the Middle pieces; they are stretched a little so that everything fits without gaps.
+		A fence needs two meshes: the panel in [member ScatterPathMesh.mesh] (or as a Middle piece) and the post as a Between piece. Posts then also stand at both ends and at the corners.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="fit" type="int" setter="set_fit" getter="get_fit" default="0">
+			[b]Automatic[/b] (0): Between and Corner pieces keep their shape, the others bend.
+			[b]Bend with the path[/b] (1): follows the curve and the slope, like a wall.
+			[b]Keep its shape[/b] (2): neither bent nor stretched; it stands upright at the lowest ground under it (posts, towers, a gate).
+			Only Middle pieces that bend are stretched to fill the path; give a row at least one.
+		</member>
+		<member name="length" type="float" setter="set_length" getter="get_length" default="0.0">
+			How long the piece is along the path, in metres: the mesh is stretched or squeezed to it. 0 = the mesh's own length.
+		</member>
+		<member name="length_axis" type="int" setter="set_length_axis" getter="get_length_axis" default="0">
+			Which axis of the mesh runs along the path. [b]Automatic[/b] (0): the longer of X and Z. [b]X[/b] (1), [b]Z[/b] (2). Set it for a piece that is deeper than long.
+		</member>
+		<member name="mesh" type="Resource" setter="set_mesh" getter="get_mesh">
+			The piece: a [Mesh], or a scene such as a [code].glb[/code], whose meshes are used together. It stands on Y = 0. A Start piece has its free end at -X and joins the row at +X, an End piece the other way round; on the right side of the path they are mirrored, so this holds there too. (With the length along Z: -Z and +Z.)
+		</member>
+		<member name="repeat" type="int" setter="set_repeat" getter="get_repeat" default="1">
+			Middle pieces: how many of this one follow each other before the next Middle piece has its turn. Nine panels and one gate: 9 and 1.
+		</member>
+		<member name="role" type="int" setter="set_role" getter="get_role" default="0">
+			Where the piece goes. Of every role but Middle the first one in the list is used.
+			[b]Middle[/b] (0): fills the path. Several take turns, in the order of the list, beginning again after every corner. They replace [member ScatterPathMesh.mesh].
+			[b]Between[/b] (1): one between every two Middle pieces, and one at the start, the end and the corners when these have no piece of their own (posts, pillars).
+			[b]Start[/b] (2): at the path's first point.
+			[b]End[/b] (3): at the path's last point.
+			[b]Corner[/b] (4): centred on every corner, facing half way between both directions (a corner post, pillar or tower). What counts as a corner: [member ScatterPathMesh.corner_angle].
+		</member>
+	</members>
+</class>

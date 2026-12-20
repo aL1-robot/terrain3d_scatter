@@ -316,7 +316,6 @@ private:
 	};
 	std::vector<PathMeshShown> path_meshes_shown;
 	bool path_meshes_queued = false;
-	int path_mesh_edits = 0; // the rules' mesh_edits it was built with
 	Dictionary path_mesh_stats;
 	struct PathMeshJob *path_mesh_job = nullptr; // while it is built
 	void run_path_mesh_part(int p_index); // (worker threads)
