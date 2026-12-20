@@ -1790,6 +1790,58 @@ int main() {
 		for (int i = 0; i < W * W; i++) worst = std::max(worst, std::fabs(a.cur[i] - a.base[i]));
 		CHECK(worst < 1e-4f, "E1: Lower undoes the same Raise");
 
+		{ // strokes worked out in bands of rows, in any order, give the same bits as one after the other
+			const ParallelFor back = [](int n, const std::function<void(int)> &fn) { for (int i = n - 1; i >= 0; i--) fn(i); };
+			SculptField fa, fb;
+			SculptRect r; r.x1 = r.z1 = 400;
+			for (SculptField *f : { &fa, &fb }) {
+				f->setup(r, 1.f);
+				f->base.resize(400 * 400);
+				for (int i = 0; i < 400 * 400; i++) f->base[i] = 3.f * std::sin(i * 0.013f) + (i % 400) * 0.02f;
+				f->control_base.assign(400 * 400, 1u);
+				f->color_base.assign(400 * 400, 0x80FFFFFFu);
+				f->auto_on = true;
+				f->reset();
+			}
+			for (int tool : { (int)SCULPT_RAISE, (int)SCULPT_SMOOTH, (int)SCULPT_HEIGHT, (int)SCULPT_SLOPE, (int)SCULPT_SPRAY, (int)SCULPT_PAINT, (int)SCULPT_COLOR }) {
+				SculptStroke q = stroke(tool, 330.f, 0.6f);
+				q.gamma = 1.4f; q.height = 4.f; q.bx = 300.f; q.bh = 9.f; q.texture = 3; q.color[0] = 0.2f;
+				q.stamps = { { 180.f, 190.f, 0.4f }, { 230.f, 210.f, 1.f } };
+				fa.apply(q, 0, id, *soft);
+				fb.apply(q, 0, id, *soft, &back);
+			}
+			CHECK(std::memcmp(fa.cur.data(), fb.cur.data(), fa.cur.size() * 4) == 0 && fa.control == fb.control && fa.color == fb.color && fa.cur != fa.base && fa.control != fa.control_base,
+					"strokes in parallel bands: the same bits as one row after the other");
+		}
+		{ // sculpt_change_reach: ground changed in a corner of the strokes -> nothing outside the rect it gives may differ
+			std::vector<std::shared_ptr<const SculptStroke>> all;
+			auto keep = [&](SculptStroke q) { all.push_back(std::make_shared<const SculptStroke>(std::move(q))); };
+			SculptStroke h1 = stroke(SCULPT_HEIGHT, 14.f, 0.6f), sm = stroke(SCULPT_SMOOTH, 18.f, 1.f), rs = stroke(SCULPT_RAISE, 12.f, 0.5f);
+			h1.height = 9.f;
+			for (int k = 0; k < 8; k++) h1.stamps.push_back({ 20.f + 5 * k, 30.f, 0.2f * k });
+			for (int k = 0; k < 12; k++) sm.stamps.push_back({ 24.f + 4 * k, 32.f + 2 * k, 0.1f * k });
+			for (int k = 0; k < 5; k++) rs.stamps.push_back({ 50.f, 30.f + 6 * k, 0.f });
+			keep(h1); keep(sm); keep(rs); keep(sm);
+			SculptRect ch; ch.x0 = 26; ch.z0 = 28; ch.x1 = 34; ch.z1 = 35;
+			make(a, 0.1f); make(b, 0.1f);
+			for (int z = ch.z0; z < ch.z1; z++) for (int x = ch.x0; x < ch.x1; x++) b.base[z * W + x] += 30.f;
+			b.reset();
+			for (const auto &q : all) { a.apply(*q, 0, id, *flat); b.apply(*q, 0, id, *flat); }
+			const SculptRect o = sculpt_change_reach(ch, all, id, 1.f);
+			bool inside = true, grew = false;
+			for (int z = 0; z < W; z++) for (int x = 0; x < W; x++) {
+				if (a.cur[z * W + x] == b.cur[z * W + x]) continue;
+				inside = inside && x >= o.x0 && x < o.x1 && z >= o.z0 && z < o.z1;
+				grew = grew || x < ch.x0 || x >= ch.x1 || z < ch.z0 || z >= ch.z1;
+			}
+			CHECK(inside && grew && o.x1 - o.x0 < 60, "sculpt_change_reach holds everything a ground change alters, Smooth's spread included, and is not the whole field");
+			SculptRect far_; far_.x0 = 80; far_.z0 = 4; far_.x1 = 90; far_.z1 = 10;
+			CHECK(sculpt_change_reach(far_, all, id, 1.f).empty(), "sculpt_change_reach: ground no stroke touches changes nothing");
+			std::vector<std::shared_ptr<const SculptStroke>> one{ all[0] };
+			const SculptRect p1 = sculpt_change_reach(ch, one, id, 1.f);
+			CHECK(p1.x0 == ch.x0 && p1.z0 == ch.z0 && p1.x1 == ch.x1 && p1.z1 == ch.z1, "sculpt_change_reach: without Smooth the change doesn't spread");
+		}
+
 		// paint layers
 		{
 			const std::string v1 = s.serialize();
@@ -4270,6 +4322,16 @@ int main() {
 		std::vector<uint32_t> cb(R * R, ctl::AUTO_BIT);
 		TerrainView tv; tv.region_size = R; tv.vertex_spacing = 1.f; tv.add_region(0, 0, hb.data(), cb.data());
 		const uint64_t g0 = hash_terrain(tv, false), f0 = hash_terrain(tv, true);
+		{
+			TerrainView known = tv;
+			const size_t hn = (size_t)tv.region_size * tv.region_size;
+			for (auto &kv : known.regions) {
+				kv.second.height_hash = region_height_hash(kv.second.height, hn);
+				kv.second.hole_hash = region_hole_hash(kv.second.control, hn);
+				kv.second.control_hash = region_control_hash(kv.second.control, hn);
+			}
+			CHECK(hash_terrain(known, false) == g0 && hash_terrain(known, true) == f0, "hash_terrain: regions that carry their hashes give the same key");
+		}
 		for (uint32_t &w : cb) w = ctl::rule_apply(w, ctl::rule_encode(5, 9, 0.4f)) | ctl::AUTO_BIT; // a rule taken back out
 		const uint64_t g1 = hash_terrain(tv, false), f1 = hash_terrain(tv, true);
 		cb[100] |= 4u; // a hole

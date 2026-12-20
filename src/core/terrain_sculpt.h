@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -315,6 +316,30 @@ inline SculptRect sculpt_stroke_rect(const SculptStroke &s, const SculptXform &x
 	return r;
 }
 
+// Where the strokes' result can differ when the ground they start from changed inside p_change: that rect itself, plus one
+// vertex for every Smooth stamp that meets it (its neighbours' mean; every other tool looks at its own vertex only).
+// Empty when no stroke reaches the change. p_strokes in the order they are applied.
+inline SculptRect sculpt_change_reach(const SculptRect &p_change, const std::vector<std::shared_ptr<const SculptStroke>> &p_strokes, const SculptXform &xf, float vs) {
+	SculptRect r = p_change;
+	if (r.empty()) return r;
+	bool hit = false;
+	for (const auto &s : p_strokes) {
+		const bool smooth = s->tool == SCULPT_SMOOTH;
+		if (hit && !smooth) continue;
+		const size_t n = s->tool == SCULPT_RASTER ? 1 : s->stamps.size();
+		for (size_t k = 0; k < n && (smooth || !hit); k++) {
+			SculptRect t = sculpt_stamp_rect(*s, s->tool == SCULPT_RASTER ? SculptStamp() : s->stamps[k], xf, vs);
+			if (t.empty() || t.x0 >= r.x1 || r.x0 >= t.x1 || t.z0 >= r.z1 || r.z0 >= t.z1) continue;
+			hit = true;
+			if (!smooth) continue;
+			t.x0 = std::max(t.x0, r.x0 - 1); t.z0 = std::max(t.z0, r.z0 - 1);
+			t.x1 = std::min(t.x1, r.x1 + 1); t.z1 = std::min(t.z1, r.z1 + 1);
+			r.add(t);
+		}
+	}
+	return hit ? r : SculptRect();
+}
+
 // One operation over the whole outline, before the strokes.
 struct SculptFill {
 	int tool = -1; // -1 none, else SCULPT_RAISE / SMOOTH / HEIGHT / SLOPE
@@ -323,6 +348,9 @@ struct SculptFill {
 	float bx0 = 0.f, bz0 = 0.f, bx1 = 1.f, bz1 = 1.f; // world bounds of the outline
 	float ax = 0.f, az = 0.f, ah = 0.f, cx = 0.f, cz = 0.f, ch = 0.f; // slope from / to (world); equal = fit to the outline
 };
+
+// Runs fn(0) .. fn(n - 1), possibly on several threads, and returns when all are done (empty = one after the other).
+using ParallelFor = std::function<void(int, const std::function<void(int)> &)>;
 
 // The terrain under an area, at vertex resolution, and what its strokes make of it.
 struct SculptField {
@@ -349,9 +377,20 @@ struct SculptField {
 		color = color_base;
 	}
 
-	void smooth_rect(int x0, int z0, int x1, int z1, std::vector<float> &r_tmp) const { // neighbour mean of [x0,x1) x [z0,z1)
+	// p_rows(z0, z1) over bands of rows; on several threads when there is enough to do (no row may depend on another)
+	template <typename F>
+	static void rows(int p_z0, int p_z1, int p_width, const ParallelFor *p_par, const F &p_rows) {
+		constexpr int BAND = 32;
+		if (!p_par || !*p_par || (int64_t)(p_z1 - p_z0) * p_width < 65536) {
+			p_rows(p_z0, p_z1);
+			return;
+		}
+		(*p_par)((p_z1 - p_z0 + BAND - 1) / BAND, [&](int b) { p_rows(p_z0 + b * BAND, std::min(p_z1, p_z0 + (b + 1) * BAND)); });
+	}
+	void smooth_rect(int x0, int z0, int x1, int z1, std::vector<float> &r_tmp, const ParallelFor *p_par = nullptr) const { // neighbour mean of [x0,x1) x [z0,z1)
 		r_tmp.resize((size_t)(x1 - x0) * (z1 - z0));
-		for (int z = z0; z < z1; z++)
+		rows(z0, z1, x1 - x0, p_par, [&](int za, int zb) {
+		for (int z = za; z < zb; z++)
 			for (int x = x0; x < x1; x++) {
 				float sum = 0.f;
 				int n = 0;
@@ -366,6 +405,7 @@ struct SculptField {
 				}
 				r_tmp[(size_t)(z - z0) * (x1 - x0) + (x - x0)] = n ? sum / n : cur[(size_t)z * w + x];
 			}
+		});
 	}
 	static float ramp(float x, float z, float ax, float az, float ah, float bx, float bz, float bh) {
 		const float dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
@@ -375,18 +415,20 @@ struct SculptField {
 	}
 
 	// Applies stamps [p_from, end) of a stroke (a raster stroke as a whole). Returns the vertices touched.
-	SculptRect apply(const SculptStroke &s, size_t p_from, const SculptXform &xf, const Brush &p_brush) {
+	SculptRect apply(const SculptStroke &s, size_t p_from, const SculptXform &xf, const Brush &p_brush, const ParallelFor *p_par = nullptr) {
 		SculptRect touched;
 		if (w <= 0 || h <= 0) return touched;
 		if (s.tool == SCULPT_RASTER) {
 			SculptRect r = sculpt_stamp_rect(s, SculptStamp(), xf, vs);
 			clip(r);
-			for (int vz = r.z0; vz < r.z1; vz++)
+			rows(r.z0, r.z1, r.x1 - r.x0, p_par, [&](int za, int zb) {
+			for (int vz = za; vz < zb; vz++)
 				for (int vx = r.x0; vx < r.x1; vx++) {
 					float lx, lz;
 					if (!xf.to_local(vx * vs, vz * vs, lx, lz)) continue;
 					cur[index(vx, vz)] += raster_at(s, (lx - s.rx) / s.rstep, (lz - s.rz) / s.rstep);
 				}
+			});
 			return r;
 		}
 		const float size = std::max(1e-3f, s.size);
@@ -406,8 +448,10 @@ struct SculptField {
 			if (r.empty()) continue;
 			touched.add(r);
 			const float c = std::cos(st.rot), sn = std::sin(st.rot);
-			if (s.tool == SCULPT_SMOOTH) smooth_rect(r.x0 - rect.x0, r.z0 - rect.z0, r.x1 - rect.x0, r.z1 - rect.z0, mean);
-			for (int vz = r.z0; vz < r.z1; vz++)
+			if (s.tool == SCULPT_SMOOTH) smooth_rect(r.x0 - rect.x0, r.z0 - rect.z0, r.x1 - rect.x0, r.z1 - rect.z0, mean, p_par);
+			// (a vertex reads only itself, the mean above and, for Spray, heights that a paint stroke does not change)
+			rows(r.z0, r.z1, r.x1 - r.x0, p_par, [&](int za, int zb) {
+			for (int vz = za; vz < zb; vz++)
 				for (int vx = r.x0; vx < r.x1; vx++) {
 					float lx, lz;
 					if (!xf.to_local(vx * vs, vz * vs, lx, lz)) continue;
@@ -439,6 +483,7 @@ struct SculptField {
 						}
 					}
 				}
+			});
 		}
 		return touched;
 	}

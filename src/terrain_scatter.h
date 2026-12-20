@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -11,6 +12,7 @@
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/resource.hpp>
+#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/variant/aabb.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/rid.hpp>
@@ -35,6 +37,9 @@ using namespace godot;
 // The engine-free form of a texture override (scatter_live_rules.cpp). False when it does nothing (off, no texture).
 bool scatter_core_rule(const ScatterTextureOverride *p_rule, sc::TextureRule &r_out);
 
+// Runs p_fn(0) .. p_fn(p_n - 1) on Godot's worker threads and waits for them. Also from a worker task.
+void scatter_parallel(int p_n, const std::function<void(int)> &p_fn);
+
 class TerrainScatter : public Node3D {
 	GDCLASS(TerrainScatter, Node3D);
 
@@ -49,6 +54,13 @@ private:
 		sc::TerrainView terrain;
 		std::vector<std::unique_ptr<VolumeScene>> volumes; // one per active volume (or one whole-terrain scene)
 		std::vector<PackedByteArray> keep_alive; // keeps region map bytes valid for worker threads
+		std::vector<std::shared_ptr<const void>> keep; // the same for maps shared with the node (ground_regions, sculpt_stage)
+		// This snapshot's own copies of the regions it changes: the others are shared and must not be written.
+		std::map<std::pair<int, int>, std::shared_ptr<float>> own_heights;
+		std::map<std::pair<int, int>, std::shared_ptr<uint32_t>> own_controls;
+		float *height_rw(int p_rx, int p_rz); // to write into (null = no such region)
+		uint32_t *control_rw(int p_rx, int p_rz);
+		void hash_regions(); // works out the height and hole hashes that are missing
 		std::vector<int> mesh_ids; // all mesh ids owned by any layer
 		std::vector<float> mesh_height_offset; // parallel to mesh_ids
 		int region_size = 256;
@@ -92,7 +104,15 @@ private:
 			std::vector<uint8_t> color_on; // colour map (empty = none)
 			std::vector<uint32_t> color;
 		};
-		std::map<std::pair<int, int>, SculptCell> sculpt_cells;
+		std::map<std::pair<int, int>, SculptCell> sculpt_cells; // a cell here holds sculpt_base's changes too
+		std::shared_ptr<const std::map<std::pair<int, int>, SculptCell>> sculpt_base; // those of the areas under the paths
+		const SculptCell *sculpt_cell(const std::pair<int, int> &p_c) const {
+			const auto it = sculpt_cells.find(p_c);
+			if (it != sculpt_cells.end()) return &it->second;
+			if (!sculpt_base) return nullptr;
+			const auto b = sculpt_base->find(p_c);
+			return b == sculpt_base->end() ? nullptr : &b->second;
+		}
 		std::map<std::pair<int, int>, std::vector<uint32_t>> sculpt_colors; // region -> colour words without this node's changes
 		bool own_sculpt = false;
 		bool own_paths = false; // this node has paths (cells without a PathCell then get none)
@@ -188,6 +208,7 @@ private:
 		AABB bounds; // current + last baked footprint
 		std::vector<int> mesh_ids; // mesh ids its profile owns
 		int mode = 0; // D5: the volume's mode when last seen (a protect area that changes affects every node)
+		bool ground = false; // a path that changes the terrain, or did when it was last redone
 	};
 	std::map<uint64_t, VolumeRecord> volume_records;
 	bool volumes_initialized = false;
@@ -397,16 +418,11 @@ private:
 	std::map<std::pair<int, int>, RuleRegion> stream_rule_regions; // the same for stream snapshots (the finished terrain)
 	uint64_t autoshade_hash = 0; // the terrain material's autoshader settings at the last check
 	float rules_poll = 0.f;
-	std::vector<std::pair<int, int>> rule_jobs; // regions being worked out (build_rule_words)
-	const sc::TextureRuleSet *rule_job_set = nullptr;
-	const Snapshot *rule_job_snap = nullptr;
-	std::vector<std::shared_ptr<std::vector<uint16_t>>> rule_job_out;
-	std::vector<std::shared_ptr<std::vector<uint8_t>>> rule_job_masks;
-	void run_rule_region(int p_index);
 	// p_groups: the mask groups' rule names (rules named so get that group); null = none
 	sc::TextureRuleSet build_rule_set(Object *p_terrain, const std::vector<String> *p_groups = nullptr) const;
 	bool rules_active(); // terrain changes seen and at least one enabled rule with a texture
-	void build_rule_words(Snapshot &r_snap, Object *p_terrain, std::map<std::pair<int, int>, RuleRegion> &r_cache);
+	// false: many regions, started in the background (p_async): build the snapshot again once ground_job is done
+	bool build_rule_words(const std::shared_ptr<Snapshot> &p_snap, Object *p_terrain, std::map<std::pair<int, int>, RuleRegion> &r_cache, bool p_async);
 	int mask_group(Snapshot &r_snap, const String &p_name); // the group of a rule name (-1: no enabled rule has it)
 	std::set<String> rule_name_set; // names of the enabled rules, filled when a snapshot is built
 	void on_rules_changed();
@@ -430,6 +446,11 @@ private:
 	void save_color();
 	void queue_color_cell(int p_cx, int p_cz, const std::vector<uint8_t> &p_on, const std::vector<uint32_t> &p_val, int p_region_size, const std::vector<uint8_t> &p_wet = std::vector<uint8_t>());
 	void flush_colors(Object *p_terrain);
+	struct AutoShade { // the terrain material's autoshader
+		bool on = true;
+		float slope = 1.f, reduction = 0.1f;
+		int base = 0, over = 1;
+	};
 	// E1 sculpt areas (terrain_sculpt.cpp)
 	struct LivePaint { // a cell being painted right now: only touched pixels change
 		std::vector<uint8_t> touch;
@@ -444,11 +465,80 @@ private:
 	static constexpr int MAX_ADD_REGIONS = 256; // missing regions one area adds at once (see sculpt_add_regions)
 	int64_t add_regions_warned = 0; // the size last warned about
 	std::vector<TerrainArea *> find_sculpts() const; // enabled, in scene-tree order
-	std::shared_ptr<SculptCache> ensure_sculpt(TerrainArea *p_area, Snapshot &r_snap, Object *p_data);
-	float sculpt_weight(const TerrainArea *p_area, const SculptCache &p_cache, size_t p_index, float p_x, float p_z, const std::vector<std::shared_ptr<const sc::Mask>> &p_protect) const;
-	void build_sculpt(Snapshot &r_snap, const std::vector<TerrainArea *> &p_areas, bool p_after, std::map<std::pair<int, int>, float *> &r_heights, std::map<std::pair<int, int>, uint32_t *> &r_controls, Object *p_data);
-	void mark_dependents(const AABB &p_area); // paths and sculpt areas over changed ground are redone as a whole
-	const std::vector<uint32_t> *sculpt_region_colors(Snapshot &r_snap, Object *p_data, int p_rx, int p_rz);
+	// What a run needs to know of a sculpt area, so its strokes can be worked out on a worker thread.
+	struct SculptDesc {
+		uint64_t area_id = 0, key = 0, fill_key = 0; // key: everything its result depends on besides the ground
+		String name;
+		sc::SculptXform xf;
+		std::vector<std::shared_ptr<const sc::SculptStroke>> strokes; // in layer order, as the layers change them
+		std::vector<uint64_t> hashes;
+		std::vector<std::shared_ptr<const sc::Brush>> brushes; // per stroke
+		PackedVector2Array poly;
+		sc::SculptRect rect; // what the strokes and the fill can reach
+		sc::SculptFill fill;
+		AutoShade shade;
+		float feather = 0.f, amount = 1.f;
+		bool want_control = false, want_color = false, clip = true, respect_protect = false, after = false;
+		std::shared_ptr<SculptCache> cache;
+	};
+	SculptDesc sculpt_desc(TerrainArea *p_area, Snapshot &r_snap, Object *p_data);
+	static std::shared_ptr<SculptCache> ensure_sculpt(SculptDesc &r_desc, const Snapshot &p_snap);
+	static float sculpt_weight(bool p_clip, bool p_respect_protect, const SculptCache &p_cache, size_t p_index, float p_x, float p_z, const std::vector<std::shared_ptr<const sc::Mask>> &p_protect);
+	static void build_sculpt(Snapshot &r_snap, std::vector<SculptDesc> &r_descs, bool p_after); // no nodes: may run on a worker thread
+	// The ground between snapshots (scatter_ground.cpp)
+	struct GroundRegion {
+		PackedByteArray raw_h, raw_c; // Terrain3D's buffers when last looked at: held, so a change shows as another buffer
+		const uint8_t *raw_hp = nullptr, *raw_cp = nullptr;
+		uint64_t delta_print = 0, paint_print = 0, raw_h_hash = 0; // what this node had changed here
+		std::shared_ptr<const float> h; // without this node's changes (and the later nodes')
+		std::shared_ptr<const uint32_t> c;
+		uint64_t h_hash = 0, c_hash = 0, hole_hash = 0;
+	};
+	std::map<std::pair<int, int>, GroundRegion> ground_regions;
+	void refresh_ground(Object *p_data, int p_region_size, const std::vector<const sc::DeltaStore *> &p_subtract, const std::vector<const sc::PaintStore *> &p_unpaint);
+	void use_ground(Snapshot &r_snap, bool p_finished);
+	struct SculptStage { // the ground after the areas under the paths
+		uint64_t key = 0;
+		std::map<std::pair<int, int>, std::pair<std::shared_ptr<const float>, uint64_t>> heights; // changed regions, with their hash
+		std::map<std::pair<int, int>, std::pair<std::shared_ptr<const uint32_t>, uint64_t>> controls;
+		std::shared_ptr<const std::map<std::pair<int, int>, Snapshot::SculptCell>> cells;
+		std::map<std::pair<int, int>, std::vector<uint32_t>> colors;
+		std::vector<std::shared_ptr<SculptCache>> caches;
+	};
+	std::shared_ptr<SculptStage> sculpt_stage;
+	static uint64_t sculpt_stage_key(const Snapshot &p_snap, const std::vector<SculptDesc> &p_descs);
+	static std::shared_ptr<SculptStage> take_sculpt_stage(Snapshot &r_snap, const std::vector<SculptDesc> &p_descs, uint64_t p_key);
+	static void use_sculpt_stage(Snapshot &r_snap, const std::shared_ptr<const SculptStage> &p_stage);
+	bool apply_sculpts_before(const std::shared_ptr<Snapshot> &p_snap, std::vector<SculptDesc> &p_descs, bool p_async);
+	void finish_sculpt_stage(const std::vector<SculptDesc> &p_descs, const std::shared_ptr<SculptStage> &p_stage);
+	static constexpr double ASYNC_WORK = 4.0e6; // vertices: below this the editor doesn't notice
+	static constexpr int ASYNC_REGIONS = 32; // the same for texture overrides
+	struct GroundJob { // worked out in the background while the run waits: the paint areas, or texture overrides
+		int64_t task = -1, group = -1;
+		uint64_t started = Time::get_singleton()->get_ticks_usec();
+		std::shared_ptr<Snapshot> snap;
+		std::vector<SculptDesc> descs;
+		uint64_t key = 0;
+		std::shared_ptr<SculptStage> stage;
+		sc::TextureRuleSet rules;
+		std::vector<std::pair<int, int>> regions;
+		std::vector<uint64_t> keys;
+		std::vector<std::shared_ptr<std::vector<uint16_t>>> words;
+		std::vector<std::shared_ptr<std::vector<uint8_t>>> masks;
+	};
+	std::unique_ptr<GroundJob> ground_job;
+	int ground_retries = 0;
+	bool ground_job_done() const;
+	void finish_ground_job();
+	// Paths and sculpt areas over changed ground: a path is redone as a whole, an area where its strokes meet the change.
+	// p_from: the path or area whose change it is (null: the terrain itself).
+	void mark_dependents(const AABB &p_area, const TerrainArea *p_from = nullptr);
+	float ground_change_reach(bool p_ground); // m a change reaches beyond the neighbouring cells, which are always redone
+	bool path_needs_run(TerrainPath *p_path, const AABB &p_area); // a path that leaves the terrain alone: anything to redo?
+	float last_dirty_margin = -1.f; // the last snapshot's dirty_margin (-1 = none yet)
+	std::set<uint64_t> mesh_paths; // paths whose meshes are rebuilt without a run, once their changes stop
+	float mesh_paths_timer = 0.f;
+	void sculpt_region_colors(Snapshot &r_snap, Object *p_data, int p_rx, int p_rz);
 	void sculpt_live_write(TerrainArea *p_area, const sc::SculptRect &p_rect, const std::vector<float> &p_before, const std::vector<uint32_t> &p_control_before, const std::vector<uint32_t> &p_color_before);
 	void flush_controls(Object *p_terrain);
 	// heights, then paint, then the stack cascade
@@ -473,11 +563,6 @@ private:
 	// tells the later nodes of the stack which cells changed under them.
 	void flush_heights(Object *p_terrain, bool p_live = false);
 	void finish_heights(Object *p_terrain, const std::set<std::pair<int, int>> &p_regions); // height range and collision
-	struct AutoShade { // the terrain material's autoshader
-		bool on = true;
-		float slope = 1.f, reduction = 0.1f;
-		int base = 0, over = 1;
-	};
 	static AutoShade get_autoshade(Object *p_terrain);
 	// D5: masks of the enabled protect-terrain volumes of every node on this terrain.
 	// r_all / r_some (optional): the same areas split by affect_all_layers, r_some with the names of this node's layers.
@@ -498,9 +583,10 @@ private:
 	Object *get_data(Object *p_terrain) const;
 	void connect_terrain();
 	void on_maps_edited(const AABB &p_area);
-	std::shared_ptr<Snapshot> build_snapshot(bool p_with_terrain);
+	// p_async: may return null with ground_job running (call again when it is done) instead of blocking for long
+	std::shared_ptr<Snapshot> build_snapshot(bool p_with_terrain, bool p_async = false);
 	// D3: path fields for the layers, and this node's path carve / paint carved into the snapshot's heights
-	void build_paths(Snapshot &r_snap, const std::vector<TerrainPath *> &p_own, std::map<std::pair<int, int>, float *> &r_heights);
+	void build_paths(Snapshot &r_snap, const std::vector<TerrainPath *> &p_own);
 	void queue_rect(float x0, float z0, float x1, float z1);
 	std::vector<TerrainArea *> find_shapes() const; // volumes and paths (D3): everything whose changes are tracked
 public:

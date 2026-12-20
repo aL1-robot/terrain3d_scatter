@@ -76,6 +76,7 @@ inline float fbm(uint64_t seed, float x, float y, int octaves) {
 struct RegionView {
 	const float *height = nullptr; // region_size^2 floats (row-major, y*size+x)
 	const uint32_t *control = nullptr; // region_size^2 packed control words (may be null)
+	uint64_t height_hash = 0, hole_hash = 0, control_hash = 0; // of what they hold (0 = not worked out), see hash_terrain
 };
 
 struct TerrainView {
@@ -1200,7 +1201,27 @@ inline void hash_paths(Hasher &r, const PathField *p_paths) {
 	}
 }
 
-// Every region's heights and control words, in key order (the map's order is not stable).
+// What a region's maps hold, never 0. The hole bit alone (see sample, region_at) is all a layer without a texture filter
+// reads of the control words.
+inline uint64_t region_height_hash(const float *p_h, size_t p_n) {
+	Hasher r;
+	r.bytes(p_h, p_n * sizeof(float));
+	return r.h ? r.h : 1;
+}
+inline uint64_t region_control_hash(const uint32_t *p_c, size_t p_n) {
+	Hasher r;
+	r.bytes(p_c, p_n * sizeof(uint32_t));
+	return r.h ? r.h : 1;
+}
+inline uint64_t region_hole_hash(const uint32_t *p_c, size_t p_n) {
+	Hasher r;
+	for (size_t i = 0; i < p_n; i++)
+		if (p_c[i] & 4u) r.word(i);
+	return r.h ? r.h : 1;
+}
+
+// Every region's heights and control words, in key order (the map's order is not stable). A region that carries its hashes
+// is not read again: on a big terrain most regions are the ones the last snapshot had.
 // p_textures false: the heights and the hole bit only, which is all a layer without a texture filter reads (sample takes the
 // texture fields too, but only texture filters look at them). Texture rules rewrite those fields on every edit, so
 // layers without a texture filter keep their cache keys across rule edits.
@@ -1213,19 +1234,13 @@ inline uint64_t hash_terrain(const TerrainView &t, bool p_textures = true) {
 	r.f(t.vertex_spacing);
 	r.i(p_textures ? 1 : 0);
 	const size_t n = (size_t)t.region_size * t.region_size;
-	std::vector<uint32_t> holes;
 	for (uint64_t k : keys) {
 		const RegionView &rv = t.regions.at(k);
 		r.word(k);
-		if (rv.height) r.bytes(rv.height, n * sizeof(float));
+		if (rv.height) r.word(rv.height_hash ? rv.height_hash : region_height_hash(rv.height, n));
 		if (!rv.control) continue;
-		if (p_textures) {
-			r.bytes(rv.control, n * sizeof(uint32_t));
-			continue;
-		}
-		holes.resize(n);
-		for (size_t i = 0; i < n; i++) holes[i] = rv.control[i] & 4u; // the hole bit (see sample, region_at)
-		r.bytes(holes.data(), n * sizeof(uint32_t));
+		if (p_textures) r.word(rv.control_hash ? rv.control_hash : region_control_hash(rv.control, n));
+		else r.word(rv.hole_hash ? rv.hole_hash : region_hole_hash(rv.control, n));
 	}
 	return r.h;
 }

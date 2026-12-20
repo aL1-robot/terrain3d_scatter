@@ -17,6 +17,7 @@
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/geometry2d.hpp>
 #include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/mesh.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
@@ -539,6 +540,7 @@ void TerrainScatter::apply_setup(bool p_force) {
 
 TerrainScatter::~TerrainScatter() {
 	wait_for_batch();
+	finish_ground_job();
 	stream_clear(); // S1
 	Callable cb = callable_mp(this, &TerrainScatter::on_settings_changed);
 	for (Ref<Resource> &r : watched) {
@@ -1245,7 +1247,8 @@ void TerrainScatter::track_volumes() {
 	Object *terrain = get_terrain();
 	std::vector<TerrainArea *> vols = find_shapes();
 	std::set<uint64_t> alive;
-	bool appeared = false;
+	bool appeared = false, appeared_other = false;
+	std::vector<TerrainPath *> appeared_paths;
 	for (TerrainArea *v : vols) {
 		const uint64_t id = v->get_instance_id();
 		alive.insert(id);
@@ -1257,8 +1260,16 @@ void TerrainScatter::track_volumes() {
 		else if (Object::cast_to<TerrainPath>(v)) collect_owned_ids(v->get_profile(), rec.mesh_ids); // 1.1
 		rec.mode = v->get_mode();
 		if (removed_shape_ids.erase(id)) mark_removed_cells(cells_of(rec.bounds.grow(ground_reach)), "a removed area came back"); // N1 (undo)
-		if (volume_records.find(id) == volume_records.end() && volumes_initialized) {
+		const auto old = volume_records.find(id);
+		TerrainPath *pth = Object::cast_to<TerrainPath>(v);
+		// (kept until on_volume_changed has redone it; a scene saved without auto_update may hold a change still waiting)
+		rec.ground = pth && (pth->changes_ground() || (old != volume_records.end() ? old->second.ground : !auto_update));
+		if (old == volume_records.end() && volumes_initialized) {
 			appeared = true;
+			// a path that only brings its own ground or meshes is redone where it is; one with a profile or layer rules can
+			// change layers elsewhere
+			if (pth && pth->get_profile().is_null() && pth->get_layer_rules().is_empty()) appeared_paths.push_back(pth);
+			else appeared_other = true;
 			if (v->is_protect() && editor && auto_update) dirty_other_nodes(cells_of(rec.bounds), "a protect-terrain area was added"); // D5
 		}
 		volume_records[id] = rec;
@@ -1295,15 +1306,74 @@ void TerrainScatter::track_volumes() {
 	}
 	if (appeared && editor && auto_update) {
 		resync_watchers();
-		mark_dirty_all("volume added");
+		if (appeared_other) mark_dirty_all("volume added");
+		else
+			for (TerrainPath *p : appeared_paths) on_volume_changed(p);
 	}
+}
+
+// What a path reaches besides its own cells: texture overrides near paths and, when it changes the ground, what looks at
+// the ground or the plants around it. cells_of and on_volume_changed always redo one cell more than a rect covers.
+float TerrainScatter::ground_change_reach(bool p_ground) {
+	Object *terrain = get_terrain();
+	if (!terrain) return 0.f;
+	const float vs = (float)(double)terrain->call("get_vertex_spacing");
+	float m = 0.f;
+	if (rules_active()) {
+		const sc::TextureRuleSet set = build_rule_set(terrain);
+		if (p_ground) m = set.shape_reach() + 2.f * vs;
+		for (const sc::TextureRule &r : set.rules)
+			if (r.near_paths != 0) m = std::max(m, r.path_distance + std::max(0.f, r.path_falloff) + vs);
+	}
+	if (last_dirty_margin < 0.f && !build_snapshot(false)) last_dirty_margin = 0.f; // (a snapshot works it out)
+	m = std::max(m, last_dirty_margin);
+	return std::max(0.f, m - T3D_CELL * vs);
+}
+
+bool TerrainScatter::path_needs_run(TerrainPath *p_path, const AABB &p_area) {
+	if (p_path->get_profile().is_valid() || p_path->get_add_regions() || !extra_clear_ids.empty()) return true;
+	if (p_path->get_mesh_type() != 0 || p_path->get_surface_mesh().is_valid()) return true; // its road or water is rebuilt after a run
+	for (const Array &a : { texture_overrides, baked_texture_overrides })
+		for (int i = 0; i < a.size(); i++) {
+			const ScatterTextureOverride *r = Object::cast_to<ScatterTextureOverride>((Object *)a[i]);
+			if (r && r->get_near_paths() != 0) return true;
+		}
+	// plants of any node on this terrain within reach (a path's bounds include its clearance)
+	for (TerrainScatter *ts : nodes_on_terrain(get_terrain(), nullptr)) {
+		if (ts->last_dirty_margin < 0.f && !ts->build_snapshot(false)) ts->last_dirty_margin = 0.f;
+		const AABB near = p_area.grow(std::max(0.f, ts->last_dirty_margin));
+		const Vector2 a(near.position.x, near.position.z), b(near.position.x + near.size.x, near.position.z + near.size.z);
+		for (TerrainArea *v : ts->find_shapes()) {
+			const bool along = v->is_path() && v->get_profile().is_valid();
+			if (!along && !v->is_scatter() && !v->is_patch()) continue;
+			const AABB now = v->get_bounds(), was = v->get_baked_bounds();
+			const AABB box = was.size == Vector3() ? now : now.size == Vector3() ? was : now.merge(was);
+			if (box.size == Vector3() || box.position.x > b.x || box.position.x + box.size.x < a.x || box.position.z > b.y || box.position.z + box.size.z < a.y) continue;
+			if (along || (was.size != Vector3() && !was.is_equal_approx(now))) return true; // moved since: its old place counts too
+			const float m = v->get_bounds_margin(); // plants beyond the outline
+			PackedVector2Array rect;
+			rect.push_back(Vector2(a.x - m, a.y - m));
+			rect.push_back(Vector2(b.x + m, a.y - m));
+			rect.push_back(Vector2(b.x + m, b.y + m));
+			rect.push_back(Vector2(a.x - m, b.y + m));
+			if (!Geometry2D::get_singleton()->intersect_polygons(v->get_polygon_xz(), rect).is_empty()) return true;
+		}
+	}
+	return false;
 }
 
 void TerrainScatter::on_volume_changed(Object *p_volume) {
 	TerrainArea *v = Object::cast_to<TerrainArea>(p_volume);
 	Object *terrain = get_terrain();
-	if (!v || !terrain || !auto_update) return;
-	stream_kick = 0.f; // S1
+	if (!v || !terrain) return;
+	TerrainPath *pth = Object::cast_to<TerrainPath>(v);
+	const auto rec = volume_records.find(v->get_instance_id());
+	if (pth && rec != volume_records.end() && pth->changes_ground()) rec->second.ground = true;
+	if (pth && pth->has_path_meshes() && (!auto_update || paused)) { // no run follows: its meshes are rebuilt on their own
+		mesh_paths.insert(v->get_instance_id());
+		mesh_paths_timer = debounce_seconds;
+	}
+	if (!auto_update) return;
 	{
 		// a volume got a profile we are not listening to yet: start listening and re-scatter everything it covers
 		Ref<ScatterProfile> vp = v->get_profile();
@@ -1313,7 +1383,6 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 		}
 	}
 	// a path's layer rules: a layer that starts or stops growing only near / on paths changes everywhere
-	TerrainPath *pth = Object::cast_to<TerrainPath>(v);
 	const int rules = pth ? pth->take_rules_change() : 0;
 	if (rules & 2) {
 		mark_dirty_all("a path's layer rules changed which layers grow only near paths");
@@ -1322,11 +1391,23 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 	}
 	const float cs = T3D_CELL * (float)(double)terrain->call("get_vertex_spacing");
 	const bool was_empty = dirty.empty();
-	note_change();
 	AABB nb = v->get_bounds(), ob = v->get_baked_bounds();
 	AABB all = nb;
 	if (ob.size != Vector3()) all = (nb.size == Vector3()) ? ob : nb.merge(ob); // old footprint too, so leftovers get cleared
+	// a path that leaves the terrain alone, now and when it was last redone, with no plants around: nothing to scatter
+	const bool ground = !pth || rec == volume_records.end() || rec->second.ground;
+	if (pth && !ground && rules == 0 && (all.size == Vector3() || !path_needs_run(pth, all))) {
+		if (pth->has_path_meshes()) {
+			mesh_paths.insert(v->get_instance_id());
+			mesh_paths_timer = debounce_seconds;
+		}
+		v->set_baked_bounds(nb);
+		return;
+	}
+	stream_kick = 0.f; // S1
+	note_change();
 	if (all.size == Vector3()) return;
+	if (pth) all = all.grow(ground_change_reach(ground));
 	int x0 = (int)Math::floor(all.position.x / cs) - 1, x1 = (int)Math::floor((all.position.x + all.size.x) / cs) + 1;
 	int z0 = (int)Math::floor(all.position.z / cs) - 1, z1 = (int)Math::floor((all.position.z + all.size.z) / cs) + 1;
 	for (int cz = z0; cz <= z1; cz++)
@@ -1338,6 +1419,7 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 		if (v->is_protect() || was_protect) dirty_other_nodes(cells_of(all), "a protect-terrain area changed");
 		if (rit != volume_records.end()) rit->second.mode = v->get_mode();
 	}
+	if (ground) mark_dependents(all, v); // E1 (before the timer: marking shortens it, and a drag would start runs)
 	// An area or path is not redone while it is moved or resized unless asked (area_preview_while_dragging): it is redone
 	// once the changes stop for debounce_seconds, so the drag stays smooth. A paint area's run starts from a copy of the
 	// whole terrain (heights, paint, every path carved again), about 330 ms on a 126-region terrain. With it on, a dragged
@@ -1347,7 +1429,7 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 	else dirty_timer = debounce_seconds;
 	if ((rules & 4) && !(rules & 2)) dirty_other_nodes(cells_of(all), "a path's layer rules changed"); // rules for later nodes' layers
 	v->set_baked_bounds(nb);
-	mark_dependents(all); // E1
+	if (pth && rec != volume_records.end()) rec->second.ground = pth->changes_ground();
 }
 
 // ------------------------------------------------------------------ snapshot
@@ -2070,7 +2152,7 @@ void path_layer_rules(const TerrainPath *p_path, const TerrainScatter *p_for, sc
 	}
 }
 
-void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath *> &p_own, std::map<std::pair<int, int>, float *> &r_heights) {
+void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath *> &p_own) {
 	// paths the layers react to: those of the earlier nodes (already carved into the terrain) and this node's own
 	auto field = std::make_shared<sc::PathField>();
 	for (TerrainScatter *ts : get_stack()) {
@@ -2127,14 +2209,13 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 	const bool sides = own->any_side(); // Phase 4: the slope of the carved ground is only needed for side textures
 	for (const auto &c : cells) {
 		const int rx = sc::TerrainView::floor_div(c.first, per), rz = sc::TerrainView::floor_div(c.second, per);
-		auto wit = r_heights.find({ rx, rz });
-		if (wit == r_heights.end()) continue; // no region here
+		if (!r_snap.terrain.regions.count(sc::TerrainView::key(rx, rz))) continue; // no region here
 		Snapshot::PathCell pc;
 		pc.delta.assign(sc::DeltaStore::PIXELS, 0.f);
 		pc.tex.assign(sc::DeltaStore::PIXELS, -1);
 		pc.blend.assign(sc::DeltaStore::PIXELS, 0.f);
 		pc.base.assign(sc::DeltaStore::PIXELS, -1);
-		bool any = false;
+		bool any = false, moved = false;
 		// the carved ground over the cell and a pixel around it: the sides are painted by its slope (Phase 4)
 		const int m = n + 2;
 		std::vector<float> carved((size_t)m * m, NAN);
@@ -2172,13 +2253,15 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 					pc.base[k] = keep >= 0.999f ? pp.base : -1;
 					pc.painted = true;
 				}
+				moved = moved || pc.delta[k] != 0.f;
 				any = any || pc.delta[k] != 0.f || pc.tex[k] >= 0;
 			}
 		if (!any) continue;
 		// carve into the snapshot's copy (pixel by pixel of this cell only)
-		float *h = wit->second;
+		float *h = moved ? r_snap.height_rw(rx, rz) : nullptr;
+		if (moved) cur = sc::TerrainView::Cursor();
 		const int ox = (c.first - rx * per) * n, oz = (c.second - rz * per) * n;
-		for (int j = 0; j < n; j++)
+		for (int j = 0; h && j < n; j++)
 			for (int i = 0; i < n; i++) {
 				float &v = h[(size_t)(oz + j) * r_snap.region_size + ox + i];
 				if (!std::isnan(v)) v += pc.delta[j * n + i];
@@ -2187,7 +2270,7 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 	}
 }
 
-std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_with_terrain) {
+std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_with_terrain, bool p_async) {
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
 	if (!terrain || !data) {
@@ -2205,6 +2288,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 			return nullptr;
 		}
 	}
+	if (p_with_terrain && !stream_build) finish_ground_job(); // (waits when it still runs)
 	auto snap = std::make_shared<Snapshot>();
 	snap->density_scale = use_preview && !stream_build ? preview_density : 1.f;
 	snap->region_size = (int)(int64_t)terrain->call("get_region_size");
@@ -2357,7 +2441,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 					if (a.layer >= 0 && a.layer < i) used[a.layer] = true;
 			}
 		}
-		if (masks_streamed && !snap->mask_groups.empty() && rules_active()) build_rule_words(*snap, terrain, stream_rule_regions);
+		if (masks_streamed && !snap->mask_groups.empty() && rules_active()) build_rule_words(snap, terrain, stream_rule_regions, false);
 		else stream_rule_regions.clear();
 	} else if (p_with_terrain) {
 		// F1: this node starts from Terrain3D's heights minus its own delta and the deltas of the nodes after it in the
@@ -2395,58 +2479,44 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		if (rules)
 			for (const auto &vs : snap->volumes)
 				for (const sc::LayerParams &L : vs->scene.layers) rules_to_layers = rules_to_layers || !L.allowed_tex.empty() || !L.forbidden_tex.empty();
-		std::map<std::pair<int, int>, uint32_t *> writable_control;
-		std::map<std::pair<int, int>, float *> writable;
-		Array regions = data->call("get_regions_active");
-		for (int i = 0; i < regions.size(); i++) {
-			Variant rv = regions[i];
-			Object *ro = rv;
-			if (!ro) continue;
-			Vector2i loc = ro->call("get_location");
-			Ref<Image> hm = ro->call("get_height_map");
-			Ref<Image> cm = ro->call("get_control_map");
-			if (hm.is_null() || hm->get_format() != Image::FORMAT_RF || hm->get_width() != snap->region_size) continue;
-			PackedByteArray hb = hm->get_data();
-			if (!subtract.empty() || !own_paths.empty() || !sculpts.empty()) {
-				float *hw = reinterpret_cast<float *>(hb.ptrw()); // our own copy (the image keeps its data)
-				for (const sc::DeltaStore *d : subtract) d->add_into_region(loc.x, loc.y, snap->region_size, hw, -1.f);
-				writable[{ loc.x, loc.y }] = hw;
-			}
-			const float *hp = reinterpret_cast<const float *>(hb.ptr());
-			snap->keep_alive.push_back(hb);
-			const uint32_t *cp = nullptr;
-			if (cm.is_valid() && cm->get_format() == Image::FORMAT_RF && cm->get_width() == snap->region_size) {
-				PackedByteArray cb = cm->get_data();
-				if (!unpaint.empty() || !sculpts.empty() || rules_to_layers) {
-					uint32_t *cw = reinterpret_cast<uint32_t *>(cb.ptrw());
-					writable_control[{ loc.x, loc.y }] = cw;
-					for (const sc::PaintStore *pp : unpaint) pp->restore_into_region(loc.x, loc.y, snap->region_size, cw);
-				}
-				cp = reinterpret_cast<const uint32_t *>(cb.ptr());
-				snap->keep_alive.push_back(cb);
-			}
-			snap->terrain.add_region(loc.x, loc.y, hp, cp);
+		refresh_ground(data, snap->region_size, subtract, unpaint);
+		use_ground(*snap, false);
+		std::vector<SculptDesc> before, after;
+		for (TerrainArea *v : sculpts)
+			if (v->get_apply_order() != 1) before.push_back(sculpt_desc(v, *snap, data));
+		if (!apply_sculpts_before(snap, before, p_async)) return nullptr;
+		build_paths(*snap, own_paths);
+		for (TerrainArea *v : sculpts)
+			if (v->get_apply_order() == 1) after.push_back(sculpt_desc(v, *snap, data));
+		if (!after.empty()) {
+			build_sculpt(*snap, after, true);
+			for (const SculptDesc &d : after)
+				if (TerrainArea *v = Object::cast_to<TerrainArea>(UtilityFunctions::instance_from_id((int64_t)d.area_id))) v->sculpt_cache = d.cache;
 		}
-		build_sculpt(*snap, sculpts, false, writable, writable_control, data);
-		build_paths(*snap, own_paths, writable);
-		build_sculpt(*snap, sculpts, true, writable, writable_control, data);
+		snap->hash_regions();
 		if (rules) {
-			build_rule_words(*snap, terrain, rule_regions); // on the ground as it ends up (paths and sculpt areas carved in)
+			if (!build_rule_words(snap, terrain, rule_regions, p_async)) return nullptr; // on the ground as it ends up (paths and sculpt areas carved in)
 			if (rules_to_layers) {
 				const size_t np = (size_t)snap->region_size * snap->region_size;
-				for (auto &kv : writable_control) {
-					auto it = snap->rule_words.find(kv.first);
-					if (it == snap->rule_words.end()) continue;
-					const uint16_t *rw = it->second->data();
-					for (size_t k = 0; k < np; k++)
-						if (rw[k] != sc::ctl::RULE_NONE && sc::ctl::is_auto(kv.second[k])) kv.second[k] = sc::ctl::rule_apply(kv.second[k], rw[k]);
+				for (const auto &kv : snap->rule_words) {
+					const auto rit = snap->terrain.regions.find(sc::TerrainView::key(kv.first.first, kv.first.second));
+					if (rit == snap->terrain.regions.end() || !rit->second.control || !kv.second) continue;
+					const uint16_t *rw = kv.second->data();
+					uint32_t *cw = nullptr;
+					for (size_t k = 0; k < np; k++) {
+						if (rw[k] == sc::ctl::RULE_NONE || !sc::ctl::is_auto(cw ? cw[k] : rit->second.control[k])) continue;
+						if (!cw) cw = snap->control_rw(kv.first.first, kv.first.second);
+						cw[k] = sc::ctl::rule_apply(cw[k], rw[k]);
+					}
 				}
 			}
 		}
 	}
+	if (p_async) ground_retries = 0;
 	snap->ground_scene.terrain = &snap->terrain;
 	snap->ground_scene.protect = snap->protect_ground;
 	if (p_with_terrain) assign_cache_keys(*snap); // S2
+	if (!stream_build) last_dirty_margin = snap->dirty_margin;
 	return snap;
 }
 
@@ -2456,6 +2526,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 void TerrainScatter::assign_cache_keys(Snapshot &r_snap) {
 	// heights and holes for every layer; the texture fields only from the first layer with a texture filter on (they
 	// hold what texture overrides and paint wrote, which changes on every rule edit while no other layer reads it)
+	r_snap.hash_regions();
 	const uint64_t terrain_hash = sc::hash_terrain(r_snap.terrain, false);
 	uint64_t texture_hash = 0; // worked out once, when a layer needs it
 	auto textures = [&]() {
@@ -2962,6 +3033,9 @@ void TerrainScatter::_notification(int p_what) {
 	}
 	if (p_what == NOTIFICATION_EXIT_TREE) { // S1: drawn cells belong to this world
 		live_rules_uninstall(); // the terrain shader goes back to Terrain3D's own
+		finish_ground_job();
+		ground_regions.clear();
+		sculpt_stage.reset();
 		stream_clear();
 		stream_snap.reset();
 		stream_dirty = true;
@@ -3202,8 +3276,7 @@ void TerrainScatter::run_job(int p_index) {
 	out.parts.resize(b->snap->volumes.size());
 	auto pit = b->snap->path_cells.find({ out.cx, out.cz });
 	const Snapshot::PathCell *pathc = pit == b->snap->path_cells.end() ? nullptr : &pit->second;
-	auto sit = b->snap->sculpt_cells.find({ out.cx, out.cz });
-	const Snapshot::SculptCell *sculptc = sit == b->snap->sculpt_cells.end() ? nullptr : &sit->second; // E1
+	const Snapshot::SculptCell *sculptc = b->snap->sculpt_cell({ out.cx, out.cz }); // E1
 	const bool ground = b->snap->any_influence || b->snap->any_paint || b->snap->own_paths || b->snap->own_sculpt;
 	std::unique_ptr<sc::CellGround> cg;
 	if (ground) cg.reset(new sc::CellGround());
@@ -3297,6 +3370,7 @@ int64_t TerrainScatter::drop_stale_batch_cells(const std::set<std::pair<int, int
 }
 
 void TerrainScatter::start_next_batch() {
+	if (ground_job && !ground_job_done()) return; // the ground this run needs is being worked out
 	if (refuse_writes()) { // data of a newer plugin version: nothing is written (see refuse_writes)
 		pending.clear();
 		pending_set.clear();
@@ -3313,7 +3387,8 @@ void TerrainScatter::start_next_batch() {
 	if (last_batch_snap && last_snap_serial == queue_serial && dirty.empty() && rule_dirty.empty() && last_snap_preview == use_preview) {
 		snap = last_batch_snap;
 	} else {
-		snap = build_snapshot(true);
+		snap = build_snapshot(true, true);
+		if (!snap && ground_job) return; // later, see above
 		last_batch_snap = snap;
 		last_snap_serial = queue_serial;
 		last_snap_preview = use_preview;
@@ -3579,6 +3654,12 @@ void TerrainScatter::_process(double p_delta) {
 		if (!texture_overrides.is_empty() || !baked_texture_overrides.is_empty()) update_rules_baked_state();
 	}
 	if (Engine::get_singleton()->is_editor_hint()) live_rules_process(p_delta);
+	if (!mesh_paths.empty() && (mesh_paths_timer -= (float)p_delta) <= 0.f) {
+		std::set<uint64_t> ids;
+		ids.swap(mesh_paths);
+		for (TerrainPath *p : find_paths())
+			if (ids.count(p->get_instance_id())) p->rebuild_path_meshes();
+	}
 	process_removals(); // N1
 	// debounce terrain/volume edits into pending cells (held while paused)
 	const uint64_t now_usec = Time::get_singleton()->get_ticks_usec();
@@ -3705,6 +3786,7 @@ void TerrainScatter::cancel_run() {
 	pending_rules_only.clear();
 	dirty.clear();
 	rule_dirty.clear();
+	for (auto &kv : volume_records) kv.second.ground = true; // what was cancelled may still have to be taken back
 	preview_cells.clear();
 	use_preview = false;
 	change_streak = 0;
@@ -4129,7 +4211,8 @@ void TerrainScatter::on_shape_exit(TerrainArea *p_shape) {
 		for (int id : ids) extra_clear_ids.insert(id);
 	}
 	if (p_shape->is_protect()) dirty_other_nodes(cells, "a protect-terrain area was removed");
-	mark_dependents(all); // E1
+	const auto rec = volume_records.find(p_shape->get_instance_id());
+	if (!p_shape->is_path() || rec == volume_records.end() || rec->second.ground) mark_dependents(all, p_shape); // E1
 	mark_removed_cells(cells, p_shape->is_path() ? "a path was removed" : "a volume was removed");
 	// N1: with nothing re-scattering by itself, an undo that brings the shape back puts its result back too
 	if (!auto_update || paused) removed_shape_ids.insert(p_shape->get_instance_id());
@@ -4740,21 +4823,11 @@ sc::TextureRuleSet TerrainScatter::build_rule_set(Object *p_terrain, const std::
 	return set;
 }
 
-void TerrainScatter::run_rule_region(int p_index) {
-	const std::pair<int, int> &reg = rule_jobs[p_index];
-	auto out = std::make_shared<std::vector<uint16_t>>((size_t)rule_job_snap->region_size * rule_job_snap->region_size);
-	std::shared_ptr<std::vector<uint8_t>> mask;
-	if (rule_job_set->groups > 0) mask = std::make_shared<std::vector<uint8_t>>(out->size() * rule_job_set->groups);
-	sc::texture_rules_region(rule_job_snap->terrain, reg.first, reg.second, *rule_job_set, rule_job_snap->scatter_paths.get(), rule_job_snap->protect_ground, out->data(),
-			mask ? mask->data() : nullptr);
-	if (mask && std::all_of(mask->begin(), mask->end(), [](uint8_t v) { return v == 0; })) mask.reset(); // shows nowhere here: keep nothing
-	rule_job_out[p_index] = out;
-	rule_job_masks[p_index] = mask;
-}
-
-void TerrainScatter::build_rule_words(Snapshot &r_snap, Object *p_terrain, std::map<std::pair<int, int>, RuleRegion> &r_cache) {
+bool TerrainScatter::build_rule_words(const std::shared_ptr<Snapshot> &p_snap, Object *p_terrain, std::map<std::pair<int, int>, RuleRegion> &r_cache, bool p_async) {
+	Snapshot &r_snap = *p_snap;
 	const sc::TextureRuleSet set = build_rule_set(p_terrain, &r_snap.mask_groups);
-	if (set.empty()) return;
+	if (set.empty()) return true;
+	r_snap.hash_regions();
 	const int rs = r_snap.region_size;
 	const size_t np = (size_t)rs * rs;
 	sc::Hasher env; // what every region's words depend on besides its ground
@@ -4767,10 +4840,8 @@ void TerrainScatter::build_rule_words(Snapshot &r_snap, Object *p_terrain, std::
 	std::map<std::pair<int, int>, uint64_t> ground; // each region's heights and holes
 	for (const auto &kv : r_snap.terrain.regions) {
 		sc::Hasher h;
-		if (kv.second.height) h.bytes(kv.second.height, np * sizeof(float));
-		if (kv.second.control)
-			for (size_t k = 0; k < np; k++)
-				if (kv.second.control[k] & sc::sctl::HOLE) h.word(k);
+		h.word(kv.second.height_hash);
+		h.word(kv.second.hole_hash);
 		ground[{ (int32_t)(kv.first >> 32), (int32_t)(uint32_t)kv.first }] = h.h;
 	}
 	std::map<std::pair<int, int>, RuleRegion> next;
@@ -4794,19 +4865,35 @@ void TerrainScatter::build_rule_words(Snapshot &r_snap, Object *p_terrain, std::
 	}
 	if (!todo.empty()) {
 		const uint64_t t0 = Time::get_singleton()->get_ticks_usec();
-		rule_jobs = todo;
-		rule_job_set = &set;
-		rule_job_snap = &r_snap;
-		rule_job_out.assign(todo.size(), nullptr);
-		rule_job_masks.assign(todo.size(), nullptr);
-		const int64_t gid = WorkerThreadPool::get_singleton()->add_group_task(callable_mp(this, &TerrainScatter::run_rule_region), (int)todo.size(), -1, true, "TerrainScatter texture overrides");
-		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(gid);
-		for (size_t i = 0; i < todo.size(); i++) next[todo[i]] = { keys[i], rule_job_out[i], rule_job_masks[i] };
-		rule_jobs.clear();
-		rule_job_out.clear();
-		rule_job_masks.clear();
-		rule_job_set = nullptr;
-		rule_job_snap = nullptr;
+		auto job = std::make_unique<GroundJob>();
+		job->snap = p_snap;
+		job->rules = set;
+		job->regions = todo;
+		job->keys = keys;
+		job->words.resize(todo.size());
+		job->masks.resize(todo.size());
+		auto region = [](void *p_job, uint32_t i) {
+			GroundJob &j = *static_cast<GroundJob *>(p_job);
+			const std::pair<int, int> &reg = j.regions[i];
+			auto out = std::make_shared<std::vector<uint16_t>>((size_t)j.snap->region_size * j.snap->region_size);
+			std::shared_ptr<std::vector<uint8_t>> mask;
+			if (j.rules.groups > 0) mask = std::make_shared<std::vector<uint8_t>>(out->size() * j.rules.groups);
+			sc::texture_rules_region(j.snap->terrain, reg.first, reg.second, j.rules, j.snap->scatter_paths.get(), j.snap->protect_ground, out->data(), mask ? mask->data() : nullptr);
+			if (mask && std::all_of(mask->begin(), mask->end(), [](uint8_t v) { return v == 0; })) mask.reset(); // shows nowhere here: keep nothing
+			j.words[i] = out;
+			j.masks[i] = mask;
+		};
+		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+		const bool background = p_async && (int)todo.size() > ASYNC_REGIONS && ground_retries < 4;
+		job->group = pool->add_native_group_task(region, job.get(), (int)todo.size(), -1, !background, "TerrainScatter texture overrides");
+		if (background) {
+			ground_retries++;
+			r_cache = std::move(next);
+			ground_job = std::move(job);
+			return false;
+		}
+		pool->wait_for_group_task_completion(job->group);
+		for (size_t i = 0; i < todo.size(); i++) next[todo[i]] = { keys[i], job->words[i], job->masks[i] };
 		if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': texture overrides worked out for ", (int64_t)todo.size(), " region(s) in ", (Time::get_singleton()->get_ticks_usec() - t0) / 1000.0, " ms (", (int64_t)(ground.size() - todo.size()), " unchanged).");
 	}
 	r_cache = std::move(next);
@@ -4828,6 +4915,7 @@ void TerrainScatter::build_rule_words(Snapshot &r_snap, Object *p_terrain, std::
 		r_snap.rule_masks = view;
 		for (auto &vs : r_snap.volumes) vs->scene.rule_masks = view;
 	}
+	return true;
 }
 
 void TerrainScatter::set_texture_overrides(const Array &p_rules) {

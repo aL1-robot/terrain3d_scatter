@@ -330,6 +330,7 @@ public:
 	String get_area_uid() const { return area_uid; }
 	void set_strokes_in_file(bool v) { strokes_in_file = v; strokes_pending = v && strokes.is_empty(); }
 	bool get_strokes_in_file() const { return strokes_in_file; }
+	bool are_strokes_pending() const { return strokes_pending; } // in the file and not read yet
 	String get_strokes_file_path() const;
 	// Reads the strokes file if the scene left them there. false: they should be in a file that can't be read (yet).
 	bool load_strokes_file();

@@ -92,29 +92,15 @@ void TerrainScatter::build_stream_terrain(Snapshot &r_snap, Object *p_data) {
 		}
 		if (st.empty() && !terrain_paint().empty()) unpaint.push_back(&paint);
 	}
-	Array regions = p_data->call("get_regions_active");
-	for (int i = 0; i < regions.size(); i++) {
-		Object *ro = regions[i];
-		if (!ro) continue;
-		Vector2i loc = ro->call("get_location");
-		Ref<Image> hm = ro->call("get_height_map");
-		Ref<Image> cm = ro->call("get_control_map");
-		if (hm.is_null() || hm->get_format() != Image::FORMAT_RF || hm->get_width() != r_snap.region_size) continue;
-		PackedByteArray hb = hm->get_data();
-		r_snap.keep_alive.push_back(hb);
-		const float *hp = reinterpret_cast<const float *>(hb.ptr());
-		const uint32_t *cp = nullptr;
-		if (cm.is_valid() && cm->get_format() == Image::FORMAT_RF && cm->get_width() == r_snap.region_size) {
-			PackedByteArray cb = cm->get_data();
-			if (!unpaint.empty()) {
-				uint32_t *cw = reinterpret_cast<uint32_t *>(cb.ptrw());
-				for (const sc::PaintStore *pp : unpaint) pp->restore_into_region(loc.x, loc.y, r_snap.region_size, cw);
-			}
-			r_snap.keep_alive.push_back(cb);
-			cp = reinterpret_cast<const uint32_t *>(r_snap.keep_alive.back().ptr());
-		}
-		r_snap.terrain.add_region(loc.x, loc.y, hp, cp);
+	std::vector<const sc::DeltaStore *> subtract; // the same as the normal snapshot's: they share ground_regions
+	bool mine_too = st.empty();
+	for (TerrainScatter *ts : st) {
+		mine_too = mine_too || ts == this;
+		if (mine_too && !ts->terrain_delta().empty()) subtract.push_back(&ts->terrain_delta());
 	}
+	if (st.empty() && !terrain_delta().empty()) subtract.push_back(&delta);
+	refresh_ground(p_data, r_snap.region_size, subtract, unpaint);
+	use_ground(r_snap, true);
 	auto field = std::make_shared<sc::PathField>();
 	auto add_paths = [&](TerrainScatter *p_node) {
 		for (TerrainPath *pth : p_node->find_paths()) {

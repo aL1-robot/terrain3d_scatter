@@ -3,6 +3,7 @@
 #include "terrain_scatter.h"
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -44,9 +45,10 @@ static void outline_weights(const PackedVector2Array &p_poly, float p_feather, c
 	r_w.assign((size_t)w * h, 0.f);
 	if (n < 3) return;
 	const Vector2 *pp = p_poly.ptr();
+	scatter_parallel((h + 63) / 64, [&](int b) {
 	std::vector<float> xs;
 	std::vector<int> near_edges;
-	for (int j = 0; j < h; j++) {
+	for (int j = b * 64; j < std::min(h, (b + 1) * 64); j++) {
 		const float z = (p_rect.z0 + j) * vs;
 		xs.clear();
 		near_edges.clear();
@@ -77,20 +79,21 @@ static void outline_weights(const PackedVector2Array &p_poly, float p_feather, c
 			}
 		}
 	}
+	});
 }
 
-const std::vector<uint32_t> *TerrainScatter::sculpt_region_colors(Snapshot &r_snap, Object *p_data, int p_rx, int p_rz) {
-	auto it = r_snap.sculpt_colors.find({ p_rx, p_rz });
-	if (it != r_snap.sculpt_colors.end()) return it->second.empty() ? nullptr : &it->second;
+// The colour words of a region as they start, into r_snap.sculpt_colors (empty = it has none).
+void TerrainScatter::sculpt_region_colors(Snapshot &r_snap, Object *p_data, int p_rx, int p_rz) {
+	if (r_snap.sculpt_colors.count({ p_rx, p_rz })) return;
 	std::vector<uint32_t> &out = r_snap.sculpt_colors[{ p_rx, p_rz }];
 	Ref<Resource> region = p_data->call("get_region", Vector2i(p_rx, p_rz));
-	if (region.is_null()) return nullptr;
+	if (region.is_null()) return;
 	Ref<Image> cm = region->call("get_color_map");
 	const int rs = r_snap.region_size;
 	if (cm.is_null() || cm->get_format() != Image::FORMAT_RGBA8 || cm->get_width() != rs || cm->get_height() != rs) {
 		if (!color_warned) UtilityFunctions::push_warning("TerrainScatter: a region's colour map is missing or compressed, so Color and Wetness strokes have no effect there.");
 		color_warned = true;
-		return nullptr;
+		return;
 	}
 	const PackedByteArray bytes = cm->get_data();
 	out.resize((size_t)rs * rs);
@@ -102,49 +105,113 @@ const std::vector<uint32_t> *TerrainScatter::sculpt_region_colors(Snapshot &r_sn
 		st[i]->terrain_color().restore_into_region(p_rx, p_rz, rs, out.data());
 		if (st[i] == this) break;
 	}
-	return &out;
 }
 
-std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, Snapshot &r_snap, Object *p_data) {
-	if (p_area->sculpt_cache && p_area->sculpt_cache->live) return p_area->sculpt_cache; // a stroke is in it: leave it alone
+TerrainScatter::SculptDesc TerrainScatter::sculpt_desc(TerrainArea *p_area, Snapshot &r_snap, Object *p_data) {
+	SculptDesc d;
 	const float vs = r_snap.vertex_spacing;
-	const sc::SculptXform xf = p_area->get_sculpt_xform();
-	const auto &strokes = p_area->get_effective_strokes(); // layer order, as the layers change them
-	const PackedVector2Array poly = p_area->get_polygon_xz();
-
-	sc::SculptRect rect = p_area->sculpt_reserve;
-	bool want_control = p_area->sculpt_reserve_control, want_color = p_area->sculpt_reserve_color;
-	for (const auto &s : strokes) {
-		rect.add(sc::sculpt_stroke_rect(*s, xf, vs));
-		want_control = want_control || sc::sculpt_is_control(s->tool);
-		want_color = want_color || sc::sculpt_is_color(s->tool);
+	d.area_id = p_area->get_instance_id();
+	d.name = p_area->get_name();
+	d.xf = p_area->get_sculpt_xform();
+	d.strokes = p_area->get_effective_strokes();
+	d.hashes = p_area->get_effective_hashes();
+	d.poly = p_area->get_polygon_xz();
+	d.shade = get_autoshade(get_terrain());
+	d.feather = p_area->get_feather();
+	d.amount = p_area->get_amount();
+	d.clip = p_area->get_clip_to_outline();
+	d.respect_protect = p_area->get_respect_protect();
+	d.after = p_area->get_apply_order() == 1;
+	d.cache = p_area->sculpt_cache;
+	d.rect = p_area->sculpt_reserve;
+	d.want_control = p_area->sculpt_reserve_control;
+	d.want_color = p_area->sculpt_reserve_color;
+	for (const auto &s : d.strokes) {
+		d.rect.add(sc::sculpt_stroke_rect(*s, d.xf, vs));
+		d.want_control = d.want_control || sc::sculpt_is_control(s->tool);
+		d.want_color = d.want_color || sc::sculpt_is_color(s->tool);
+		d.brushes.push_back(SculptBrushes::get(String::utf8(s->brush.c_str())));
 	}
 	sc::SculptRect outline;
 	Vector2 mn(1e30f, 1e30f), mx(-1e30f, -1e30f);
-	for (int i = 0; i < poly.size(); i++) {
-		mn = Vector2(std::min(mn.x, poly[i].x), std::min(mn.y, poly[i].y));
-		mx = Vector2(std::max(mx.x, poly[i].x), std::max(mx.y, poly[i].y));
+	for (int i = 0; i < d.poly.size(); i++) {
+		mn = Vector2(std::min(mn.x, d.poly[i].x), std::min(mn.y, d.poly[i].y));
+		mx = Vector2(std::max(mx.x, d.poly[i].x), std::max(mx.y, d.poly[i].y));
 	}
 	outline.x0 = (int)std::floor(mn.x / vs) - 1;
 	outline.z0 = (int)std::floor(mn.y / vs) - 1;
 	outline.x1 = (int)std::ceil(mx.x / vs) + 2;
 	outline.z1 = (int)std::ceil(mx.y / vs) + 2;
-	if (p_area->get_fill_tool() > 0) rect.add(outline);
+	if (p_area->get_fill_tool() > 0) d.rect.add(outline);
+	static const int FILL_TOOLS[] = { -1, sc::SCULPT_RAISE, sc::SCULPT_HEIGHT, sc::SCULPT_SMOOTH, sc::SCULPT_SLOPE };
+	d.fill.tool = FILL_TOOLS[p_area->get_fill_tool()];
+	uint64_t key = hash_value(1469598103934665603ull, d.xf);
+	key = hash_value(key, vs);
+	if (d.want_control) {
+		for (float v : { (float)d.shade.on, d.shade.slope, d.shade.reduction, (float)d.shade.base, (float)d.shade.over }) key = hash_value(key, v);
+	}
+	if (d.fill.tool >= 0) {
+		sc::SculptFill &fill = d.fill;
+		fill.height = p_area->get_fill_height();
+		fill.strength = p_area->get_fill_strength();
+		fill.bx0 = mn.x;
+		fill.bz0 = mn.y;
+		fill.bx1 = mx.x;
+		fill.bz1 = mx.y;
+		const Vector3 a = p_area->get_fill_slope_from(), b = p_area->get_fill_slope_to();
+		d.xf.to_world(a.x, a.z, fill.ax, fill.az);
+		d.xf.to_world(b.x, b.z, fill.cx, fill.cz);
+		fill.ah = a.y;
+		fill.ch = b.y;
+		const String bn = p_area->get_fill_brush();
+		if (!bn.is_empty()) fill.brush = SculptBrushes::get(bn);
+		key = hash_value(key, fill.tool);
+		for (float v : { fill.height, fill.strength, fill.ax, fill.az, fill.ah, fill.cx, fill.cz, fill.ch }) key = hash_value(key, v);
+		key = hash_value(key, bn.hash());
+		key = hash_bytes(key, d.poly.ptr(), (size_t)d.poly.size() * sizeof(Vector2));
+		key = hash_value(key, d.clip ? 0.f : d.feather);
+	}
+	d.fill_key = key;
+	sc::Hasher all;
+	all.word(key);
+	all.bytes(d.poly.ptr(), (size_t)d.poly.size() * sizeof(Vector2));
+	all.vec(d.hashes);
+	for (int v : { d.rect.x0, d.rect.z0, d.rect.x1, d.rect.z1, (int)d.want_control, (int)d.want_color, (int)d.clip, (int)d.respect_protect, (int)d.after }) all.i(v);
+	all.f(d.feather);
+	all.f(d.amount);
+	d.key = all.h;
+	if (d.want_color && !d.rect.empty()) {
+		const int rs = r_snap.region_size;
+		for (int rz = sc::TerrainView::floor_div(d.rect.z0, rs); rz <= sc::TerrainView::floor_div(d.rect.z1 - 1, rs); rz++)
+			for (int rx = sc::TerrainView::floor_div(d.rect.x0, rs); rx <= sc::TerrainView::floor_div(d.rect.x1 - 1, rs); rx++)
+				if (r_snap.terrain.regions.count(sc::TerrainView::key(rx, rz))) sculpt_region_colors(r_snap, p_data, rx, rz);
+	}
+	return d;
+}
+
+std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(SculptDesc &r_desc, const Snapshot &p_snap) {
+	if (r_desc.cache && r_desc.cache->live) return r_desc.cache; // a stroke is in it: leave it alone
+	const float vs = p_snap.vertex_spacing;
+	const auto &strokes = r_desc.strokes;
+	const PackedVector2Array &poly = r_desc.poly;
+	sc::SculptRect rect = r_desc.rect;
+	const bool want_control = r_desc.want_control, want_color = r_desc.want_color;
 	if (rect.empty()) {
-		p_area->sculpt_cache.reset();
+		r_desc.cache.reset();
 		return nullptr;
 	}
-	std::shared_ptr<SculptCache> cache = p_area->sculpt_cache;
+	std::shared_ptr<SculptCache> cache = r_desc.cache;
 	if (cache && cache->valid && cache->field.vs == vs && cache->field.rect.contains(rect)) rect = cache->field.rect; // no churn
 	if ((int64_t)(rect.x1 - rect.x0) * (rect.z1 - rect.z0) > MAX_FIELD_VERTICES) {
-		UtilityFunctions::push_warning("TerrainArea '", p_area->get_name(), "': its strokes and outline span too large an area to paint. Use several areas.");
+		UtilityFunctions::push_warning("TerrainArea '", r_desc.name, "': its strokes and outline span too large an area to paint. Use several areas.");
 		return nullptr;
 	}
+	static const sc::ParallelFor par = scatter_parallel;
 
 	// what is under the area
 	sc::SculptField f;
 	f.setup(rect, vs);
-	const AutoShade as = get_autoshade(get_terrain());
+	const AutoShade &as = r_desc.shade;
 	f.auto_on = as.on;
 	f.auto_slope = as.slope;
 	f.auto_reduction = as.reduction;
@@ -154,14 +221,16 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, 
 	f.base.assign(n, NAN);
 	if (want_control) f.control_base.assign(n, 0);
 	if (want_color) f.color_base.assign(n, 0x80FFFFFFu);
-	const int rs = r_snap.region_size;
+	const int rs = p_snap.region_size;
 	const int rx0 = sc::TerrainView::floor_div(rect.x0, rs), rx1 = sc::TerrainView::floor_div(rect.x1 - 1, rs);
 	const int rz0 = sc::TerrainView::floor_div(rect.z0, rs), rz1 = sc::TerrainView::floor_div(rect.z1 - 1, rs);
-	for (int rz = rz0; rz <= rz1; rz++)
+	scatter_parallel(rz1 - rz0 + 1, [&](int row) {
+		const int rz = rz0 + row;
 		for (int rx = rx0; rx <= rx1; rx++) {
-			auto rit = r_snap.terrain.regions.find(sc::TerrainView::key(rx, rz));
-			if (rit == r_snap.terrain.regions.end() || !rit->second.height) continue;
-			const std::vector<uint32_t> *col = want_color ? sculpt_region_colors(r_snap, p_data, rx, rz) : nullptr;
+			auto rit = p_snap.terrain.regions.find(sc::TerrainView::key(rx, rz));
+			if (rit == p_snap.terrain.regions.end() || !rit->second.height) continue;
+			const auto cit = p_snap.sculpt_colors.find({ rx, rz });
+			const std::vector<uint32_t> *col = want_color && cit != p_snap.sculpt_colors.end() && !cit->second.empty() ? &cit->second : nullptr;
 			const int x0 = std::max(rect.x0, rx * rs), x1 = std::min(rect.x1, (rx + 1) * rs);
 			const int z0 = std::max(rect.z0, rz * rs), z1 = std::min(rect.z1, (rz + 1) * rs);
 			for (int z = z0; z < z1; z++) {
@@ -171,9 +240,10 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, 
 				if (col) memcpy(&f.color_base[dst], col->data() + src, len * 4);
 			}
 		}
+	});
 
 	std::vector<uint32_t> under;
-	if (want_control && p_area->get_apply_order() == 1 && !r_snap.path_cells.empty()) { // on top of the paths' paint
+	if (want_control && r_desc.after && !p_snap.path_cells.empty()) { // on top of the paths' paint
 		const int N = sc::DeltaStore::N;
 		auto H = [&](int x, int z, float p_else) {
 			x = std::min(f.w - 1, std::max(0, x));
@@ -181,12 +251,12 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, 
 			const float v = f.base[(size_t)z * f.w + x];
 			return std::isnan(v) ? p_else : v;
 		};
-		for (const auto &kv : r_snap.path_cells) {
+		for (const auto &kv : p_snap.path_cells) {
 			const Snapshot::PathCell &pc = kv.second;
 			const int ox = kv.first.first * N - rect.x0, oz = kv.first.second * N - rect.z0;
 			if (!pc.painted || ox + N <= 0 || oz + N <= 0 || ox >= f.w || oz >= f.h) continue;
-			const auto scit = r_snap.sculpt_cells.find(kv.first);
-			const std::vector<uint8_t> *done = scit != r_snap.sculpt_cells.end() && !scit->second.over_path.empty() ? &scit->second.over_path : nullptr;
+			const Snapshot::SculptCell *sce = p_snap.sculpt_cell(kv.first);
+			const std::vector<uint8_t> *done = sce && !sce->over_path.empty() ? &sce->over_path : nullptr;
 			for (int k = 0; k < N * N; k++) {
 				const int x = ox + k % N, z = oz + k / N;
 				if (pc.tex[k] < 0 || x < 0 || z < 0 || x >= f.w || z >= f.h || (done && (*done)[k])) continue; // an earlier area is already over it
@@ -205,53 +275,32 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, 
 		}
 	}
 
-	sc::SculptFill fill;
-	static const int FILL_TOOLS[] = { -1, sc::SCULPT_RAISE, sc::SCULPT_HEIGHT, sc::SCULPT_SMOOTH, sc::SCULPT_SLOPE };
-	fill.tool = FILL_TOOLS[p_area->get_fill_tool()];
-	uint64_t key = hash_value(1469598103934665603ull, xf);
-	key = hash_value(key, vs);
-	if (want_control) {
-		for (float v : { (float)as.on, as.slope, as.reduction, (float)as.base, (float)as.over }) key = hash_value(key, v);
-	}
-	if (fill.tool >= 0) {
-		fill.height = p_area->get_fill_height();
-		fill.strength = p_area->get_fill_strength();
-		fill.bx0 = mn.x;
-		fill.bz0 = mn.y;
-		fill.bx1 = mx.x;
-		fill.bz1 = mx.y;
-		const Vector3 a = p_area->get_fill_slope_from(), b = p_area->get_fill_slope_to();
-		xf.to_world(a.x, a.z, fill.ax, fill.az);
-		xf.to_world(b.x, b.z, fill.cx, fill.cz);
-		fill.ah = a.y;
-		fill.ch = b.y;
-		const String bn = p_area->get_fill_brush();
-		if (!bn.is_empty()) fill.brush = SculptBrushes::get(bn);
-		key = hash_value(key, fill.tool);
-		for (float v : { fill.height, fill.strength, fill.ax, fill.az, fill.ah, fill.cx, fill.cz, fill.ch }) key = hash_value(key, v);
-		key = hash_value(key, bn.hash());
-		key = hash_bytes(key, poly.ptr(), (size_t)poly.size() * sizeof(Vector2));
-		key = hash_value(key, p_area->get_clip_to_outline() ? 0.f : p_area->get_feather());
-	}
-
+	const uint64_t key = r_desc.fill_key;
 	bool same = cache && cache->valid && cache->key == key && cache->field.vs == vs && cache->field.w == f.w && cache->field.h == f.h && cache->field.rect.x0 == rect.x0 && cache->field.rect.z0 == rect.z0 &&
 			(!want_control || cache->field.control_base == f.control_base) && (!want_color || cache->field.color_base == f.color_base);
-	for (size_t i = 0; same && i < n; i++) {
-		const float a = cache->field.base[i], b = f.base[i];
-		same = (std::isnan(a) && std::isnan(b)) || std::fabs(a - b) <= BASE_TOLERANCE;
+	if (same) {
+		std::atomic<bool> differs(false);
+		constexpr size_t CHUNK = 1 << 18;
+		scatter_parallel((int)((n + CHUNK - 1) / CHUNK), [&](int c) {
+			for (size_t i = c * CHUNK; i < std::min(n, (c + 1) * CHUNK) && !differs.load(std::memory_order_relaxed); i++) {
+				const float a = cache->field.base[i], b = f.base[i];
+				if (!((std::isnan(a) && std::isnan(b)) || std::fabs(a - b) <= BASE_TOLERANCE)) differs.store(true, std::memory_order_relaxed);
+			}
+		});
+		same = !differs.load();
 	}
-	const std::vector<uint64_t> &hashes = p_area->get_effective_hashes();
+	const std::vector<uint64_t> &hashes = r_desc.hashes;
 	if (same) same = cache->hashes.size() <= hashes.size() && std::equal(cache->hashes.begin(), cache->hashes.end(), hashes.begin());
 
-	uint64_t wkey = hash_bytes(hash_value(hash_value(7ull, p_area->get_feather()), rect), poly.ptr(), (size_t)poly.size() * sizeof(Vector2));
+	uint64_t wkey = hash_bytes(hash_value(hash_value(7ull, r_desc.feather), rect), poly.ptr(), (size_t)poly.size() * sizeof(Vector2));
 	wkey = hash_value(wkey, vs);
 	if (!cache) {
 		cache = std::make_shared<SculptCache>();
-		p_area->sculpt_cache = cache;
+		r_desc.cache = cache;
 	}
 	cache->under = std::move(under);
 	if (cache->weight_key != wkey || cache->weight.size() != n) {
-		outline_weights(poly, p_area->get_feather(), rect, vs, cache->weight);
+		outline_weights(poly, r_desc.feather, rect, vs, cache->weight);
 		cache->weight_key = wkey;
 	}
 	if (!same) {
@@ -261,8 +310,8 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, 
 		cache->key = key;
 		const sc::SculptField &cf = cache->field;
 		const std::vector<float> &wt = cache->weight;
-		const bool clip = p_area->get_clip_to_outline(); // clipped areas get their soft edge at the end
-		cache->field.fill(fill, [&](float x, float z) {
+		const bool clip = r_desc.clip; // clipped areas get their soft edge at the end
+		cache->field.fill(r_desc.fill, [&](float x, float z) {
 			const float v = wt[cf.index((int)std::lround(x / vs), (int)std::lround(z / vs))];
 			return clip ? (v > 0.f ? 1.f : 0.f) : v;
 		});
@@ -270,16 +319,16 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, 
 	}
 	for (size_t i = cache->hashes.size(); i < strokes.size(); i++) {
 		const sc::SculptStroke &s = *strokes[i];
-		if (s.tool == sc::SCULPT_RASTER || !s.stamps.empty()) cache->field.apply(s, 0, xf, *SculptBrushes::get(String::utf8(s.brush.c_str())));
+		if (s.tool == sc::SCULPT_RASTER || !s.stamps.empty()) cache->field.apply(s, 0, r_desc.xf, *r_desc.brushes[i], &par);
 		cache->hashes.push_back(hashes[i]);
 	}
 	return cache;
 }
 
 // 0..1: how much of the area's change a vertex gets (outline, protect areas).
-float TerrainScatter::sculpt_weight(const TerrainArea *p_area, const SculptCache &p_cache, size_t p_index, float p_x, float p_z, const std::vector<std::shared_ptr<const sc::Mask>> &p_protect) const {
-	float w = p_area->get_clip_to_outline() ? p_cache.weight[p_index] : 1.f;
-	if (w > 0.f && p_area->get_respect_protect())
+float TerrainScatter::sculpt_weight(bool p_clip, bool p_respect_protect, const SculptCache &p_cache, size_t p_index, float p_x, float p_z, const std::vector<std::shared_ptr<const sc::Mask>> &p_protect) {
+	float w = p_clip ? p_cache.weight[p_index] : 1.f;
+	if (w > 0.f && p_respect_protect)
 		for (const auto &m : p_protect) w *= 1.f - m->sample(p_x, p_z);
 	return w;
 }
@@ -294,125 +343,212 @@ static uint32_t mix_color(uint32_t a, uint32_t b, float t) {
 	return out;
 }
 
-void TerrainScatter::build_sculpt(Snapshot &r_snap, const std::vector<TerrainArea *> &p_areas, bool p_after, std::map<std::pair<int, int>, float *> &r_heights, std::map<std::pair<int, int>, uint32_t *> &r_controls, Object *p_data) {
+// Adds the areas' changes to r_snap: into its maps, and per cell. Region by region on worker threads; areas in order.
+void TerrainScatter::build_sculpt(Snapshot &r_snap, std::vector<SculptDesc> &r_descs, bool p_after) {
 	const int N = sc::DeltaStore::N, rs = r_snap.region_size, per = rs / N;
-	for (TerrainArea *area : p_areas) {
-		if ((area->get_apply_order() == 1) != p_after) continue;
-		const std::shared_ptr<SculptCache> cache = ensure_sculpt(area, r_snap, p_data);
+	struct Out {
+		int rx = 0, rz = 0;
+		std::vector<std::pair<std::pair<int, int>, Snapshot::SculptCell>> cells;
+		bool heights = false, control = false;
+		float *h = nullptr;
+		uint32_t *c = nullptr;
+	};
+	for (SculptDesc &area : r_descs) {
+		if (area.after != p_after) continue;
+		const std::shared_ptr<SculptCache> cache = ensure_sculpt(area, r_snap);
 		if (!cache) continue;
 		const sc::SculptField &f = cache->field;
-		const float amount = area->get_amount(), vs = f.vs;
-		const int cx0 = sc::TerrainView::floor_div(f.rect.x0, N), cx1 = sc::TerrainView::floor_div(f.rect.x1 - 1, N);
-		const int cz0 = sc::TerrainView::floor_div(f.rect.z0, N), cz1 = sc::TerrainView::floor_div(f.rect.z1 - 1, N);
-		for (int cz = cz0; cz <= cz1; cz++)
-			for (int cx = cx0; cx <= cx1; cx++) {
-				const int rx = sc::TerrainView::floor_div(cx, per), rz = sc::TerrainView::floor_div(cz, per);
-				auto hit = r_heights.find({ rx, rz });
-				if (hit == r_heights.end()) continue; // no region here
-				auto kit = r_controls.find({ rx, rz });
-				auto colit = r_snap.sculpt_colors.find({ rx, rz });
-				float d[sc::DeltaStore::PIXELS] = {};
-				uint32_t m[sc::DeltaStore::PIXELS] = {}, bits[sc::DeltaStore::PIXELS] = {}, col[sc::DeltaStore::PIXELS] = {};
-				uint8_t on[sc::DeltaStore::PIXELS] = {}, over[sc::DeltaStore::PIXELS] = {};
-				bool any_d = false, any_m = false, any_c = false, any_o = false;
-				for (int j = 0; j < N; j++)
-					for (int i = 0; i < N; i++) {
-						const int vx = cx * N + i, vz = cz * N + j, k = j * N + i;
-						if (vx < f.rect.x0 || vz < f.rect.z0 || vx >= f.rect.x1 || vz >= f.rect.z1) continue;
-						const size_t q = f.index(vx, vz);
-						if (std::isnan(f.base[q])) continue;
-						const float w = sculpt_weight(area, *cache, q, vx * vs, vz * vs, r_snap.protect);
-						if (w <= 0.f) continue;
-						const size_t px = (size_t)(vz - rz * rs) * rs + (vx - rx * rs);
-						const float v = amount * w * (f.cur[q] - f.base[q]);
-						if (v != 0.f) {
-							d[k] = v;
-							any_d = true;
-							hit->second[px] += v;
-						}
-						if (!f.control.empty() && w >= 0.5f && f.control[q] != f.control_base[q]) {
-							m[k] = sc::sctl::changed_fields(f.control_base[q], f.control[q]);
-							if (p_after && (m[k] & (sc::sctl::BASE | sc::sctl::OVER | sc::sctl::BLEND | sc::sctl::AUTO))) {
-								over[k] = 1;
-								any_o = true;
-								if (!cache->under.empty()) m[k] = sc::sctl::changed_fields(cache->under[q], f.control[q]); // the path's paint is not under it any more
+		const float amount = area.amount, vs = f.vs;
+		std::vector<Out> outs;
+		for (int rz = sc::TerrainView::floor_div(f.rect.z0, rs); rz <= sc::TerrainView::floor_div(f.rect.z1 - 1, rs); rz++)
+			for (int rx = sc::TerrainView::floor_div(f.rect.x0, rs); rx <= sc::TerrainView::floor_div(f.rect.x1 - 1, rs); rx++) {
+				const auto it = r_snap.terrain.regions.find(sc::TerrainView::key(rx, rz));
+				if (it == r_snap.terrain.regions.end() || !it->second.height) continue; // no region here
+				outs.emplace_back();
+				outs.back().rx = rx;
+				outs.back().rz = rz;
+			}
+		scatter_parallel((int)outs.size(), [&](int o) {
+			Out &out = outs[o];
+			for (int cz = out.rz * per; cz < (out.rz + 1) * per; cz++)
+				for (int cx = out.rx * per; cx < (out.rx + 1) * per; cx++) {
+					if ((cx + 1) * N <= f.rect.x0 || cx * N >= f.rect.x1 || (cz + 1) * N <= f.rect.z0 || cz * N >= f.rect.z1) continue;
+					float d[sc::DeltaStore::PIXELS] = {};
+					uint32_t m[sc::DeltaStore::PIXELS] = {}, bits[sc::DeltaStore::PIXELS] = {}, col[sc::DeltaStore::PIXELS] = {};
+					uint8_t on[sc::DeltaStore::PIXELS] = {}, over[sc::DeltaStore::PIXELS] = {};
+					bool any_d = false, any_m = false, any_c = false, any_o = false;
+					for (int j = 0; j < N; j++)
+						for (int i = 0; i < N; i++) {
+							const int vx = cx * N + i, vz = cz * N + j, k = j * N + i;
+							if (vx < f.rect.x0 || vz < f.rect.z0 || vx >= f.rect.x1 || vz >= f.rect.z1) continue;
+							const size_t q = f.index(vx, vz);
+							if (std::isnan(f.base[q])) continue;
+							const float w = sculpt_weight(area.clip, area.respect_protect, *cache, q, vx * vs, vz * vs, r_snap.protect);
+							if (w <= 0.f) continue;
+							const float v = amount * w * (f.cur[q] - f.base[q]);
+							if (v != 0.f) {
+								d[k] = v;
+								any_d = true;
 							}
-							bits[k] = f.control[q] & m[k];
-							any_m = true;
-							if (kit != r_controls.end()) kit->second[px] = (kit->second[px] & ~m[k]) | bits[k];
+							if (!f.control.empty() && w >= 0.5f && f.control[q] != f.control_base[q]) {
+								m[k] = sc::sctl::changed_fields(f.control_base[q], f.control[q]);
+								if (p_after && (m[k] & (sc::sctl::BASE | sc::sctl::OVER | sc::sctl::BLEND | sc::sctl::AUTO))) {
+									over[k] = 1;
+									any_o = true;
+									if (!cache->under.empty()) m[k] = sc::sctl::changed_fields(cache->under[q], f.control[q]); // the path's paint is not under it any more
+								}
+								bits[k] = f.control[q] & m[k];
+								any_m = true;
+							}
+							if (!f.color.empty() && f.color[q] != f.color_base[q]) {
+								col[k] = mix_color(f.color_base[q], f.color[q], w);
+								on[k] = 1;
+								any_c = true;
+							}
 						}
-						if (!f.color.empty() && f.color[q] != f.color_base[q]) {
-							col[k] = mix_color(f.color_base[q], f.color[q], w);
-							on[k] = 1;
-							any_c = true;
-							if (colit != r_snap.sculpt_colors.end() && !colit->second.empty()) colit->second[px] = col[k];
-						}
+					if (!any_d && !any_m && !any_c) continue;
+					out.heights = out.heights || any_d;
+					out.control = out.control || any_m;
+					Snapshot::SculptCell sc_;
+					sc_.delta.assign(d, d + sc::DeltaStore::PIXELS);
+					if (any_m) {
+						sc_.mask.assign(m, m + sc::DeltaStore::PIXELS);
+						sc_.bits.assign(bits, bits + sc::DeltaStore::PIXELS);
 					}
-				if (!any_d && !any_m && !any_c) continue;
-				Snapshot::SculptCell &sc_ = r_snap.sculpt_cells[{ cx, cz }];
-				if (sc_.delta.empty()) sc_.delta.assign(sc::DeltaStore::PIXELS, 0.f);
-				for (int k = 0; k < sc::DeltaStore::PIXELS; k++) sc_.delta[k] += d[k];
-				if (any_m) {
-					if (sc_.mask.empty()) {
-						sc_.mask.assign(sc::DeltaStore::PIXELS, 0);
-						sc_.bits.assign(sc::DeltaStore::PIXELS, 0);
+					if (any_o) sc_.over_path.assign(over, over + sc::DeltaStore::PIXELS);
+					if (any_c) {
+						sc_.color_on.assign(on, on + sc::DeltaStore::PIXELS);
+						sc_.color.assign(col, col + sc::DeltaStore::PIXELS);
 					}
-					for (int k = 0; k < sc::DeltaStore::PIXELS; k++) {
-						sc_.bits[k] = (sc_.bits[k] & ~m[k]) | bits[k];
-						sc_.mask[k] |= m[k];
-					}
+					out.cells.push_back({ { cx, cz }, std::move(sc_) });
 				}
-				if (any_o) {
-					if (sc_.over_path.empty()) sc_.over_path.assign(sc::DeltaStore::PIXELS, 0);
-					for (int k = 0; k < sc::DeltaStore::PIXELS; k++) sc_.over_path[k] |= over[k];
-				}
-				if (any_c) {
-					if (sc_.color_on.empty()) {
-						sc_.color_on.assign(sc::DeltaStore::PIXELS, 0);
-						sc_.color.assign(sc::DeltaStore::PIXELS, 0);
-					}
-					for (int k = 0; k < sc::DeltaStore::PIXELS; k++)
-						if (on[k]) {
-							sc_.color_on[k] = 1;
-							sc_.color[k] = col[k];
-						}
+		});
+		for (Out &out : outs) {
+			if (out.heights) out.h = r_snap.height_rw(out.rx, out.rz);
+			if (out.control) out.c = r_snap.control_rw(out.rx, out.rz);
+		}
+		scatter_parallel((int)outs.size(), [&](int o) { // into the maps
+			Out &out = outs[o];
+			for (const auto &kv : out.cells) {
+				const Snapshot::SculptCell &s = kv.second;
+				const int ox = (kv.first.first - out.rx * per) * N, oz = (kv.first.second - out.rz * per) * N;
+				for (int k = 0; k < sc::DeltaStore::PIXELS; k++) {
+					const size_t px = (size_t)(oz + k / N) * rs + ox + k % N;
+					if (out.h && s.delta[k] != 0.f) out.h[px] += s.delta[k];
+					if (out.c && !s.mask.empty()) out.c[px] = (out.c[px] & ~s.mask[k]) | s.bits[k];
 				}
 			}
-	}
-	if (!p_after) {
-		sculpt_before = sc::DeltaStore();
-		for (const auto &kv : r_snap.sculpt_cells) sculpt_before.put(kv.first.first, kv.first.second, kv.second.delta.data());
-		sculpt_before_valid = true;
+		});
+		for (Out &out : outs)
+			for (auto &kv : out.cells) {
+				Snapshot::SculptCell &s = kv.second;
+				if (!s.color_on.empty()) {
+					const auto colit = r_snap.sculpt_colors.find({ out.rx, out.rz });
+					if (colit != r_snap.sculpt_colors.end() && !colit->second.empty()) {
+						const int ox = (kv.first.first - out.rx * per) * N, oz = (kv.first.second - out.rz * per) * N;
+						for (int k = 0; k < sc::DeltaStore::PIXELS; k++)
+							if (s.color_on[k]) colit->second[(size_t)(oz + k / N) * rs + ox + k % N] = s.color[k];
+					}
+				}
+				const Snapshot::SculptCell *had = r_snap.sculpt_cell(kv.first);
+				if (!had) {
+					r_snap.sculpt_cells[kv.first] = std::move(s);
+					continue;
+				}
+				Snapshot::SculptCell sum = *had; // on top of the areas before it
+				for (int k = 0; k < sc::DeltaStore::PIXELS; k++) sum.delta[k] += s.delta[k];
+				if (!s.mask.empty()) {
+					if (sum.mask.empty()) {
+						sum.mask.assign(sc::DeltaStore::PIXELS, 0);
+						sum.bits.assign(sc::DeltaStore::PIXELS, 0);
+					}
+					for (int k = 0; k < sc::DeltaStore::PIXELS; k++) {
+						sum.bits[k] = (sum.bits[k] & ~s.mask[k]) | s.bits[k];
+						sum.mask[k] |= s.mask[k];
+					}
+				}
+				if (!s.over_path.empty()) {
+					if (sum.over_path.empty()) sum.over_path.assign(sc::DeltaStore::PIXELS, 0);
+					for (int k = 0; k < sc::DeltaStore::PIXELS; k++) sum.over_path[k] |= s.over_path[k];
+				}
+				if (!s.color_on.empty()) {
+					if (sum.color_on.empty()) {
+						sum.color_on.assign(sc::DeltaStore::PIXELS, 0);
+						sum.color.assign(sc::DeltaStore::PIXELS, 0);
+					}
+					for (int k = 0; k < sc::DeltaStore::PIXELS; k++)
+						if (s.color_on[k]) {
+							sum.color_on[k] = 1;
+							sum.color[k] = s.color[k];
+						}
+				}
+				r_snap.sculpt_cells[kv.first] = std::move(sum);
+			}
 	}
 }
 
-// A path that follows the terrain and a sculpt area both depend on the ground they cover: when that ground changed they
-// are redone as a whole, and so is what lies over them.
-void TerrainScatter::mark_dependents(const AABB &p_area) {
+// What lies over changed ground is redone: a path that follows the terrain as a whole (its heights are smoothed along it),
+// a sculpt area where its strokes meet the change. In the order a run builds them: areas, paths, areas on top of the paths.
+void TerrainScatter::mark_dependents(const AABB &p_area, const TerrainArea *p_from) {
 	if (p_area.size == Vector3() || !Engine::get_singleton()->is_editor_hint()) return;
 	const std::vector<TerrainArea *> sculpts = find_sculpts();
 	if (sculpts.empty()) return;
-	std::vector<TerrainArea *> open(sculpts.begin(), sculpts.end());
-	for (TerrainPath *p : find_paths())
-		if (p->get_enabled() && p->get_height_mode() == 0) open.push_back(p);
-	std::vector<AABB> todo{ p_area };
+	Object *terrain = get_terrain();
+	if (!terrain) return;
+	const float vs = (float)(double)terrain->call("get_vertex_spacing"), reach = ground_change_reach(true);
+	std::vector<AABB> changed{ p_area };
 	std::set<std::pair<int, int>> cells;
-	while (!todo.empty()) {
-		const AABB a = todo.back();
-		todo.pop_back();
+	auto add = [&](const AABB &b) {
+		const std::set<std::pair<int, int>> c = cells_of(b.grow(reach));
+		cells.insert(c.begin(), c.end());
+		for (const AABB &a : changed)
+			if (a.position.x <= b.position.x && a.position.z <= b.position.z && a.position.x + a.size.x >= b.position.x + b.size.x && a.position.z + a.size.z >= b.position.z + b.size.z) return;
+		changed.push_back(b);
+	};
+	auto meets = [](const AABB &a, const AABB &b) {
+		return b.size != Vector3() && b.position.x <= a.position.x + a.size.x && a.position.x <= b.position.x + b.size.x && b.position.z <= a.position.z + a.size.z && a.position.z <= b.position.z + b.size.z;
+	};
+	auto areas = [&](bool p_after) {
+		for (TerrainArea *v : sculpts) {
+			if (v == p_from || (v->get_apply_order() == 1) != p_after) continue;
+			const AABB b = v->get_bounds();
+			const sc::SculptXform xf = v->get_sculpt_xform();
+			const size_t n = changed.size(); // not what it adds itself
+			for (size_t i = 0; i < n; i++) {
+				const AABB a = changed[i];
+				if (!meets(a, b)) continue;
+				if (v->are_strokes_pending() || (v->get_fill_tool() > 0 && v->get_fill_tool() != 1 && v->get_fill_tool() != 2)) {
+					add(b); // Smooth and Slope over the outline look at all of it
+					break;
+				}
+				sc::SculptRect r;
+				r.x0 = (int)std::floor(a.position.x / vs) - 1;
+				r.z0 = (int)std::floor(a.position.z / vs) - 1;
+				r.x1 = (int)std::ceil((a.position.x + a.size.x) / vs) + 2;
+				r.z1 = (int)std::ceil((a.position.z + a.size.z) / vs) + 2;
+				sc::SculptRect o = sc::sculpt_change_reach(r, v->get_effective_strokes(), xf, vs);
+				if (o.empty() && v->get_fill_tool() > 0) o = r;
+				if (o.empty()) continue;
+				// one vertex more: painting over the autoshader looks at the slope
+				add(AABB(Vector3((o.x0 - 1) * vs, 0, (o.z0 - 1) * vs), Vector3((o.x1 - o.x0 + 1) * vs, 1, (o.z1 - o.z0 + 1) * vs)));
+			}
+		}
+	};
+	if (!p_from || !p_from->is_path()) areas(false); // those under the paths don't see a path
+	std::vector<TerrainPath *> open;
+	for (TerrainPath *p : find_paths())
+		if (p != p_from && p->get_height_mode() == 0 && p->changes_ground()) open.push_back(p);
+	for (size_t k = 0; k < changed.size(); k++)
 		for (size_t i = 0; i < open.size();) {
 			const AABB b = open[i]->get_bounds();
-			const bool hit = b.size != Vector3() && b.position.x <= a.position.x + a.size.x && a.position.x <= b.position.x + b.size.x && b.position.z <= a.position.z + a.size.z && a.position.z <= b.position.z + b.size.z;
-			if (!hit) {
+			if (!meets(changed[k], b)) {
 				i++;
 				continue;
 			}
-			const std::set<std::pair<int, int>> c = cells_of(b);
-			cells.insert(c.begin(), c.end());
-			todo.push_back(b);
 			open.erase(open.begin() + (int64_t)i);
+			add(b);
 		}
-	}
+	areas(true);
 	if (!cells.empty()) mark_cells_dirty(cells, "the ground under a path or sculpt area changed");
 }
 
@@ -544,7 +680,7 @@ void TerrainScatter::sculpt_live_write(TerrainArea *p_area, const sc::SculptRect
 					const size_t q = f.index(vx, vz), b = (size_t)(vz - p_rect.z0) * rw + (vx - p_rect.x0);
 					const int k = (vz - cz * N) * N + (vx - cx * N);
 					if (std::isnan(f.base[q])) continue;
-					const float w = sculpt_weight(p_area, cache, q, vx * vs, vz * vs, protect);
+					const float w = sculpt_weight(p_area->get_clip_to_outline(), p_area->get_respect_protect(), cache, q, vx * vs, vz * vs, protect);
 					if (w <= 0.f) continue;
 					if (f.cur[q] != p_before[b]) {
 						nd[k] += amount * w * (f.cur[q] - p_before[b]);

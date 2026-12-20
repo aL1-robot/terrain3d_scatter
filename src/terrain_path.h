@@ -428,6 +428,9 @@ public:
 	SP_PROP(float, edge_scale)
 	void set_layer_rules(const Array &v);
 	Array get_layer_rules() const { return layer_rules; }
+	// Whether it changes the terrain (height, textures or wet banks). One that doesn't only carries meshes and keeps
+	// plants clear of it.
+	bool changes_ground() const { return get_enabled() && (carve || !center_textures.is_empty() || !shoulder_textures.is_empty() || !side_textures.is_empty() || uses_wetness()); }
 	int take_rules_change() {
 		const int f = rules_change;
 		rules_change = 0;
