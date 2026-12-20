@@ -15,6 +15,7 @@ namespace river_live {
 void add(TerrainPath *p_path); // entered the tree
 void remove(TerrainPath *p_path); // leaves it
 void changed(TerrainPath *p_path); // its water mesh or settings changed
+void lakes_changed(); // a lake's surface changed (lakes react where a river does too)
 void tick(TerrainPath *p_path, double p_delta); // every frame, from every river; only the first one in a frame does something
 godot::Node3D *listener(godot::Node *p_node); // where the player hears from: the current AudioListener3D, else the camera (the editor: its 3D view)
 } // namespace river_live

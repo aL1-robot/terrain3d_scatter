@@ -284,6 +284,21 @@ void take_meshes() {
 		}
 		s.meshes.push_back(d);
 	}
+	for (TerrainArea *l : TerrainArea::lakes()) { // lakes: part of the same water
+		const Ref<ArrayMesh> m = l->shows_lake() ? l->get_lake_mesh() : Ref<ArrayMesh>();
+		if (strength <= 0.f || m.is_null() || m->get_surface_count() == 0) continue;
+		const Array a = m->surface_get_arrays(0);
+		MeshData d;
+		d.vert = a[Mesh::ARRAY_VERTEX];
+		d.uv2 = a[Mesh::ARRAY_TEX_UV2];
+		d.c0 = a[Mesh::ARRAY_CUSTOM0];
+		d.c1 = a[Mesh::ARRAY_CUSTOM1];
+		d.col = a[Mesh::ARRAY_COLOR];
+		d.index = a[Mesh::ARRAY_INDEX];
+		const Ref<ShaderMaterial> sm = m->surface_get_material(0);
+		if (sm.is_valid() && std::find(s.mats.begin(), s.mats.end(), sm->get_rid()) == s.mats.end()) s.mats.push_back(sm->get_rid());
+		s.meshes.push_back(d);
+	}
 	s.strength = strength;
 	s.mats_id++;
 	s.map_changed = true;
@@ -634,6 +649,12 @@ void changed(TerrainPath *p_path) {
 		S->dirty = true;
 		S->dirty_time = S->time;
 	}
+}
+
+void lakes_changed() {
+	if (!S) return;
+	S->dirty = true;
+	S->dirty_time = S->time;
 }
 
 Node3D *listener(Node *p_node) {

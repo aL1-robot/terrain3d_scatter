@@ -18,7 +18,10 @@ const char *t3ds_build_stamp(); // "built <date time>, commit <hash>[ + uncommit
 //   scatter_paint_strokes, scatter_path_meshes), and path meshes are files the scene refers to.
 // 4 (0.10.0): texture overrides (TerrainScatter.texture_overrides, their record scatter_terrain_rules_<id>.dat). Only a scene that
 //   uses them (or layers' texture override masks, ScatterLayer.texture_override_masks) is marked 4; one without stays 3, so the plugin versions before it can still open and edit it.
-constexpr int T3DS_DATA_VERSION = 4;
+// 5 (0.10.0): lakes (TerrainArea mode 5): an older plugin would take one for a patch and fill in its basin. Only a scene
+//   with a lake is marked 5.
+constexpr int T3DS_DATA_VERSION = 5;
+constexpr int T3DS_DATA_VERSION_NO_LAKES = 4;
 constexpr int T3DS_DATA_VERSION_NO_RULES = 3;
 // Highest version of the binary sidecar files ("SCTD" terrain delta, "SCTP" paint and colour, "SCSK" strokes, "SCTR"
 // texture overrides) this plugin reads.

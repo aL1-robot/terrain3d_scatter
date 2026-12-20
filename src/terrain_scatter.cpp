@@ -1248,7 +1248,7 @@ void TerrainScatter::track_volumes() {
 	std::vector<TerrainArea *> vols = find_shapes();
 	std::set<uint64_t> alive;
 	bool appeared = false, appeared_other = false;
-	std::vector<TerrainPath *> appeared_paths;
+	std::vector<TerrainArea *> appeared_here;
 	for (TerrainArea *v : vols) {
 		const uint64_t id = v->get_instance_id();
 		alive.insert(id);
@@ -1268,7 +1268,8 @@ void TerrainScatter::track_volumes() {
 			appeared = true;
 			// a path that only brings its own ground or meshes is redone where it is; one with a profile or layer rules can
 			// change layers elsewhere
-			if (pth && pth->get_profile().is_null() && pth->get_layer_rules().is_empty()) appeared_paths.push_back(pth);
+			if (pth && pth->get_profile().is_null() && pth->get_layer_rules().is_empty()) appeared_here.push_back(pth);
+			else if (v->is_lake()) appeared_here.push_back(v);
 			else appeared_other = true;
 			if (v->is_protect() && editor && auto_update) dirty_other_nodes(cells_of(rec.bounds), "a protect-terrain area was added"); // D5
 		}
@@ -1308,7 +1309,7 @@ void TerrainScatter::track_volumes() {
 		resync_watchers();
 		if (appeared_other) mark_dirty_all("volume added");
 		else
-			for (TerrainPath *p : appeared_paths) on_volume_changed(p);
+			for (TerrainArea *p : appeared_here) on_volume_changed(p);
 	}
 }
 
@@ -2207,14 +2208,18 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 		}
 	}
 	for (const sc::PathDef &d : own->paths) field->paths.push_back(d);
-	r_snap.own_paths = !p_own.empty();
+	if (terrain_changes_seen()) { // lakes are dug after the paths, so a river's channel runs on into them
+		if (!own->paths.empty()) own->build();
+		collect_lakes(r_snap, own->paths.empty() ? nullptr : own.get(), built);
+	}
+	const std::vector<sc::LakeDef> &lakes = r_snap.lakes;
+	r_snap.own_paths = !p_own.empty() || !lakes.empty();
 	if (!field->paths.empty()) {
 		field->build();
 		r_snap.scatter_paths = field;
 		for (auto &vs : r_snap.volumes) vs->scene.paths = field;
 	}
-	if (own->paths.empty()) return;
-	own->build();
+	if (own->paths.empty() && lakes.empty()) return;
 	for (const sc::PathDef &d : own->paths)
 		if (d.wetness > 0.f) r_snap.wet_paths = own; // river wetness: worked out per cell on the final ground (run_job)
 	// cells under this node's paths: their carve and paint, computed on the starting terrain, then carved into the copy
@@ -2231,6 +2236,12 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 			for (int cz = z0; cz <= z1; cz++)
 				for (int cx = x0; cx <= x1; cx++) cells.insert({ cx, cz });
 		}
+	}
+	for (const sc::LakeDef &L : lakes) {
+		if (L.depth <= 0.f && L.bed_texture < 0) continue;
+		const auto bx = std::minmax_element(L.shape->px.begin(), L.shape->px.end()), bz = std::minmax_element(L.shape->pz.begin(), L.shape->pz.end());
+		for (int cz = (int)std::floor((*bz.first - L.outer()) / cs); cz <= (int)std::floor((*bz.second + L.outer()) / cs); cz++)
+			for (int cx = (int)std::floor((*bx.first - L.outer()) / cs); cx <= (int)std::floor((*bx.second + L.outer()) / cs); cx++) cells.insert({ cx, cz });
 	}
 	const int per = r_snap.region_size / n;
 	std::vector<sc::PathHit> tmp;
@@ -2257,7 +2268,9 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 				if (!r_snap.terrain.vertex_height(vx, vz, base, cur)) continue;
 				const float x = vx * vs, z = vz * vs;
 				const float keep = r_snap.protect.empty() ? 1.f : 1.f - r_snap.ground_scene_protect_factor(x, z);
-				const float dl = own->carve(x, z, base, tmp) * keep;
+				const float cut = own->carve(x, z, base, tmp) * keep;
+				float dl = cut;
+				for (const sc::LakeDef &L : lakes) dl = std::min(dl, cut + (L.ground(L.shape->at(x, z), base, cut) - (base + cut)) * keep);
 				carved[(size_t)(j + 1) * m + i + 1] = base + dl;
 				if (inner) pc.delta[j * n + i] = dl;
 			}
@@ -2280,6 +2293,25 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 					// protected ground keeps what it had: the paint fades out there, and so does the path's base
 					pc.blend[k] = pp.base >= 0 ? (keep >= 0.999f ? pp.blend : pp.blend * keep) : pp.blend * keep;
 					pc.base[k] = keep >= 0.999f ? pp.base : -1;
+					pc.painted = true;
+				}
+				for (const sc::LakeDef &L : lakes) { // the bed and the shore: over what a river paints there
+					if (L.bed_texture < 0) continue;
+					const float cover = L.paint(L.shape->at(x, z), x, z) * keep;
+					if (cover < 1.f / 255.f) continue;
+					if (pc.tex[k] >= 0 && keep >= 0.999f && cover < 1.f) { // into the river's own texture, not into the ground under it
+						const int under = pc.blend[k] >= 0.5f ? pc.tex[k] : pc.base[k];
+						if (under >= 0) {
+							pc.tex[k] = L.bed_texture;
+							pc.blend[k] = cover;
+							pc.base[k] = under;
+							continue;
+						}
+					}
+					if (pc.tex[k] >= 0 && pc.blend[k] > cover) continue;
+					pc.tex[k] = L.bed_texture;
+					pc.blend[k] = cover;
+					pc.base[k] = -1;
 					pc.painted = true;
 				}
 				moved = moved || pc.delta[k] != 0.f;
@@ -2797,7 +2829,7 @@ void TerrainScatter::scatter_all_impl(bool p_confirmed) {
 		int positive = 0;
 		for (TerrainArea *v : vols) {
 			AABB b = v->get_bounds();
-			UtilityFunctions::print("TerrainScatter: volume '", v->get_name(), "' ", v->get_enabled() ? "enabled" : "DISABLED", ", ", v->is_sculpt() ? "PAINT" : v->is_patch() ? "PATCH" : v->is_protect() ? (v->is_hole() ? "PROTECT TERRAIN + hole" : "PROTECT TERRAIN (still scatters, no terrain changes)") : (v->is_hole() ? "HOLE" : "positive (scatters inside)"),
+			UtilityFunctions::print("TerrainScatter: volume '", v->get_name(), "' ", v->get_enabled() ? "enabled" : "DISABLED", ", ", v->is_sculpt() ? "PAINT" : v->is_patch() ? "PATCH" : v->is_protect() ? (v->is_hole() ? "PROTECT TERRAIN + hole" : "PROTECT TERRAIN (still scatters, no terrain changes)") : v->is_lake() ? "LAKE" : (v->is_hole() ? "HOLE" : "positive (scatters inside)"),
 					", ", v->get_polygon_xz().size(), " outline points, x ", b.position.x, "..", b.position.x + b.size.x, " z ", b.position.z, "..", b.position.z + b.size.z);
 			if (v->get_enabled() && (v->is_scatter() || v->is_sculpt() || v->is_patch())) positive++;
 		}
@@ -3323,7 +3355,9 @@ void TerrainScatter::run_job(int p_index) {
 		out.tex.resize(sc::DeltaStore::PIXELS);
 		out.blend.resize(sc::DeltaStore::PIXELS);
 		sc::finish_cell_ground(b->snap->ground_scene, out.cx, out.cz, *cg, out.delta.data(), out.tex.data(), out.blend.data());
-		if (b->snap->wet_paths) { // river wetness, on the ground as it ends up: the snapshot's terrain holds the carve of the
+		bool wet_lakes = false;
+		for (const sc::LakeDef &L : b->snap->lakes) wet_lakes = wet_lakes || L.wetness > 0.f;
+		if (b->snap->wet_paths || wet_lakes) { // river wetness, on the ground as it ends up: the snapshot's terrain holds the carve of the
 			// paths and sculpt areas already, out.delta (so far) what objects add
 			const int n = sc::DeltaStore::N;
 			const float vs = b->snap->vertex_spacing;
@@ -3336,7 +3370,10 @@ void TerrainScatter::run_job(int p_index) {
 					if (!b->snap->terrain.vertex_height(vx, vz, h, cur)) continue;
 					const float x = vx * vs, z = vz * vs;
 					const float keep = b->snap->protect.empty() ? 1.f : 1.f - b->snap->ground_scene_protect_factor(x, z);
-					const int wv = (int)std::lround(255.f * keep * b->snap->wet_paths->wetness_at(x, z, h + out.delta[k], tmp));
+					float wet = b->snap->wet_paths ? b->snap->wet_paths->wetness_at(x, z, h + out.delta[k], tmp) : 0.f;
+					for (const sc::LakeDef &L : b->snap->lakes)
+						if (L.wetness > 0.f) wet = std::max(wet, L.wet(L.shape->at(x, z), h + out.delta[k]));
+					const int wv = (int)std::lround(255.f * keep * wet);
 					if (wv <= 0) continue;
 					if (out.wet.empty()) out.wet.assign(sc::DeltaStore::PIXELS, 0);
 					out.wet[k] = (uint8_t)std::min(255, wv);
@@ -3639,6 +3676,8 @@ void TerrainScatter::finish_run() {
 		if (p->get_mesh_type() != 0 || p->get_surface_mesh().is_valid()) p->rebuild_surface_mesh();
 		if (p->has_path_meshes()) p->rebuild_path_meshes();
 	}
+	for (TerrainArea *v : TerrainArea::lakes())
+		if (v->get_scatter() == this) v->rebuild_lake_mesh();
 	last_duration_ms = (Time::get_singleton()->get_ticks_usec() - run_start_usec) / 1000.0;
 	last_instance_count = run_instances;
 	stream_dirty = true; // S1: the terrain or the settings changed
@@ -4290,7 +4329,7 @@ void TerrainScatter::reconcile_ground() {
 	std::vector<AABB> areas;
 	bool everywhere = false;
 	for (TerrainArea *v : find_shapes()) {
-		if (!v->get_enabled() || v->is_hole() || (v->is_protect() && !v->is_scatter())) continue;
+		if (!v->get_enabled() || (v->is_hole() && !v->is_lake()) || (v->is_protect() && !v->is_scatter())) continue;
 		const AABB b = v->get_bounds();
 		if (b.size != Vector3()) areas.push_back(b.grow(ground_reach + cs));
 	}
@@ -5007,6 +5046,8 @@ void TerrainScatter::mark_rules_dirty(const char *p_reason) {
 // The data version this node's saved data needs (plugin_version.h): a scene without texture overrides stays readable and
 // editable by the plugin versions before them.
 int TerrainScatter::wanted_data_version() const {
+	for (const TerrainArea *l : TerrainArea::lakes())
+		if (is_inside_tree() && l->get_scatter() == this) return T3DS_DATA_VERSION;
 	auto masks = [](const Ref<ScatterProfile> &p) {
 		if (p.is_null()) return false;
 		const Array ls = p->get_layers();
@@ -5022,7 +5063,7 @@ int TerrainScatter::wanted_data_version() const {
 		for (TerrainPath *pth : find_paths()) uses_masks = uses_masks || masks(pth->get_profile());
 	}
 	// layers' texture override masks: an older plugin would scatter those layers everywhere and write that
-	if (uses_masks || !texture_overrides.is_empty() || !baked_texture_overrides.is_empty() || !paint.rule_cells.empty()) return T3DS_DATA_VERSION;
+	if (uses_masks || !texture_overrides.is_empty() || !baked_texture_overrides.is_empty() || !paint.rule_cells.empty()) return T3DS_DATA_VERSION_NO_LAKES;
 	return T3DS_DATA_VERSION_NO_RULES;
 }
 

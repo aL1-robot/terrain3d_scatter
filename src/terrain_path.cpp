@@ -1065,7 +1065,7 @@ void TerrainPath::show_mesh() {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	// while rivers simulate with the live view, the one that runs them shows the water of all of them
 	const bool live = sim_job && is_live_previewing();
-	Ref<ArrayMesh> shown = live ? (sim_task >= 0 ? live_mesh : Ref<ArrayMesh>()) : surface_mesh;
+	Ref<ArrayMesh> shown = live ? (sim_task >= 0 ? live_mesh : Ref<ArrayMesh>()) : mesh_over_lakes(surface_mesh);
 	update_waterfalls(); // the falling sheets over the river's water (which stays whole)
 	const bool on = mesh_type != 0 && get_enabled() && shown.is_valid();
 	rs->instance_set_base(mesh_instance, on ? shown->get_rid() : RID());
@@ -1290,6 +1290,138 @@ const WaterPreset WATER_PRESETS[] = {
 	{ Vector3(0.5f, 0.7f, 1.0f), Color(0.3f, 0.22f, 0.12f), 3.f }, // 5 Muddy: silt scatters brown, you see little
 };
 } // namespace
+
+void TerrainPath::preset_look(int p_preset, Vector3 &r_absorption, Vector3 &r_scatter, float &r_turbidity) {
+	const auto &w = WATER_PRESETS[std::min(5, std::max(0, p_preset))];
+	const Color lin = w.scatter.srgb_to_linear(); // the shader's instance value is linear
+	r_absorption = w.absorption;
+	r_scatter = Vector3(lin.r, lin.g, lin.b);
+	r_turbidity = w.turbidity;
+}
+
+void TerrainPath::water_look(Vector3 &r_absorption, Vector3 &r_scatter, float &r_turbidity) const {
+	if (water_preset == 0) { // the material's colour
+		r_absorption = r_scatter = Vector3(-1.f, -1.f, -1.f);
+		r_turbidity = -1.f;
+		return;
+	}
+	const Color lin = water_scatter_color.srgb_to_linear();
+	r_absorption = Vector3(std::max(0.f, water_absorption.x), std::max(0.f, water_absorption.y), std::max(0.f, water_absorption.z));
+	r_scatter = Vector3(lin.r, lin.g, lin.b);
+	r_turbidity = std::max(0.f, water_turbidity);
+}
+
+// ------------------------------------------------------------------ lakes
+std::vector<TerrainArea *> TerrainPath::lakes_near() const {
+	std::vector<TerrainArea *> out;
+	if (TerrainArea::lakes().empty() || !is_inside_tree()) return out;
+	const TerrainScatter *ts = get_scatter();
+	const AABB r = get_bounds().grow(30.f);
+	for (TerrainArea *l : TerrainArea::lakes()) {
+		if (!l->shows_lake() || l->get_scatter() != ts) continue;
+		const AABB b = l->get_bounds();
+		if (b.size == Vector3() || r.position.x > b.position.x + b.size.x || r.position.x + r.size.x < b.position.x || r.position.z > b.position.z + b.size.z || r.position.z + r.size.z < b.position.z) continue;
+		out.push_back(l);
+	}
+	return out;
+}
+
+std::vector<sc::LakeMouth> TerrainPath::mouths_in(const sc::LakeShape &p_shape) const {
+	const PackedVector3Array cl = get_centerline(1.f);
+	std::vector<float> x, z;
+	for (int i = 0; i < cl.size(); i++) {
+		x.push_back(cl[i].x);
+		z.push_back(cl[i].z);
+	}
+	std::vector<sc::LakeMouth> out = sc::lake_mouths(p_shape, x, z, widths_along(cl.size()), water_flow_direction == 1);
+	for (sc::LakeMouth &m : out) { // its speed there, as its water shows it
+		float v = 0.9f;
+		if (sim_active) v = sim_discharge > 0.f ? sim_discharge / std::max(0.1f, 2.f * m.hw * std::max(0.1f, water_level)) : 0.8f;
+		m.speed = std::min(2.5f, std::max(0.1f, v)) * water_flow_speed;
+	}
+	return out;
+}
+
+void TerrainPath::lakes_changed() {
+	if (!is_inside_tree() || !is_node_ready() || mesh_type != 2) return;
+	// fixed-level water: its levels follow the lake's (in a game the saved mesh has them); simulated water stays
+	if (Engine::get_singleton()->is_editor_hint() && !sim_active && surface_mesh.is_valid()) rebuild_surface_mesh();
+	else show_mesh();
+}
+
+// The water mesh as it is drawn: where it meets a lake it comes to the lake's level and fades out over the lake's surface,
+// which goes on under it. The mesh itself (saved, simulated) stays as it is. Without a lake near: the mesh itself.
+Ref<ArrayMesh> TerrainPath::mesh_over_lakes(const Ref<ArrayMesh> &p_mesh) {
+	const std::vector<TerrainArea *> near = mesh_type == 2 && p_mesh.is_valid() && p_mesh->get_surface_count() > 0 ? lakes_near() : std::vector<TerrainArea *>();
+	std::vector<std::shared_ptr<const sc::LakeShape>> keep;
+	std::vector<sc::LakeWater> water;
+	for (TerrainArea *l : near)
+		if (auto s = l->get_lake_shape()) {
+			keep.push_back(s);
+			water.push_back({ s.get(), l->get_lake_water_level() });
+		}
+	if (water.empty()) {
+		lake_shown.unref();
+		lake_shown_key = 0;
+		return p_mesh;
+	}
+	sc::Hasher h;
+	h.word(p_mesh->get_instance_id());
+	h.f(width);
+	for (const sc::LakeWater &w : water) {
+		h.f(w.level);
+		h.vec(w.shape->px);
+		h.vec(w.shape->pz);
+	}
+	const Ref<Material> mat = p_mesh->surface_get_material(0);
+	if (lake_shown_key == h.h) {
+		if (lake_shown.is_null()) return p_mesh; // looked at before: it doesn't reach them
+		lake_shown->surface_set_material(0, mat);
+		return lake_shown;
+	}
+	lake_shown_key = h.h;
+	lake_shown.unref();
+	Array a = p_mesh->surface_get_arrays(0);
+	if (a.size() < Mesh::ARRAY_MAX) return p_mesh;
+	PackedVector3Array pos = a[Mesh::ARRAY_VERTEX], nrm = a[Mesh::ARRAY_NORMAL];
+	PackedColorArray col = a[Mesh::ARRAY_COLOR];
+	PackedFloat32Array c0 = a[Mesh::ARRAY_CUSTOM0];
+	const PackedInt32Array idx = a[Mesh::ARRAY_INDEX];
+	const int n = pos.size();
+	if (n < 3 || idx.size() < 3) return p_mesh;
+	std::vector<float> p((size_t)n * 3);
+	for (int i = 0; i < n; i++)
+		for (int k = 0; k < 3; k++) p[(size_t)i * 3 + k] = pos[i][k];
+	const sc::LakeBlend B = sc::lake_blend(p, std::vector<int>(idx.ptr(), idx.ptr() + idx.size()), water, width);
+	if (!B.any || B.index.empty()) return p_mesh;
+	if (col.size() != n) {
+		col.resize(n);
+		col.fill(Color(1, 1, 1, 1));
+	}
+	for (int i = 0; i < n; i++) {
+		pos.set(i, Vector3(p[(size_t)i * 3], B.y[i], p[(size_t)i * 3 + 2]));
+		if (B.fade[i] < 1.f) col.set(i, Color(B.fade[i], col[i].g, col[i].b, col[i].a));
+		if (B.calm[i] <= 0.f) continue;
+		if (nrm.size() == n) nrm.set(i, (nrm[i] + (Vector3(0, 1, 0) - nrm[i]) * B.calm[i]).normalized());
+		if (c0.size() == n * 4) c0.set(i * 4 + 3, c0[i * 4 + 3] * (1.f - B.calm[i])); // steepness
+	}
+	a[Mesh::ARRAY_VERTEX] = pos;
+	a[Mesh::ARRAY_NORMAL] = nrm;
+	a[Mesh::ARRAY_COLOR] = col;
+	a[Mesh::ARRAY_CUSTOM0] = c0;
+	PackedInt32Array seen;
+	seen.resize((int64_t)B.index.size());
+	for (size_t i = 0; i < B.index.size(); i++) seen.set((int64_t)i, B.index[i]);
+	a[Mesh::ARRAY_INDEX] = seen;
+	lake_shown.instantiate();
+	lake_shown->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, a, TypedArray<Array>(), Dictionary(), (int64_t)p_mesh->surface_get_format(0) & ((int64_t)0xFFF << Mesh::ARRAY_FORMAT_CUSTOM_BASE));
+	if (lake_shown->get_surface_count() == 0) {
+		lake_shown.unref();
+		return p_mesh;
+	}
+	lake_shown->surface_set_material(0, mat);
+	return lake_shown;
+}
 
 void TerrainPath::push_water_params() {
 	if (water_preset >= 1 && water_preset <= 5) { // a preset is its values: ones saved with the scene don't override it
@@ -1749,6 +1881,27 @@ void TerrainPath::rebuild_surface_mesh() {
 		sc::smooth_heights(dm, std::max(1, (int)std::lround(4.f / std::max(0.05f, mesh_spacing))));
 		for (int i = 0; i < n; i++) lvl[i] += dm[i];
 	}
+	std::vector<char> in_lake(n, 0);
+	if (water) { // lakes: never under their level in them, backed up before them, easing out of them
+		std::vector<int> order(n);
+		for (int i = 0; i < n; i++) order[i] = water_flow_direction == 1 ? n - 1 - i : i; // downstream
+		for (TerrainArea *lake : lakes_near()) {
+			const std::shared_ptr<const sc::LakeShape> shape = lake->get_lake_shape();
+			if (!shape) continue;
+			std::vector<float> l(n), sd(n), al(n), b(n), w(n);
+			for (int k = 0; k < n; k++) {
+				const int i = order[k];
+				l[k] = lvl[i];
+				sd[k] = shape->at(cl[i].x, cl[i].z);
+				al[k] = water_flow_direction == 1 ? along[n - 1] - along[i] : along[i];
+				b[k] = bed[i];
+				w[k] = ws[i];
+				if (sd[k] > -2.f) in_lake[i] = 1;
+			}
+			sc::lake_river_levels(l, sd, al, b, w, lake->get_lake_water_level());
+			for (int k = 0; k < n; k++) lvl[order[k]] = l[k];
+		}
+	}
 	if (water && is_branch()) {
 		// A branch joins its main river without a simulation: near the junction its level eases into the main river's
 		// level there, and inside the main river's water it runs a few cm under the main surface (the main water,
@@ -1843,7 +1996,7 @@ void TerrainPath::rebuild_surface_mesh() {
 				const float sg = side == 0 ? 1.f : -1.f;
 				for (float d = 0.25f; d <= reach; d += 0.25f) top[side] = std::max(top[side], HD(cl[i].x + sg * nrm[i].x * d, cl[i].z + sg * nrm[i].y * d, -1e30f));
 			}
-			cap[i] = std::min(top[0], top[1]) - 0.05f;
+			cap[i] = in_lake[i] ? 1e30f : std::min(top[0], top[1]) - 0.05f; // (in a lake its banks are the lake's)
 		}
 		const float total = along[n - 1];
 		const int fn = std::max(2, (int)std::ceil(total / std::min(0.5f, total / (float)(n - 1))) + 1);
@@ -2226,6 +2379,9 @@ String TerrainPath::compute_sim_signature() const {
 	if (sim_resolution != 0.f || sim_corridor != 6.f || sim_roughness != 0.f || sim_source_width != 1.f || sim_solver != 0)
 		s += "sim:" + String::num(sim_resolution, 3) + "," + String::num(sim_corridor, 3) + "," + String::num(sim_roughness, 4) + "," + String::num(sim_source_width, 3) + "," + String::num(sim_solver);
 	if (!String(sim_obstacle_group).is_empty()) s += "obs:" + String(sim_obstacle_group) + String::num(sim_obstacle_dilation, 3);
+	for (TerrainArea *l : lakes_near()) // the ones it meets hold its water at their level
+		if (const auto shape = l->get_lake_shape())
+			if (!mouths_in(*shape).empty()) s += "lake:" + String::num(l->get_lake_water_level(), 2);
 	if (ts) s += GroundDisplacement::signature(ts->get_terrain_object(), water_displacement);
 	const PackedVector3Array cl = get_centerline(5.f);
 	if (ts) {
@@ -2744,6 +2900,29 @@ bool TerrainPath::start_simulation() {
 		const int k = job->owner[i];
 		if (k >= 0 && S.kind[i] == sc::RiverSim::SOURCE) S.source_rate[i] = mem[k].q / (float)std::max(1, nsrc[k]);
 	}
+	// Lakes hold their water at their level whatever runs in or out: full from the start, and a few metres off the shore what
+	// comes in over it is gone (an outlet at the lake's level), so the river runs into still water and backs up behind it.
+	for (TerrainArea *lake : TerrainArea::lakes()) {
+		if (!lake->shows_lake() || lake->get_scatter() != ts) continue;
+		const std::shared_ptr<const sc::LakeShape> shape = lake->get_lake_shape();
+		if (!shape) continue;
+		const float level = lake->get_lake_water_level(), off = std::min(std::max(2.f, 3.f * cell), 0.5f * shape->deepest);
+		for (int i = 0; i < nx * nz; i++) {
+			if (!need[i] || S.b[i] >= level) continue;
+			const float sd = shape->at(S.ox + (i % nx) * cell, S.oz + (i / nx) * cell);
+			if (sd <= 0.f) continue;
+			if (S.kind[i] == sc::RiverSim::INACTIVE) { // the simulated part ends in open water: a wall, or the lake would run out there
+				if (S.b[i] > -1.0e3f) S.b[i] = level + 1.f;
+				continue;
+			}
+			S.d[i] = std::max(S.d[i], level - S.b[i]);
+			job->path_level[i] = level;
+			if (S.kind[i] == sc::RiverSim::OUTLET || (sd >= off && S.kind[i] != sc::RiverSim::SOURCE)) {
+				S.kind[i] = sc::RiverSim::OUTLET;
+				S.outlet_level[i] = level;
+			}
+		}
+	}
 	S.finish_setup();
 	if (S.source_count() == 0) {
 		UtilityFunctions::push_warning("TerrainPath '", get_name(), "': the river is not over the terrain, so there is nothing to simulate.");
@@ -3155,6 +3334,7 @@ void TerrainPath::apply_sim_result(const SimJob &p_job, int p_index) {
 	refresh_warnings();
 	update_gizmos();
 	if (uses_wetness()) notify_changed(); // the wet bank line follows the simulated water
+	for (TerrainArea *l : lakes_near()) l->rebuild_lake_mesh(); // its current in them
 }
 
 // ------------------------------------------------------------------ P6: reverse

@@ -120,6 +120,7 @@ void ScatterGizmoPlugin::_redraw(const Ref<EditorNode3DGizmo> &p_gizmo) {
 		if (!volume_materials_ready) {
 			create_material("volume_scatter", Color(0.35f, 0.88f, 0.45f));
 			create_material("volume_hole", Color(0.95f, 0.33f, 0.28f));
+			create_material("volume_lake", Color(0.25f, 0.65f, 0.95f));
 			create_material("volume_patch", Color(0.78f, 0.45f, 1.f));
 			create_material("volume_off", Color(0.62f, 0.62f, 0.62f));
 			create_material("volume_sculpt", Color(1.f, 0.6f, 0.2f));
@@ -158,7 +159,7 @@ void ScatterGizmoPlugin::_redraw(const Ref<EditorNode3DGizmo> &p_gizmo) {
 			w[i * 2] = inv.xform(world[i]);
 			w[i * 2 + 1] = inv.xform(world[(i + 1) % world.size()]);
 		}
-		const char *mat = !v->get_enabled() ? "volume_off" : (v->is_sculpt() ? "volume_sculpt" : v->is_patch() ? "volume_patch" : v->is_protect() ? "volume_protect" : (v->is_hole() ? "volume_hole" : "volume_scatter"));
+		const char *mat = !v->get_enabled() ? "volume_off" : (v->is_sculpt() ? "volume_sculpt" : v->is_patch() ? "volume_patch" : v->is_protect() ? "volume_protect" : v->is_lake() ? "volume_lake" : (v->is_hole() ? "volume_hole" : "volume_scatter"));
 		p_gizmo->add_lines(lines, get_material(mat, p_gizmo));
 		p_gizmo->add_collision_segments(lines); // click the outline to select the volume
 		return;

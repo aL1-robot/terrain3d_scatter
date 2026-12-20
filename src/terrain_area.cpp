@@ -180,6 +180,22 @@ PackedStringArray TerrainArea::_get_configuration_warnings() const {
 	if (c.is_null() || c->get_point_count() < min_points()) {
 		w.push_back(path_node ? "The path needs at least 2 points. It does nothing until it has them." : "The curve needs at least 3 points. Nothing is scattered by this volume until it has them.");
 	}
+	if (is_lake() && ts) {
+		if (!ts->get_terrain_changes() && lake_depth > 0.f) w.push_back(String("'") + String(ts->get_name()) + "' has terrain_changes off, so no basin is dug: the water only shows where the ground is already lower.");
+		if (lake_has_level && lake_level_mode == 1) { // (Automatic never spills)
+			const std::shared_ptr<const sc::LakeShape> s = const_cast<TerrainArea *>(this)->get_lake_shape();
+			float low = 1e30f;
+			Vector3 at;
+			for (size_t i = 0; s && i < s->px.size(); i++) {
+				const float h = ts->get_base_height(Vector3(s->px[i], 0.f, s->pz[i]));
+				if (std::isfinite(h) && h < low) {
+					low = h;
+					at = Vector3(s->px[i], h, s->pz[i]);
+				}
+			}
+			if (low < lake_water_y - 0.05f) w.push_back(String("The shore is ") + String::num(lake_water_y - low, 2) + " m lower than the water near X " + String::num(at.x, 0) + ", Z " + String::num(at.z, 0) + ", so the water ends in the air there. Lower lake_height, move the outline up the slope, or set lake_level_mode to Automatic.");
+		}
+	}
 	if (is_scatter() && !path_node && profile.is_null()) { // Phase 4 A1: no fallback to the TerrainScatter any more
 		w.push_back("No profile assigned, so this Scatter area scatters nothing. Assign a ScatterProfile (New ScatterProfile, or load a saved one) in the profile slot.");
 	}
@@ -308,7 +324,10 @@ void TerrainArea::update_wind_polling() {
 	set_process(wind_follow_sky3d);
 }
 
+TerrainArea::~TerrainArea() { free_lake_mesh(); }
+
 void TerrainArea::_notification(int p_what) {
+	if (is_lake()) lake_notification(p_what);
 	if (p_what == NOTIFICATION_ENTER_TREE) {
 		sky3d_id = 0;
 		sky3d_seen = 1e30f;
@@ -541,9 +560,12 @@ AABB TerrainArea::get_bounds() const {
 }
 
 void TerrainArea::set_mode(int v) {
-	v = v < 0 ? 0 : (v > 4 ? 4 : v);
+	v = v < 0 ? 0 : (v > 5 ? 5 : v);
 	if (v == mode) return;
+	const bool was_lake = is_lake();
+	if (was_lake && is_inside_tree()) lake_notification(NOTIFICATION_EXIT_TREE);
 	mode = v;
+	if (is_lake() && is_inside_tree()) lake_notification(NOTIFICATION_ENTER_TREE);
 	update_gizmos();
 	notify_property_list_changed();
 	notify_changed();
@@ -577,14 +599,25 @@ void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 	else if (n == StringName("also_block_scatter")) hide = mode != 2;
 	// P1: the band's place and shape apply to a hole and to protect's feather; its width and what it does to scatter
 	// only where the area blocks scatter
-	else if (n == StringName("perimeter_position") || n == StringName("perimeter_curve") || n == StringName("perimeter_noise") || n == StringName("perimeter_noise_scale")) hide = (mode != 1 && mode != 2) || path_node;
+	else if (n == StringName("perimeter_position") || n == StringName("perimeter_curve") || n == StringName("perimeter_noise") || n == StringName("perimeter_noise_scale")) hide = (mode != 1 && mode != 2 && mode != 5) || path_node;
 	else if (n == StringName("perimeter_falloff") || n == StringName("perimeter_inside_density") || n == StringName("perimeter_scale")) hide = !is_hole();
 	else if (n == StringName("protect_strength")) hide = !is_protect();
 	else if (n == StringName("Perimeter") && p_property.usage == PROPERTY_USAGE_GROUP) {
-		if ((mode != 1 && mode != 2) || path_node) p_property.usage = PROPERTY_USAGE_NONE;
+		if ((mode != 1 && mode != 2 && mode != 5) || path_node) p_property.usage = PROPERTY_USAGE_NONE;
 		return;
 	}
-	else if (n == StringName("affect_all_layers")) hide = mode != 1 && mode != 2 && mode != 4;
+	else if (n == StringName("affect_all_layers")) hide = mode != 1 && mode != 2 && mode != 4 && mode != 5;
+	else if (n == StringName("lake_level_offset")) hide = !is_lake() || lake_level_mode != 0;
+	else if (n == StringName("lake_height")) hide = !is_lake() || lake_level_mode != 1;
+	else if (n == StringName("lake_water_y") || n == StringName("lake_has_level")) {
+		if (!is_lake()) p_property.usage = PROPERTY_USAGE_NONE;
+		return;
+	}
+	else if (String(n).begins_with("lake_")) hide = !is_lake();
+	else if (n == StringName("Lake") && p_property.usage == PROPERTY_USAGE_GROUP) {
+		if (!is_lake()) p_property.usage = PROPERTY_USAGE_NONE;
+		return;
+	}
 	else if (n == StringName("affected_layers")) hide = !picks_layers();
 	else if (n == StringName("layer_overrides")) hide = !uses_layer_overrides();
 	else if (n == StringName("paint_layers")) hide = mode != 3 || path_node;
@@ -703,7 +736,7 @@ void ScatterAreaRule::_validate_property(PropertyInfo &p_property) const {
 		return;
 	}
 	if (n == StringName("rule")) {
-		if (mode == 1) p_property.hint_string = "Cut,Exempt";
+		if (mode == 1 || mode == 5) p_property.hint_string = "Cut,Exempt";
 		else if (mode == 2) p_property.hint_string = a->is_hole() ? "Protect and cut,Exempt" : "Protect,Exempt";
 		else if (mode == 4) p_property.hint_string = "Replace,Exempt";
 		return;
@@ -1254,7 +1287,7 @@ void TerrainArea::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bounds"), &TerrainArea::get_bounds);
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "get_enabled");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Scatter,Hole,Protect terrain,Paint,Patch"), "set_mode", "get_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Scatter,Hole,Protect terrain,Paint,Patch,Lake"), "set_mode", "get_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "negative", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_negative", "get_negative"); // pre-D5 scenes
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "feather", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_feather", "get_feather");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "also_block_scatter"), "set_also_block_scatter", "get_also_block_scatter");
@@ -1345,6 +1378,46 @@ void TerrainArea::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_wind_gust_strength", "get_wind_gust_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_size", PROPERTY_HINT_RANGE, "4,250,1,or_greater,suffix:m"), "set_wind_gust_size", "get_wind_gust_size");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "wind_slot", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_wind_slot", "get_wind_slot"); // the area's row of the wind table
+	ADD_GROUP("Lake", "lake_");
+#define TA_BIND(name) \
+	ClassDB::bind_method(D_METHOD("set_" #name, "value"), &TerrainArea::set_##name); \
+	ClassDB::bind_method(D_METHOD("get_" #name), &TerrainArea::get_##name);
+	TA_BIND(lake_level_mode)
+	TA_BIND(lake_level_offset)
+	TA_BIND(lake_height)
+	TA_BIND(lake_depth)
+	TA_BIND(lake_shore_width)
+	TA_BIND(lake_bank_width)
+	TA_BIND(lake_bed_texture)
+	TA_BIND(lake_texture_blend)
+	TA_BIND(lake_shore_wetness)
+	TA_BIND(lake_water)
+	TA_BIND(lake_wave_strength)
+	TA_BIND(lake_wave_speed)
+	TA_BIND(lake_wind_direction)
+	TA_BIND(lake_material)
+	TA_BIND(lake_water_y)
+	TA_BIND(lake_has_level)
+#undef TA_BIND
+	ClassDB::bind_method(D_METHOD("get_lake_water_level"), &TerrainArea::get_lake_water_level);
+	ClassDB::bind_method(D_METHOD("get_lake_water_at", "position"), &TerrainArea::get_lake_water_at);
+	ClassDB::bind_method(D_METHOD("get_lake_mesh"), &TerrainArea::get_lake_mesh);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "lake_level_mode", PROPERTY_HINT_ENUM, "Automatic,Fixed height"), "set_lake_level_mode", "get_lake_level_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_level_offset", PROPERTY_HINT_RANGE, "-10,10,0.01,or_less,or_greater,suffix:m"), "set_lake_level_offset", "get_lake_level_offset");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_height", PROPERTY_HINT_RANGE, "-500,500,0.01,or_less,or_greater,suffix:m"), "set_lake_height", "get_lake_height");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_depth", PROPERTY_HINT_RANGE, "0,30,0.05,or_greater,suffix:m"), "set_lake_depth", "get_lake_depth");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_shore_width", PROPERTY_HINT_RANGE, "0.5,100,0.1,or_greater,suffix:m"), "set_lake_shore_width", "get_lake_shore_width");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_bank_width", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m"), "set_lake_bank_width", "get_lake_bank_width");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "lake_bed_texture", PROPERTY_HINT_RANGE, "-1,31,1"), "set_lake_bed_texture", "get_lake_bed_texture");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_texture_blend", PROPERTY_HINT_RANGE, "0,30,0.1,or_greater,suffix:m"), "set_lake_texture_blend", "get_lake_texture_blend");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_shore_wetness", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_lake_shore_wetness", "get_lake_shore_wetness");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "lake_water", PROPERTY_HINT_ENUM, "Same as its river,Clear stream,Turquoise,Green river,Dark forest creek,Muddy"), "set_lake_water", "get_lake_water");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_wave_strength", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_lake_wave_strength", "get_lake_wave_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_wave_speed", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater,suffix:m/s"), "set_lake_wave_speed", "get_lake_wave_speed");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_wind_direction", PROPERTY_HINT_RANGE, "-180,180,0.1,suffix:deg"), "set_lake_wind_direction", "get_lake_wind_direction");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "lake_material", PROPERTY_HINT_RESOURCE_TYPE, "ShaderMaterial,StandardMaterial3D"), "set_lake_material", "get_lake_material");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_water_y", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_lake_water_y", "get_lake_water_y");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lake_has_level", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_lake_has_level", "get_lake_has_level");
 	ADD_GROUP("Perimeter", "perimeter_"); // P1
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_falloff", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m"), "set_perimeter_falloff", "get_perimeter_falloff");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "perimeter_position", PROPERTY_HINT_ENUM, "Inside,Centered,Outside"), "set_perimeter_position", "get_perimeter_position");

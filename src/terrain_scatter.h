@@ -118,6 +118,7 @@ private:
 		bool own_paths = false; // this node has paths (cells without a PathCell then get none)
 		std::shared_ptr<const sc::PathField> scatter_paths; // paths the layers react to (this and earlier nodes)
 		std::shared_ptr<const sc::PathField> wet_paths; // this node's paths, when one of them wets its banks
+		std::vector<sc::LakeDef> lakes; // this node's, dug into `terrain` already (in path_cells, like the paths)
 		// texture overrides: per region, the rule word of every pixel (ctl::RULE_NONE = none). Empty = no rules.
 		std::map<std::pair<int, int>, std::shared_ptr<const std::vector<uint16_t>>> rule_words;
 		// texture override masks: the rule names the layers' masks use (index = mask group) and where each group shows
@@ -593,6 +594,9 @@ private:
 	std::shared_ptr<Snapshot> build_snapshot(bool p_with_terrain, bool p_async = false);
 	// D3: path fields for the layers, and this node's path carve / paint carved into the snapshot's heights
 	void build_paths(Snapshot &r_snap, const std::vector<TerrainPath *> &p_own);
+	float find_lake_level(TerrainArea *p_lake, const std::function<float(float, float)> &p_ground, const std::function<float(const TerrainPath *, float, float)> &p_river);
+	void collect_lakes(Snapshot &r_snap, const sc::PathField *p_own, const std::map<const TerrainPath *, size_t> &p_index);
+	void on_lake_level_changed(Object *p_lake);
 	void queue_rect(float x0, float z0, float x1, float z1);
 	std::vector<TerrainArea *> find_shapes() const; // volumes and paths (D3): everything whose changes are tracked
 public:
@@ -924,6 +928,7 @@ public:
 	void _set_delta_data(const PackedByteArray &p_data);
 	PackedByteArray _get_delta_data() const;
 	// B2: the Terrain3D node this scatter writes to (null if none). Used by the outline editor for ray casts.
+	void update_lake_level(TerrainArea *p_lake); // without a snapshot
 	Object *get_terrain_object() const { return get_terrain(); }
 	void queue_crossed_meshes(TerrainPath *p_path, const AABB &p_area, bool p_all);
 	// World-space terrain height at p_global's X/Z, or NAN when unknown (no terrain, no region, hole).

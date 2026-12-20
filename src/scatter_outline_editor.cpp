@@ -1771,7 +1771,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 	const float fallback_y = xf.origin.y;
 	const Pen pen{ p_overlay, p_camera };
 
-	const Color base = !v->get_enabled() ? Color(0.62f, 0.62f, 0.62f) : (v->is_sculpt() ? Color(1.f, 0.6f, 0.2f) : v->is_patch() ? Color(0.78f, 0.45f, 1.f) : v->is_protect() ? Color(0.35f, 0.6f, 1.f) : (v->is_hole() ? Color(0.95f, 0.33f, 0.28f) : Color(0.35f, 0.88f, 0.45f)));
+	const Color base = !v->get_enabled() ? Color(0.62f, 0.62f, 0.62f) : (v->is_sculpt() ? Color(1.f, 0.6f, 0.2f) : v->is_patch() ? Color(0.78f, 0.45f, 1.f) : v->is_protect() ? Color(0.35f, 0.6f, 1.f) : v->is_lake() ? Color(0.25f, 0.65f, 0.95f) : (v->is_hole() ? Color(0.95f, 0.33f, 0.28f) : Color(0.35f, 0.88f, 0.45f)));
 
 	// outline draped on the terrain, sampled about every metre
 	const PackedVector2Array poly = v->get_polygon_xz();
@@ -2101,6 +2101,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 			else if (v->is_protect()) label = v->get_also_block_scatter() ? "protect terrain + hole" : "protect terrain";
 			else if (v->is_sculpt()) label = "paint";
 			else if (v->is_patch()) label = (v->get_profile().is_valid() ? String("patch") + String::utf8("  ·  ~") : String("patch (no profile)") + String::utf8("  ·  ~")) + with_commas((int64_t)std::llround(v->estimate_instance_count())) + " instances";
+			else if (v->is_lake()) label = v->has_lake_level() ? String("lake") + String::utf8("  ·  ") + "water at " + String::num(v->get_lake_water_level(), 2) + " m" : String("lake");
 			else if (v->is_hole()) label = "hole";
 			else label = String("~") + with_commas((int64_t)std::llround(v->estimate_instance_count())) + " instances";
 			if (v->get_enabled() && v->picks_layers()) label += String::utf8("  ·  ") + String::num_int64(v->get_affected_layers().size()) + (v->get_affected_layers().size() == 1 ? " layer" : " layers");

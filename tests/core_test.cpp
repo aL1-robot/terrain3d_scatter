@@ -21,6 +21,7 @@
 #include "../src/core/terrain_displacement_math.h"
 #include "../src/core/texture_rules.h"
 #include "../src/core/path_mesh.h"
+#include "../src/core/lake.h"
 #include <array>
 #include <map>
 #include <chrono>
@@ -4870,6 +4871,153 @@ int main() {
 		float worst = 0.f;
 		for (int i = 0; i < 100; i++) worst = std::max(worst, std::fabs(b[i] - a[(size_t)((i + 37) % 100)]));
 		CHECK(worst < 1e-5f && a[0] == a[100], "closed path: no step at its seam, wherever that is");
+	}
+
+	{ // lakes
+		std::vector<float> ox, oz;
+		for (int i = 0; i < 64; i++) {
+			ox.push_back(30.f * std::cos(i * 0.09817477f));
+			oz.push_back(30.f * std::sin(i * 0.09817477f));
+		}
+		auto shape = std::make_shared<LakeShape>();
+		shape->build(ox, oz, 1.f, 20.f);
+		float worst = 0.f;
+		for (int i = 0; i < 400; i++) {
+			const float x = -45.f + (i % 20) * 4.7f, z = -45.f + (i / 20) * 4.7f, r = std::sqrt(x * x + z * z);
+			if (r > 2.f && r < 48.f) worst = std::max(worst, std::fabs(shape->at(x, z) - (30.f - r)));
+		}
+		CHECK(worst < 0.15f && shape->at(500.f, 0.f) == -20.f, "lake: distances to the shore, inside and outside");
+		LakeDef L;
+		L.shape = shape;
+		L.level = 10.f;
+		CHECK(std::fabs(L.ground(30.f, 14.f) - 7.f) < 1e-4f && std::fabs(L.ground(0.f, 14.f) - 10.15f) < 1e-4f && L.ground(-6.f, 14.f) == 14.f && L.ground(-20.f, 14.f) == 14.f, "lake: the basin's depth, the shore just over the water, the bank ends in the ground");
+		CHECK(L.ground(15.f, 2.f) == 2.f && L.ground(-3.f, 9.f) == 9.f, "lake: it only digs: a deeper hollow and a river's channel stay");
+		bool down = true;
+		for (float s = -8.f; s < 20.f; s += 0.1f) down = down && L.ground(s + 0.1f, 14.f) <= L.ground(s, 14.f) + 1e-5f;
+		CHECK(down, "lake: the ground only falls toward the middle");
+		{ // the bed's texture
+			LakeDef T = L;
+			T.bank = 2.f;
+			CHECK(T.paint(5.f, 0.f, 0.f) == 0.f && T.outer() == 2.f, "lake: no texture paints nothing");
+			T.bed_texture = 3;
+			T.texture_blend = 5.f;
+			bool in = true, smooth = true;
+			float lo = 1.f, hi = 0.f;
+			for (int a = 0; a < 200; a++) {
+				float before = 1.f;
+				for (int i = 0; i <= 60; i++) {
+					const float p = T.paint(-0.1f * i, a * 1.7f, a * 0.9f);
+					in = in && p >= 0.f && p <= 1.f && (i < 50 || p == 0.f);
+					smooth = smooth && p <= before + 1e-4f && before - p < 0.12f;
+					before = p;
+				}
+				const float m = T.paint(-2.5f, a * 1.7f, a * 0.9f);
+				lo = std::min(lo, m);
+				hi = std::max(hi, m);
+			}
+			CHECK(T.outer() == 5.f && T.paint(0.f, 1.f, 1.f) == 1.f && in && smooth && hi - lo > 0.2f, "lake: its texture fades up the shore without a step, unevenly, and ends at the blend's width");
+			T.texture_blend = 0.f;
+			CHECK(T.paint(0.f, 0.f, 0.f) == 1.f && T.paint(-0.01f, 0.f, 0.f) == 0.f, "lake: blend 0 stops the texture at the shore");
+		}
+		{ // a channel 1.6 m deep, its ground 2 m over the lake's shore
+			bool deep = true, smooth = true;
+			for (float s = -8.f; s < 20.f; s += 0.05f) {
+				const float bed = L.ground(s, 12.2f, -1.6f), side = L.ground(s, 12.2f);
+				if (s <= 0.f) deep = deep && side - bed > 1.55f;
+				deep = deep && bed <= side + 1e-5f && bed >= 7.f - 1e-4f;
+				smooth = smooth && std::fabs(L.ground(s + 0.05f, 12.2f, -1.6f) - bed) < 0.06f;
+			}
+			CHECK(deep && smooth, "lake: a river's channel stays as deep under its banks down to the shore and ends in the basin");
+			CHECK(L.ground(-6.f, 30.f, -20.f) == 10.f && L.ground(-3.f, 10.f, -1.f) == 9.f && L.ground(-0.1f, 30.f, -20.f) >= 7.f, "lake: a cutting isn't dug under the lake, low ground stays");
+		}
+		L.depth = 0.f;
+		CHECK(L.ground(30.f, 14.f) == 14.f, "lake: depth 0 leaves the ground alone");
+		// a river in from the left, another out to the right
+		std::vector<float> rx, rz, rw;
+		for (int i = 0; i <= 80; i++) {
+			rx.push_back(-80.f + i);
+			rz.push_back(0.f);
+			rw.push_back(6.f);
+		}
+		std::vector<LakeMouth> in = lake_mouths(*shape, rx, rz, rw);
+		CHECK(in.size() == 1 && in[0].into && std::fabs(in[0].x + 30.f) < 0.1f && in[0].dx > 0.99f, "lake: where a river runs in");
+		in = lake_mouths(*shape, rx, rz, rw, true);
+		CHECK(in.size() == 1 && !in[0].into && in[0].dx < -0.99f, "lake: the same line drawn upstream runs out");
+		{
+			std::vector<float> lvl, sd, al, bed;
+			for (int i = 0; i <= 80; i++) { // falls from 12 to 8: under the lake's 10 near the shore
+				lvl.push_back(12.f - 0.05f * i);
+				bed.push_back(lvl.back() - 1.f);
+				sd.push_back(shape->at(rx[i], rz[i]));
+				al.push_back((float)i);
+			}
+			std::vector<float> a = lvl;
+			lake_river_levels(a, sd, al, bed, rw, 10.f);
+			bool ok = true;
+			for (int i = 0; i <= 80; i++) ok = ok && std::fabs(a[i] - std::max(lvl[i], 10.f)) < 1e-5f;
+			CHECK(ok, "lake: it backs up into a river that lies lower, as far as the bed lets it");
+			std::vector<float> b, bs, bb;
+			for (int i = 0; i <= 80; i++) { // out of it
+				bs.push_back(shape->at((float)i, 0.f));
+				b.push_back(9.5f - 0.02f * i);
+				bb.push_back(b.back() - 1.f);
+			}
+			const std::vector<float> own = b;
+			lake_river_levels(b, bs, al, bb, rw, 10.f);
+			bool falls = true;
+			for (int i = 1; i <= 80; i++) falls = falls && b[i] <= b[i - 1] + 1e-5f;
+			CHECK(falls && b[0] == 10.f && b[28] == 10.f && std::fabs(b[60] - own[60]) < 1e-5f, "lake: a river leaves at the lake's level and only falls from there");
+		}
+		// river water over the lake: a flat strip 6 m wide, 0.4 m too high, ending in the lake
+		for (float off : { 0.4f, -0.3f }) {
+			std::vector<float> pos;
+			std::vector<int> idx;
+			for (int i = 0; i <= 70; i++)
+				for (int j = 0; j <= 6; j++)
+					for (float v : { -80.f + i, 10.f + off, -3.f + j }) pos.push_back(v);
+			for (int i = 0; i < 70; i++)
+				for (int j = 0; j < 6; j++) {
+					const int q = i * 7 + j;
+					for (int v : { q, q + 1, q + 7, q + 1, q + 8, q + 7 }) idx.push_back(v);
+				}
+			const LakeBlend B = lake_blend(pos, idx, { { shape.get(), 10.f } }, 6.f);
+			bool far_same = true, shown_level = true, end_gone = true, over = true;
+			float step = 0.f;
+			for (int i = 0; i <= 70; i++)
+				for (int j = 0; j <= 6; j++) {
+					const int q = i * 7 + j;
+					const float x = -80.f + i, sd = shape->at(x, -3.f + j);
+					if (x < -51.f) far_same = far_same && B.y[q] == pos[(size_t)q * 3 + 1] && B.fade[q] == 1.f;
+					if (i < 49 && B.fade[q] < 1.f) far_same = false;
+					if (B.fade[q] < 0.9f && sd > 2.f) shown_level = shown_level && B.y[q] - 10.f < 0.08f;
+					if (sd > 0.f) over = over && B.y[q] > 10.005f;
+					if (i == 70 || (sd > 1.f && (j == 0 || j == 6))) end_gone = end_gone && B.fade[q] < 1e-4f;
+					if (i > 0) step = std::max(step, std::fabs(B.y[q] - B.y[q - 7]));
+				}
+			printf("      lake, river %+.1f m: far %d, level %d, over %d, step %.3f m\n", off, far_same, shown_level, over, step);
+			CHECK(far_same && shown_level && over && step < 0.25f, "lake: a river's water comes to the lake's level before it fades, always just over it");
+			CHECK(end_gone && B.index.size() < idx.size(), "lake: nothing is left to see at a river mesh's edges in the lake");
+		}
+		CHECK(!lake_blend({ 100, 0, 100, 101, 0, 100, 100, 0, 101 }, { 0, 1, 2 }, { { shape.get(), 10.f } }, 6.f).any, "lake: water elsewhere is left alone");
+		in = lake_mouths(*shape, rx, rz, rw);
+		in[0].speed = 1.f;
+		float u0 = 0.f, v0 = 0.f, u1 = 0.f, v1 = 0.f, u2 = 0.f, v2 = 0.f;
+		lake_current(in, -30.f, 0.f, u0, v0);
+		lake_current(in, 20.f, 0.f, u1, v1);
+		lake_current(in, -25.f, 20.f, u2, v2);
+		CHECK(std::fabs(u0 - 1.f) < 0.05f && u1 > 0.f && u1 < 0.25f && std::fabs(u2) < 1e-3f, "lake: a river's current goes on into the lake and dies there");
+		const LakeMesh M = lake_mesh(*shape, in, 1.f);
+		bool within = true, up = true;
+		double area = 0.0;
+		for (size_t i = 0; i < M.x.size(); i++) within = within && (shape->at(M.x[i], M.z[i]) > -0.1f || M.x[i] < -25.f);
+		for (size_t t = 0; t < M.index.size(); t += 3) {
+			const int a = M.index[t], b = M.index[t + 1], c = M.index[t + 2];
+			const double q = (double)(M.x[b] - M.x[a]) * (M.z[c] - M.z[a]) - (double)(M.z[b] - M.z[a]) * (M.x[c] - M.x[a]);
+			up = up && q > -1e-3;
+			area += 0.5 * q;
+		}
+		printf("      lake mesh: %zu vertices, area %.1f, within %d, up %d\n", M.x.size(), area, within, up);
+		CHECK(within && up && area > 2800.0 && area < 2870.0, "lake: the surface fills the outline and only reaches past it in a river's channel");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

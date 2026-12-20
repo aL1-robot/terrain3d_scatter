@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <class name="TerrainArea" inherits="Node3D" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
 	<brief_description>
-		A closed outline on the terrain: where a [TerrainScatter] scatters, a hole, a protected area, or a paint area.
+		A closed outline on the terrain: where a [TerrainScatter] scatters, a hole, a protected area, a paint area, or a lake.
 	</brief_description>
 	<description>
 		Add as a child of a [TerrainScatter] node. A volume elsewhere in the scene also works: it is used by the first [TerrainScatter] in the scene, and a warning icon says so. With no [TerrainScatter] in the scene it does nothing and shows a warning. The curve is always treated as closed and is evaluated in world X and Z; its height does not matter. What it does is set by [member mode]. (This class was called ScatterVolume; that name still loads.) A new volume starts as a smooth 10 m circle. You need at least 3 curve points.
@@ -114,6 +114,25 @@
 				The compass direction (degrees) the wind comes from now: the Sky3D's [code]wind_direction[/code] when [member wind_follow_sky3d] is on and a Sky3D node is in the scene, otherwise [member wind_direction].
 			</description>
 		</method>
+		<method name="get_lake_water_level" qualifiers="const">
+			<return type="float" />
+			<description>
+				[member mode] Lake: the world height of the water now, whether it was worked out (Automatic) or set.
+			</description>
+		</method>
+		<method name="get_lake_water_at">
+			<return type="Dictionary" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				[member mode] Lake: the water at a world position (its height is ignored). [code]in_water[/code] (bool), [code]level[/code] (the surface's height), [code]depth[/code] (m) and [code]current[/code] (Vector3, m/s: what the rivers that run in or out move there). Works in a running game, for floating and swimming.
+			</description>
+		</method>
+		<method name="get_lake_mesh" qualifiers="const">
+			<return type="ArrayMesh" />
+			<description>
+				[member mode] Lake: the mesh of the water's surface, in world coordinates. It is built when the scene loads and not saved. Null for other modes.
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="curve" type="Curve3D" setter="set_curve" getter="get_curve">
@@ -132,6 +151,7 @@
 			[b]Protect terrain[/b] (2): no TerrainScatter on this terrain changes the terrain inside (mounds, dips, and later paths and paint), wherever this volume sits in the scene. Use it to guard terrain you sculpted by hand. Scattering still happens inside unless [member also_block_scatter] is on. Drawn in blue.
 			[b]Paint[/b] (3, called Sculpt in 0.3.0): shapes and paints the terrain with brush strokes that are stored in this node and replayed on the ground under it, so they can be moved, scaled ([member amount]) or deleted at any time, and paths over them come and go cleanly. Nothing is scattered. Drawn in orange.
 			[b]Patch[/b] (4): a Hole and a Scatter area in one. The layers under it (all of this node's layers, or the ones ticked in [member affected_layers]) are removed inside and the layers of its own [member profile] are scattered there instead, cross-fading over [member edge_falloff]. Where patches overlap, the later one in the scene tree wins. Drawn in purple.
+			[b]Lake[/b] (5): digs a basin and fills it with still water at one level. Plants stay out of it (let a layer in with [member layer_overrides]). Rivers ([TerrainPath] with a water surface) that run into it or out of it blend with it by themselves, with fixed-level and with simulated water: draw the river so that its end lies a few metres inside the lake. Drawn in light blue.
 			The inspector shows only the settings of the chosen mode.
 		</member>
 		<member name="feather" type="float" setter="set_feather" getter="get_feather" default="4.0">
@@ -271,6 +291,56 @@
 		</member>
 		<member name="wind_strength" type="float" setter="set_wind_strength" getter="get_wind_strength" default="1.0">
 			Scatter and Patch. How strong the wind is in this area: multiplies [member ScatterLayer.wind_amount] and [member ScatterLayer.wind_flutter] of its layers. 0 = still, 1 = a breeze, 2 to 3 = a storm. All wind settings of the area change the running wind at once (the wind table), without re-scattering.
+		</member>
+		<member name="lake_level_mode" type="int" setter="set_lake_level_mode" getter="get_lake_level_mode" default="0">
+			How the water's level is found.
+			[b]Automatic[/b] (0): as high as the lowest point of the shore holds it, and no higher than the rivers that cross the shore. It follows when you move or reshape the lake or the terrain.
+			[b]Fixed height[/b] (1): [member lake_height]. Switching to it keeps the level the lake has.
+		</member>
+		<member name="lake_level_offset" type="float" setter="set_lake_level_offset" getter="get_lake_level_offset" default="0.0">
+			Raises or lowers the Automatic level, in metres. Above 0 the water can stand higher than the lowest shore.
+		</member>
+		<member name="lake_height" type="float" setter="set_lake_height" getter="get_lake_height" default="0.0">
+			The world height of the water with [member lake_level_mode] Fixed height. A warning shows where the shore is lower than that.
+		</member>
+		<member name="lake_depth" type="float" setter="set_lake_depth" getter="get_lake_depth" default="3.0">
+			How deep the basin is dug below the water, in metres. Ground that is already deeper stays. 0 digs nothing: only the water is added, for a basin you sculpted yourself. Needs [member TerrainScatter.terrain_changes].
+		</member>
+		<member name="lake_shore_width" type="float" setter="set_lake_shore_width" getter="get_lake_shore_width" default="10.0">
+			Metres from the shore to the full depth: small for steep sides, large for a flat beach. Small lakes use less, so they still get their depth.
+		</member>
+		<member name="lake_bank_width" type="float" setter="set_lake_bank_width" getter="get_lake_bank_width" default="6.0">
+			Metres outside the outline over which higher ground comes down to the water. A river's channel comes down with it. 0 leaves the ground outside alone (a steep edge where it is higher).
+		</member>
+		<member name="lake_bed_texture" type="int" setter="set_lake_bed_texture" getter="get_lake_bed_texture" default="-1">
+			The terrain texture painted on the lake's bed and shore: click one of the Terrain3D textures. None (-1) keeps what is there. [member lake_texture_blend] sets how it fades into the ground around the lake.
+		</member>
+		<member name="lake_texture_blend" type="float" setter="set_lake_texture_blend" getter="get_lake_texture_blend" default="8.0">
+			Metres from the shore outwards over which [member lake_bed_texture] fades into the ground around the lake, with an uneven edge. 0 stops it at the shore. Where a river meets the lake it fades into the river's own textures. Does nothing without a texture.
+		</member>
+		<member name="lake_shore_wetness" type="float" setter="set_lake_shore_wetness" getter="get_lake_shore_wetness" default="1.0">
+			How wet the bed and a narrow band along the water look (darker and shinier), like a river's bank wetness.
+		</member>
+		<member name="lake_water" type="int" setter="set_lake_water" getter="get_lake_water" default="0">
+			The water's colour: [b]Same as its river[/b] (0: the first river that meets the lake, so the two match; the material's colour without one) or one of the river presets.
+		</member>
+		<member name="lake_wave_strength" type="float" setter="set_lake_wave_strength" getter="get_lake_wave_strength" default="0.6">
+			How strong the ripples are. 0: a mirror. Only how it looks, it costs nothing more.
+		</member>
+		<member name="lake_wave_speed" type="float" setter="set_lake_wave_speed" getter="get_lake_wave_speed" default="0.3">
+			How fast the ripples drift with the wind, in metres per second. A river's own current is added where it runs in or out.
+		</member>
+		<member name="lake_wind_direction" type="float" setter="set_lake_wind_direction" getter="get_lake_wind_direction" default="0.0">
+			The compass direction the wind comes from that moves the ripples, in degrees: 0 north (-Z), 90 east (+X).
+		</member>
+		<member name="lake_material" type="Material" setter="set_lake_material" getter="get_lake_material" default="null">
+			The water's material. Empty: the material of the river that meets the lake, or the addon's river water.
+		</member>
+		<member name="lake_water_y" type="float" setter="set_lake_water_y" getter="get_lake_water_y" default="0.0">
+			Saved state: the level the water has. Read it with [method get_lake_water_level].
+		</member>
+		<member name="lake_has_level" type="bool" setter="set_lake_has_level" getter="get_lake_has_level" default="false">
+			Saved state: whether a level was found.
 		</member>
 	</members>
 	<signals>

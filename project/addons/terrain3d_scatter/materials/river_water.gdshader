@@ -478,6 +478,10 @@ void fragment() {
 	// whitewater isn't see-through, however thin the water and soft the shore are
 	ALPHA = max(ALPHA, max(foam, air * 0.85) * clamp(depth_here / 0.05, 0.0, 1.0));
 
+	// lakes: where a river runs into one its water fades out over the lake's, which lies under it complete (COLOR.r is 1
+	// everywhere else)
+	ALPHA *= COLOR.r;
+
 	int dbg = int(debug_view + 0.5);
 	if (dbg > 0) { // the river's debug view: what the mesh tells the shader
 		vec3 c = vec3(0.0);
@@ -490,6 +494,6 @@ void fragment() {
 		SPECULAR = 0.0;
 		ROUGHNESS = 1.0;
 		EMISSION = c;
-		ALPHA = 1.0;
+		ALPHA = COLOR.r;
 	}
 }

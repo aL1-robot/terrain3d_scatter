@@ -497,7 +497,7 @@ void ScatterAssetPicker::refresh(bool p_force_rebuild) {
 	} else if (count == 0) {
 		info->set_text(mesh ? "Terrain3D has no meshes yet. Add them in the Terrain3D asset dock, then pick them here." : "Terrain3D has no textures yet. Add them in the Terrain3D asset dock, then pick them here.");
 	} else if (value.is_empty()) {
-		if (single) info->set_text("Click the texture this override puts on the ground.");
+		if (single) info->set_text(Object::cast_to<TerrainArea>(get_edited_object()) ? "Click the texture for the lake's bed and shore. None selected = the ground keeps its own." : "Click the texture this override puts on the ground.");
 		else info->set_text(mesh ? "Click the meshes this layer places (several = random variants)." : "Click textures to select them. None selected = no texture limit.");
 	} else {
 		info->set_text(String());
@@ -619,6 +619,13 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		return true;
 	}
 	if (Object::cast_to<TerrainArea>(p_object)) {
+		if (p_type == Variant::INT && p_name == "lake_bed_texture") { // Lake: the bed's and shore's texture from thumbnails
+			ScatterAssetPicker *picker = memnew(ScatterAssetPicker);
+			picker->set_kind(ScatterAssetPicker::KIND_TEXTURE);
+			picker->set_single(true);
+			add_property_editor(p_name, picker);
+			return true;
+		}
 		if (p_name != "affected_layers") return false;
 		add_property_editor(p_name, memnew(ScatterLayerPicker));
 		return true;

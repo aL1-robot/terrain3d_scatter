@@ -1,6 +1,8 @@
 #pragma once
 
+#include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/curve3d.hpp>
+#include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/variant/aabb.hpp>
 #include <godot_cpp/variant/node_path.hpp>
@@ -18,12 +20,14 @@
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 
+#include "core/lake.h"
 #include "core/terrain_sculpt.h"
 #include "scatter_resources.h"
 
 using namespace godot;
 
 class TerrainScatter;
+class TerrainPath;
 
 // A paint area's layer (TerrainArea.paint_layers): a group of strokes. Strokes go into the area's active layer; layers
 // apply in list order. Turn one off, delete it (its strokes go with it), repeat its stamps or scale its strength.
@@ -135,7 +139,7 @@ private:
 	float surface_offset = 0.5f; // D1: points and outline sit this far above the terrain
 	bool tilt_warned = false;
 	bool enabled = true;
-	int mode = 0; // D5: 0 Scatter, 1 Hole, 2 Protect terrain, 3 Sculpt (E1), 4 Patch (a hole for the picked layers + its profile)
+	int mode = 0; // D5: 0 Scatter, 1 Hole, 2 Protect terrain, 3 Sculpt (E1), 4 Patch (a hole for the picked layers + its profile), 5 Lake
 	float feather = 4.f; // D5: protect fades out over this many metres inside the edge
 	bool also_block_scatter = false; // D5: a protect area that is also a hole
 	// P1: the perimeter of a hole (and of a protect area's fade). Defaults = a hard hole, protect as before.
@@ -217,6 +221,29 @@ private:
 	void on_paint_layer_changed();
 	void prune_deleted_layer_strokes();
 
+	// Lake (terrain_lake.cpp)
+	int lake_level_mode = 0; // 0 Automatic (the lowest shore, the rivers), 1 Fixed height
+	float lake_level_offset = 0.f; // m, Automatic
+	float lake_height = 0.f; // world Y, Fixed height
+	float lake_depth = 3.f, lake_shore_width = 10.f, lake_bank_width = 6.f; // m
+	int lake_bed_texture = -1;
+	float lake_texture_blend = 8.f; // m
+	float lake_shore_wetness = 1.f; // 0..1
+	int lake_water = 0; // 0 as its river, 1.. TerrainPath's presets
+	float lake_wave_strength = 0.6f, lake_wave_speed = 0.3f, lake_wind_direction = 0.f;
+	Ref<Material> lake_material; // empty: the river's, or the addon's
+	float lake_water_y = 0.f; // the level it has now; saved, so a game need not look for it
+	bool lake_has_level = false;
+	std::shared_ptr<const sc::LakeShape> lake_shape;
+	uint64_t lake_shape_key = 0;
+	RID lake_instance;
+	Ref<ArrayMesh> lake_mesh;
+	void free_lake_mesh();
+	void lake_notification(int p_what);
+	void refresh_lake_rivers();
+	void on_lake_look_changed();
+	Ref<Material> lake_surface_material(TerrainPath *p_river) const;
+
 	void on_curve_changed();
 	void place_at_camera();
 	void give_empty_profile(); // Phase 4 A1
@@ -241,11 +268,55 @@ public:
 	bool get_negative() const { return mode == 1; }
 	bool is_sculpt() const { return mode == 3 && !path_node; }
 	bool is_scatter() const { return mode == 0 && !path_node; }
-	bool is_hole() const { return !path_node && (mode == 1 || (mode == 2 && also_block_scatter)); }
+	bool is_hole() const { return !path_node && (mode == 1 || mode == 5 || (mode == 2 && also_block_scatter)); }
 	bool is_protect() const { return mode == 2 && !path_node; }
 	// Patch: cuts the picked layers (or all of this node's layers) like a hole and scatters its own `profile` inside
 	// instead. The two cross-fade over edge_falloff. A later patch (tree order) replaces an earlier one where they overlap.
 	bool is_patch() const { return mode == 4 && !path_node; }
+	// Lake: a hole for the plants, a basin dug into the terrain and a water surface that rivers run into and out of
+	bool is_lake() const { return mode == 5 && !path_node; }
+	static const std::vector<TerrainArea *> &lakes(); // every lake in the tree
+	bool shows_lake() const;
+	bool has_lake_level() const { return lake_has_level; }
+	float get_lake_water_level() const { return lake_water_y; }
+	bool put_lake_level(float p_y); // true: it moved
+	std::shared_ptr<const sc::LakeShape> get_lake_shape();
+	bool make_lake_def(sc::LakeDef &r_def);
+	std::vector<TerrainPath *> lake_rivers() const; // rivers near it
+	void rebuild_lake_mesh();
+	void refresh_lake(); // its surface and the rivers' over it
+	Ref<ArrayMesh> get_lake_mesh() const { return lake_mesh; }
+	Dictionary get_lake_water_at(const Vector3 &p_position);
+	void set_lake_level_mode(int v);
+	int get_lake_level_mode() const { return lake_level_mode; }
+#define TA_LAKE(type, name, lo, hi, then) \
+	void set_##name(type v) { \
+		v = v < lo ? lo : (v > hi ? hi : v); \
+		if (v == name) return; \
+		name = v; \
+		then(); \
+	} \
+	type get_##name() const { return name; }
+	TA_LAKE(float, lake_level_offset, -1e4f, 1e4f, notify_changed)
+	TA_LAKE(float, lake_height, -1e5f, 1e5f, notify_changed)
+	TA_LAKE(float, lake_depth, 0.f, 1e3f, notify_changed)
+	TA_LAKE(float, lake_shore_width, 0.5f, 1e4f, notify_changed)
+	TA_LAKE(float, lake_bank_width, 0.f, 200.f, notify_changed)
+	TA_LAKE(int, lake_bed_texture, -1, 31, notify_changed)
+	TA_LAKE(float, lake_texture_blend, 0.f, 200.f, notify_changed)
+	TA_LAKE(float, lake_shore_wetness, 0.f, 1.f, notify_changed)
+	TA_LAKE(int, lake_water, 0, 5, on_lake_look_changed)
+	TA_LAKE(float, lake_wave_strength, 0.f, 10.f, on_lake_look_changed)
+	TA_LAKE(float, lake_wave_speed, 0.f, 10.f, on_lake_look_changed)
+	TA_LAKE(float, lake_wind_direction, -1e4f, 1e4f, on_lake_look_changed)
+#undef TA_LAKE
+	void set_lake_material(const Ref<Material> &v) { lake_material = v; on_lake_look_changed(); }
+	Ref<Material> get_lake_material() const { return lake_material; }
+	void set_lake_water_y(float v) { lake_water_y = v; } // (storage)
+	float get_lake_water_y() const { return lake_water_y; }
+	void set_lake_has_level(bool v) { lake_has_level = v; }
+	bool get_lake_has_level() const { return lake_has_level; }
+	~TerrainArea();
 	// D3: a TerrainPath (open centre line) rather than an area
 	bool is_path() const { return path_node; }
 	bool is_open_line() const { return path_node && !(get_curve().is_valid() && get_curve()->is_closed()); } // a path with two ends
@@ -253,9 +324,10 @@ public:
 	// P1: how far a hole's or protect area's perimeter reaches past the outline (Outside / Centered band, noise)
 	float perimeter_reach() const {
 		float r = 0.f;
-		if (mode == 1 || mode == 2) {
+		if (is_lake()) r = std::max(lake_bank_width, lake_bed_texture >= 0 ? lake_texture_blend : 0.f) + 2.f;
+		if (mode == 1 || mode == 2 || mode == 5) {
 			const float w = std::max(is_hole() ? perimeter_falloff : 0.f, mode == 2 ? feather : 0.f);
-			r = (perimeter_position == 2 ? w : perimeter_position == 1 ? 0.5f * w : 0.f) + perimeter_noise;
+			r = std::max(r, (perimeter_position == 2 ? w : perimeter_position == 1 ? 0.5f * w : 0.f) + perimeter_noise);
 		}
 		if (uses_layer_overrides())
 			for (int i = 0; i < layer_overrides.size(); i++) {
@@ -290,9 +362,9 @@ public:
 	bool get_affect_all_layers() const { return affect_all_layers; }
 	void set_affected_layers(const PackedStringArray &v) { affected_layers = v; notify_changed(); refresh_warnings(); }
 	PackedStringArray get_affected_layers() const { return affected_layers; }
-	bool picks_layers() const { return (mode == 1 || mode == 2 || mode == 4) && !path_node && !affect_all_layers; }
+	bool picks_layers() const { return (mode == 1 || mode == 2 || mode == 4 || mode == 5) && !path_node && !affect_all_layers; }
 	PackedStringArray get_layer_choices() const; // what affected_layers can hold
-	bool uses_layer_overrides() const { return (mode == 1 || mode == 2 || mode == 4) && !path_node; }
+	bool uses_layer_overrides() const { return (mode == 1 || mode == 2 || mode == 4 || mode == 5) && !path_node; }
 	void set_layer_overrides(const Array &v);
 	Array get_layer_overrides() const { return layer_overrides; }
 	// The valid rules naming a layer that starts with p_prefix, by name without it (a later rule for a name wins).

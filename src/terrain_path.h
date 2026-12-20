@@ -330,6 +330,10 @@ private:
 	// drawn straight through the RenderingServer, not by a child MeshInstance3D: a child would make the editor draw its
 	// orange selection box around the whole mesh whenever the path is selected
 	RID mesh_instance;
+	Ref<ArrayMesh> lake_shown; // surface_mesh where it meets lakes: brought to their level and faded out over them (not saved)
+	uint64_t lake_shown_key = 0;
+	Ref<ArrayMesh> mesh_over_lakes(const Ref<ArrayMesh> &p_mesh);
+	std::vector<TerrainArea *> lakes_near() const;
 	Ref<Material> default_material[3];
 	void ensure_mesh_node();
 	bool preview_build = false; // P6: a quick mesh while dragging (no carve yet): water from the uncarved ground
@@ -610,6 +614,12 @@ public:
 	bool get_sound_in_editor() const { return sound_in_editor; }
 	// The water of this river at a world position: in_water, level, depth (m), current (m/s, Vector3). Water meshes only.
 	Dictionary get_water_at(const Vector3 &p_position);
+	// Lakes (TerrainArea mode Lake)
+	std::vector<sc::LakeMouth> mouths_in(const sc::LakeShape &p_shape) const; // where it runs in or out, with its speed
+	void lakes_changed(); // a lake it meets came, went or changed
+	Ref<Material> get_water_material() { return surface_material(); }
+	static void preset_look(int p_preset, Vector3 &r_absorption, Vector3 &r_scatter, float &r_turbidity); // as the shader takes them
+	void water_look(Vector3 &r_absorption, Vector3 &r_scatter, float &r_turbidity) const;
 	void set_surface_mesh(const Ref<ArrayMesh> &v);
 	Ref<ArrayMesh> get_surface_mesh() const { return surface_mesh; }
 	const RiverCurtain *get_curtain() const { return curtain.get(); } // its waterfalls (null: none shown)
