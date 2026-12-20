@@ -623,6 +623,7 @@ public:
 	Ref<ScatterPathMeshData> get_path_mesh_data() const { return path_mesh_data; }
 	void rebuild_path_meshes();
 	void preview_path_meshes(); // quick, without LODs, while the path is being dragged
+	bool shows_edges() const; // the editor draws the lines of the path's width
 	bool has_path_meshes() const { return !path_meshes.is_empty() || path_mesh_data.is_valid(); }
 	Dictionary get_path_mesh_stats() const { return path_mesh_stats; }
 	void _on_sim_result_changed(); // undo / redo of a simulation

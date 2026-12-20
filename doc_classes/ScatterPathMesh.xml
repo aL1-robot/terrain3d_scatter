@@ -6,7 +6,7 @@
 	<description>
 		Used in [member TerrainPath.path_meshes]. The mesh is placed end to end along the path, and every piece bends with the curve and the ground, without gaps or kinks between them. It is cut by itself where the line bends, so a plain box works as well as a finely divided model. Uprights stay vertical on a slope.
 		The mesh should stand on Y = 0 and be as long as one piece along X or Z. With the length along X, its +Z side faces the path, on both sides of it (with the length along Z, its -X side); turn it round with [member flip].
-		The meshes are built in the editor and saved with the scene, so a running game only draws them. They do not change the terrain and do not keep scatter away. For posts between the panels, gates, ends and corners add [member pieces]. For separate objects at regular distances (trees, lamp posts) use a [ScatterProfile] in the path's [member TerrainArea.profile] instead.
+		The meshes are built in the editor and saved with the scene, so a running game only draws them. They stand on the path's centre line unless [member sides] says otherwise. They do not change the terrain and do not keep scatter away. For posts between the panels, gates, ends and corners add [member pieces]. For separate objects at regular distances (trees, lamp posts) use a [ScatterProfile] in the path's [member TerrainArea.profile] instead.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -58,8 +58,9 @@
 		<member name="pieces" type="ScatterPathPiece[]" setter="set_pieces" getter="get_pieces" default="[]">
 			Other meshes in the row, one [ScatterPathPiece] each: posts between the panels, a start, an end, corners, a gate every few panels. Empty = [member mesh] all along.
 		</member>
-		<member name="sides" type="int" setter="set_sides" getter="get_sides" default="0">
-			[b]Both sides[/b] (0), [b]Left[/b] (1) or [b]Right[/b] (2) of the path, seen in its direction from its first point to its last, or on the [b]Centre line[/b] (3).
+		<member name="sides" type="int" setter="set_sides" getter="get_sides" default="3">
+			On the [b]Centre line[/b] of the path (3), on [b]Both sides[/b] (0), or only [b]Left[/b] (1) or [b]Right[/b] (2) of it, seen in its direction from its first point to its last.
+			With everything on the centre line, and a path that does not carve, paint or have a surface mesh, the editor does not draw the two lines of the path's width.
 		</member>
 		<member name="smoothing" type="float" setter="set_smoothing" getter="get_smoothing" default="1.0">
 			Follow the ground: metres along the path over which the ground's height is averaged. More = a calmer line over bumps, which then may stick out of the ground or hang over a dip. 0 = every bump.

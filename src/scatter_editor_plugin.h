@@ -135,6 +135,7 @@ private:
 	Label *sim_label = nullptr;
 	SpinBox *circle_radius = nullptr;
 	Button *circle_button = nullptr;
+	bool last_edges = true; // ... or the path's shows_edges() changes
 	Transform3D last_cam_xf[4]; // redraw the overlay when an editor camera moves
 	uint64_t edited_volume_id = 0;
 

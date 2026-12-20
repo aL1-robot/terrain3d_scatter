@@ -139,7 +139,7 @@ void ScatterGizmoPlugin::_redraw(const Ref<EditorNode3DGizmo> &p_gizmo) {
 			};
 			add_open(v->get_draped_outline(1.f, 1500));
 			PackedVector3Array l, r;
-			pth->get_draped_edges(2.f, l, r);
+			if (pth->shows_edges()) pth->get_draped_edges(2.f, l, r);
 			add_open(l);
 			add_open(r);
 			if (lines.is_empty()) return;

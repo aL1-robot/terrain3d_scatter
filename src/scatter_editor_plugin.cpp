@@ -1247,6 +1247,11 @@ void ScatterEditorPlugin::_process(double p_delta) {
 		// keep the overlay glued to the terrain while the camera moves
 		if (EditorInterface *ei = EditorInterface::get_singleton()) {
 			bool moved = false;
+			if (const TerrainPath *p = Object::cast_to<TerrainPath>(outline->get_volume())) {
+				const bool edges = p->shows_edges();
+				moved = edges != last_edges;
+				last_edges = edges;
+			}
 			for (int i = 0; i < 4; i++) {
 				SubViewport *sv = ei->get_editor_viewport_3d(i);
 				Camera3D *cam = sv ? sv->get_camera_3d() : nullptr;

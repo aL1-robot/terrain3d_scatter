@@ -86,7 +86,9 @@ public:
 	Array get_pieces() const { return pieces; }
 	SC_PROP(float, corner_angle, 40.f) // degrees the path turns at one spot to count as a corner
 	SC_PROP(Ref<Material>, material, Ref<Material>()) // empty = the mesh's own
-	SC_PROP(int, sides, 0) // 0 Both sides, 1 Left, 2 Right, 3 Centre line (as ScatterLayer.path_sides)
+	int sides = 3; // 0 Both sides, 1 Left, 2 Right, 3 Centre line (as ScatterLayer.path_sides)
+	void set_sides(int v) { sides = v; emit_changed(); notify_property_list_changed(); }
+	int get_sides() const { return sides; }
 	SC_PROP(float, offset, 0.5f) // m from the edge of the path's flat part
 	SC_PROP(float, height_offset, 0.f) // m
 	SC_PROP(bool, flip, false)

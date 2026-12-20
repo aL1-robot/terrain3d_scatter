@@ -1004,7 +1004,7 @@ void TerrainPath::_notification(int p_what) {
 		show_mesh();
 		if (path_mesh_data.is_valid() && path_mesh_data->get_path().get_file() == String("scatter_mesh_bent_") + get_area_uid() + ".res") path_mesh_written = path_mesh_data;
 		show_path_meshes();
-		if (path_mesh_data.is_null() && !path_meshes.is_empty()) queue_path_meshes();
+		if (!path_meshes.is_empty()) queue_path_meshes(); // nothing is built when the saved ones are still right
 		// nothing saved yet (older scene or a new path): build it once the terrain is loaded
 		if (mesh_type != 0 && surface_mesh.is_null() && Engine::get_singleton()->is_editor_hint()) call_deferred("rebuild_surface_mesh");
 		else if (mesh_type == 2 && Engine::get_singleton()->is_editor_hint()) call_deferred("compute_bank_report"); // P6, once the terrain is loaded

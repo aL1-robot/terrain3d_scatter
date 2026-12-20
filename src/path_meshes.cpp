@@ -264,6 +264,7 @@ std::vector<Ref<Material>> ScatterPathMesh::source_materials(int p_source) const
 void ScatterPathMesh::_validate_property(PropertyInfo &p_property) const {
 	scatter_label_validate(this, auto_label, p_property);
 	const StringName n = p_property.name; // settings without an effect are hidden (they stay in the file)
+	if (n == StringName("offset") && sides == 3) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("smoothing") && ground_mode != GROUND_FOLLOW) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if ((n == StringName("mesh") || n == StringName("piece_length") || n == StringName("length_axis")) && (shown_state & 1)) p_property.usage = PROPERTY_USAGE_STORAGE; // the Middle pieces take its place
 	if (n == StringName("corner_angle") && !(shown_state & 2)) p_property.usage = PROPERTY_USAGE_STORAGE;
@@ -289,7 +290,7 @@ void ScatterPathMesh::_bind_methods() {
 	PM_BIND(enabled, PropertyInfo(Variant::BOOL, "enabled"))
 	PM_BIND(mesh, PropertyInfo(Variant::OBJECT, "mesh", PROPERTY_HINT_RESOURCE_TYPE, "Mesh,PackedScene"))
 	PM_BIND(material, PropertyInfo(Variant::OBJECT, "material", PROPERTY_HINT_RESOURCE_TYPE, "BaseMaterial3D,ShaderMaterial"))
-	PM_BIND(sides, PropertyInfo(Variant::INT, "sides", PROPERTY_HINT_ENUM, "Both sides,Left,Right,Centre line"))
+	PM_BIND(sides, PropertyInfo(Variant::INT, "sides", PROPERTY_HINT_ENUM, "Centre line:3,Both sides:0,Left:1,Right:2"))
 	PM_BIND(offset, PropertyInfo(Variant::FLOAT, "offset", PROPERTY_HINT_RANGE, "-20,50,0.01,or_less,or_greater,suffix:m"))
 	PM_BIND(height_offset, PropertyInfo(Variant::FLOAT, "height_offset", PROPERTY_HINT_RANGE, "-5,5,0.01,or_less,or_greater,suffix:m"))
 	PM_BIND(flip, PropertyInfo(Variant::BOOL, "flip"))
@@ -334,10 +335,24 @@ void TerrainPath::set_path_meshes(const Array &v) {
 	queue_path_meshes();
 }
 
+// Whether the path's width does anything to look at. Not on a path that is just a fence on its centre line.
+bool TerrainPath::shows_edges() const {
+	if (carve || mesh_type != 0 || path_mode == 1 || !center_textures.is_empty() || !shoulder_textures.is_empty() || !side_textures.is_empty() || uses_wetness() || get_profile().is_valid()) return true;
+	bool centred = false;
+	for (int i = 0; i < path_meshes.size(); i++) {
+		const Ref<ScatterPathMesh> r = path_meshes[i];
+		if (r.is_null() || !r->get_enabled()) continue;
+		if (r->get_sides() != 3) return true;
+		centred = true;
+	}
+	return !centred;
+}
+
 // Built once at the end of the frame, however many settings changed. No re-scatter: they don't touch the terrain.
 void TerrainPath::queue_path_meshes() {
 	if (path_meshes_queued || !is_inside_tree() || !is_node_ready() || !Engine::get_singleton()->is_editor_hint()) return;
 	path_meshes_queued = true;
+	update_gizmos(); // shows_edges() may have changed
 	call_deferred("rebuild_path_meshes");
 }
 

@@ -272,7 +272,7 @@ bool ScatterOutlineEditor::width_knob_world(Vector3 &r_world) const {
 	Vector3 w;
 	Vector2 nrm;
 	float width = 0.f;
-	if (!p || !p->point_frame(selected, w, nrm, width)) return false;
+	if (!p || !p->shows_edges() || !p->point_frame(selected, w, nrm, width)) return false;
 	r_world = Vector3(w.x - nrm.x * 0.5f * width, 0.f, w.z - nrm.y * 0.5f * width); // the right edge, as drawn
 	r_world.y = keeps_heights() ? w.y : draped_y(r_world.x, r_world.z, w.y);
 	return true;
@@ -1802,7 +1802,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 			}
 		}
 		PackedVector3Array l, r;
-		pth->get_draped_edges(1.f, l, r);
+		if (pth->shows_edges()) pth->get_draped_edges(1.f, l, r);
 		pen.open_line(std::vector<Vector3>(l.ptr(), l.ptr() + l.size()), Color(pc.r, pc.g, pc.b, 0.7f), 1.5f, false);
 		pen.open_line(std::vector<Vector3>(r.ptr(), r.ptr() + r.size()), Color(pc.r, pc.g, pc.b, 0.7f), 1.5f, false);
 		if (pth->has_bank_report()) { // P6: bank check: ticks where the water gets over (red) or close to (yellow) a bank
