@@ -459,6 +459,8 @@ private:
 	sc::DeltaStore sculpt_before; // what the areas before the paths add, for get_base_height
 	bool sculpt_before_valid = false;
 	uint64_t sculpt_live_id = 0; // the area being painted (updates wait until the stroke ends)
+	std::shared_ptr<SculptCache> sculpt_live; // what it is painted into: a window around it (or the area's own field)
+	size_t sculpt_live_done = 0; // its stamps that are in the terrain
 	std::set<std::pair<int, int>> sculpt_live_cells; // cells the running stroke changed
 	std::set<std::pair<int, int>> sculpt_live_regions; // regions it changed (collision and height range follow at its end)
 	Array added_regions; // regions sculpt areas added (Vector2i)
@@ -467,7 +469,7 @@ private:
 	std::vector<TerrainArea *> find_sculpts() const; // enabled, in scene-tree order
 	// What a run needs to know of a sculpt area, so its strokes can be worked out on a worker thread.
 	struct SculptDesc {
-		uint64_t area_id = 0, key = 0, fill_key = 0; // key: everything its result depends on besides the ground
+		uint64_t area_id = 0, key = 0, fill_key = 0, plain_key = 0; // key: everything its result depends on besides the ground
 		String name;
 		sc::SculptXform xf;
 		std::vector<std::shared_ptr<const sc::SculptStroke>> strokes; // in layer order, as the layers change them
@@ -481,8 +483,8 @@ private:
 		bool want_control = false, want_color = false, clip = true, respect_protect = false, after = false;
 		std::shared_ptr<SculptCache> cache;
 	};
-	SculptDesc sculpt_desc(TerrainArea *p_area, Snapshot &r_snap, Object *p_data);
-	static std::shared_ptr<SculptCache> ensure_sculpt(SculptDesc &r_desc, const Snapshot &p_snap);
+	SculptDesc sculpt_desc(TerrainArea *p_area, Snapshot &r_snap, Object *p_data, const sc::SculptRect *p_only = nullptr);
+	static std::shared_ptr<SculptCache> ensure_sculpt(SculptDesc &r_desc, const Snapshot &p_snap, bool p_window = false);
 	static float sculpt_weight(bool p_clip, bool p_respect_protect, const SculptCache &p_cache, size_t p_index, float p_x, float p_z, const std::vector<std::shared_ptr<const sc::Mask>> &p_protect);
 	static void build_sculpt(Snapshot &r_snap, std::vector<SculptDesc> &r_descs, bool p_after); // no nodes: may run on a worker thread
 	// The ground between snapshots (scatter_ground.cpp)
@@ -539,6 +541,10 @@ private:
 	std::set<uint64_t> mesh_paths; // paths whose meshes are rebuilt without a run, once their changes stop
 	float mesh_paths_timer = 0.f;
 	void sculpt_region_colors(Snapshot &r_snap, Object *p_data, int p_rx, int p_rz);
+	enum LiveState { LIVE_READY, LIVE_OUTSIDE, LIVE_WAIT };
+	bool sculpt_live_window(TerrainArea *p_area, const sc::SculptRect &p_rect, bool p_busy);
+	LiveState sculpt_live_ensure(TerrainArea *p_area, const sc::SculptRect &p_need, const sc::SculptStroke &p_stroke, size_t p_done, bool p_busy);
+	void own_changes(std::vector<const sc::DeltaStore *> &r_subtract, std::vector<const sc::PaintStore *> &r_unpaint);
 	void sculpt_live_write(TerrainArea *p_area, const sc::SculptRect &p_rect, const std::vector<float> &p_before, const std::vector<uint32_t> &p_control_before, const std::vector<uint32_t> &p_color_before);
 	void flush_controls(Object *p_terrain);
 	// heights, then paint, then the stack cascade
@@ -890,12 +896,12 @@ public:
 	const sc::PaintStore &terrain_color(); // E1
 	void _set_color_data(const PackedByteArray &p_data);
 	PackedByteArray _get_color_data() const;
-	// E1: painting a stroke into a sculpt area, live. begin: true when the area can be painted. stamps: applies the stamps
-	// from p_from on and shows them at once. end: the stroke was committed (p_keep, with its bytes' hash) or dropped.
+	// E1: painting a stroke into a sculpt area, live. begin: true when the area can be painted. stamps: applies the new ones
+	// of the stroke and shows them at once. end: the stroke was committed (p_keep, with its bytes' hash) or dropped.
 	bool sculpt_live_begin(TerrainArea *p_area, int p_tool);
-	void sculpt_live_stamps(TerrainArea *p_area, const sc::SculptStroke &p_stroke, size_t p_from);
-	void sculpt_live_layer_stamps(TerrainArea *p_area, const sc::SculptStroke &p_stroke, size_t p_from); // p_stroke as its layer applies it
-	void sculpt_live_end(TerrainArea *p_area, bool p_keep, uint64_t p_hash);
+	void sculpt_live_stamps(TerrainArea *p_area, const sc::SculptStroke &p_stroke, bool p_wait = false);
+	bool sculpt_live_layer_stamps(TerrainArea *p_area, const sc::SculptStroke &p_stroke, size_t p_from, bool p_busy); // p_stroke as its layer applies it
+	void sculpt_live_end(TerrainArea *p_area, bool p_keep, uint64_t p_hash, const sc::SculptStroke *p_stroke = nullptr);
 	bool is_sculpting() const { return sculpt_live_id != 0; }
 	// The strokes (and fill) of an area as one stored height stroke, for Collapse strokes. Empty when there is nothing.
 	PackedByteArray sculpt_collapse(TerrainArea *p_area);

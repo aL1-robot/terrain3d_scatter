@@ -25,6 +25,7 @@ std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_f
 // Terrain3D's height is the sum of your terrain and every delta, so a base worked out from it again differs by rounding.
 // Differences below this are not a change: the cached base and result are kept.
 static constexpr float BASE_TOLERANCE = 1e-3f;
+static constexpr double LIVE_WORK = 1.0e7; // strokes replayed under a new stroke while it starts: some tens of milliseconds
 static constexpr int64_t MAX_FIELD_VERTICES = 64000000;
 
 std::vector<TerrainArea *> TerrainScatter::find_sculpts() const {
@@ -107,7 +108,8 @@ void TerrainScatter::sculpt_region_colors(Snapshot &r_snap, Object *p_data, int 
 	}
 }
 
-TerrainScatter::SculptDesc TerrainScatter::sculpt_desc(TerrainArea *p_area, Snapshot &r_snap, Object *p_data) {
+// p_only: the colour map is only needed there.
+TerrainScatter::SculptDesc TerrainScatter::sculpt_desc(TerrainArea *p_area, Snapshot &r_snap, Object *p_data, const sc::SculptRect *p_only) {
 	SculptDesc d;
 	const float vs = r_snap.vertex_spacing;
 	d.area_id = p_area->get_instance_id();
@@ -147,9 +149,6 @@ TerrainScatter::SculptDesc TerrainScatter::sculpt_desc(TerrainArea *p_area, Snap
 	d.fill.tool = FILL_TOOLS[p_area->get_fill_tool()];
 	uint64_t key = hash_value(1469598103934665603ull, d.xf);
 	key = hash_value(key, vs);
-	if (d.want_control) {
-		for (float v : { (float)d.shade.on, d.shade.slope, d.shade.reduction, (float)d.shade.base, (float)d.shade.over }) key = hash_value(key, v);
-	}
 	if (d.fill.tool >= 0) {
 		sc::SculptFill &fill = d.fill;
 		fill.height = p_area->get_fill_height();
@@ -171,6 +170,10 @@ TerrainScatter::SculptDesc TerrainScatter::sculpt_desc(TerrainArea *p_area, Snap
 		key = hash_bytes(key, d.poly.ptr(), (size_t)d.poly.size() * sizeof(Vector2));
 		key = hash_value(key, d.clip ? 0.f : d.feather);
 	}
+	d.plain_key = key;
+	if (d.want_control) {
+		for (float v : { (float)d.shade.on, d.shade.slope, d.shade.reduction, (float)d.shade.base, (float)d.shade.over }) key = hash_value(key, v);
+	}
 	d.fill_key = key;
 	sc::Hasher all;
 	all.word(key);
@@ -180,17 +183,21 @@ TerrainScatter::SculptDesc TerrainScatter::sculpt_desc(TerrainArea *p_area, Snap
 	all.f(d.feather);
 	all.f(d.amount);
 	d.key = all.h;
-	if (d.want_color && !d.rect.empty()) {
+	const sc::SculptRect &cr = p_only ? *p_only : d.rect;
+	if (d.want_color && !cr.empty()) {
 		const int rs = r_snap.region_size;
-		for (int rz = sc::TerrainView::floor_div(d.rect.z0, rs); rz <= sc::TerrainView::floor_div(d.rect.z1 - 1, rs); rz++)
-			for (int rx = sc::TerrainView::floor_div(d.rect.x0, rs); rx <= sc::TerrainView::floor_div(d.rect.x1 - 1, rs); rx++)
+		for (int rz = sc::TerrainView::floor_div(cr.z0, rs); rz <= sc::TerrainView::floor_div(cr.z1 - 1, rs); rz++)
+			for (int rx = sc::TerrainView::floor_div(cr.x0, rs); rx <= sc::TerrainView::floor_div(cr.x1 - 1, rs); rx++)
 				if (r_snap.terrain.regions.count(sc::TerrainView::key(rx, rz))) sculpt_region_colors(r_snap, p_data, rx, rz);
 	}
 	return d;
 }
 
-std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(SculptDesc &r_desc, const Snapshot &p_snap) {
-	if (r_desc.cache && r_desc.cache->live) return r_desc.cache; // a stroke is in it: leave it alone
+// p_window: only r_desc.rect of it, as a new cache; r_desc.cache is read and left as it is. Null when that part can't be
+// worked out on its own.
+std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(SculptDesc &r_desc, const Snapshot &p_snap, bool p_window) {
+	if (!p_window && r_desc.cache && r_desc.cache->live) return r_desc.cache; // a stroke is in it: leave it alone
+	const std::shared_ptr<const SculptCache> from = r_desc.cache; // what it can take over
 	const float vs = p_snap.vertex_spacing;
 	const auto &strokes = r_desc.strokes;
 	const PackedVector2Array &poly = r_desc.poly;
@@ -200,7 +207,7 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(SculptDesc &r_desc, c
 		r_desc.cache.reset();
 		return nullptr;
 	}
-	std::shared_ptr<SculptCache> cache = r_desc.cache;
+	std::shared_ptr<SculptCache> cache = p_window ? nullptr : r_desc.cache;
 	if (cache && cache->valid && cache->field.vs == vs && cache->field.rect.contains(rect)) rect = cache->field.rect; // no churn
 	if ((int64_t)(rect.x1 - rect.x0) * (rect.z1 - rect.z0) > MAX_FIELD_VERTICES) {
 		UtilityFunctions::push_warning("TerrainArea '", r_desc.name, "': its strokes and outline span too large an area to paint. Use several areas.");
@@ -296,7 +303,7 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(SculptDesc &r_desc, c
 	wkey = hash_value(wkey, vs);
 	if (!cache) {
 		cache = std::make_shared<SculptCache>();
-		r_desc.cache = cache;
+		if (!p_window) r_desc.cache = cache;
 	}
 	cache->under = std::move(under);
 	if (cache->weight_key != wkey || cache->weight.size() != n) {
@@ -304,14 +311,22 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(SculptDesc &r_desc, c
 		cache->weight_key = wkey;
 	}
 	if (!same) {
+		f.reset();
+		// another rect, or texture / colour strokes new to it: what its strokes made of the same ground is taken over, not replayed
+		const bool carried = from && from->valid && (from->key == key || (from->plain_key == r_desc.plain_key && (!want_control || from->field.control.empty()))) &&
+				from->hashes.size() <= hashes.size() && std::equal(from->hashes.begin(), from->hashes.end(), hashes.begin()) && f.carry(from->field, BASE_TOLERANCE, &par);
+		const sc::SculptFill &fill = r_desc.fill;
+		const bool whole = fill.tool == sc::SCULPT_SMOOTH || (fill.tool == sc::SCULPT_SLOPE && std::fabs(fill.ax - fill.cx) < 1e-4f && std::fabs(fill.az - fill.cz) < 1e-4f);
+		if (p_window && !carried && whole) return nullptr; // these fills look at the whole outline
+		const std::vector<uint64_t> done = carried ? from->hashes : std::vector<uint64_t>();
 		cache->field = std::move(f);
-		cache->field.reset();
-		cache->hashes.clear();
+		cache->hashes = done;
 		cache->key = key;
+		cache->plain_key = r_desc.plain_key;
 		const sc::SculptField &cf = cache->field;
 		const std::vector<float> &wt = cache->weight;
 		const bool clip = r_desc.clip; // clipped areas get their soft edge at the end
-		cache->field.fill(r_desc.fill, [&](float x, float z) {
+		if (!carried) cache->field.fill(fill, [&](float x, float z) {
 			const float v = wt[cf.index((int)std::lround(x / vs), (int)std::lround(z / vs))];
 			return clip ? (v > 0.f ? 1.f : 0.f) : v;
 		});
@@ -563,81 +578,152 @@ bool TerrainScatter::sculpt_live_begin(TerrainArea *p_area, int p_tool) {
 	const std::set<std::pair<int, int>> cells = cells_of(b);
 	drop_stale_batch_cells(cells);
 	if (batch) dirty.insert(cells.begin(), cells.end());
-	const float vs = (float)(double)terrain->call("get_vertex_spacing");
-	sc::SculptRect r;
-	r.x0 = (int)std::floor(b.position.x / vs) - 32;
-	r.z0 = (int)std::floor(b.position.z / vs) - 32;
-	r.x1 = (int)std::ceil((b.position.x + b.size.x) / vs) + 32;
-	r.z1 = (int)std::ceil((b.position.z + b.size.z) / vs) + 32;
-	p_area->sculpt_reserve = r;
+	for (TerrainArea *v : find_volumes())
+		if (!v->load_strokes_file()) return false; // build_snapshot says why
 	p_area->sculpt_reserve_control = sc::sculpt_is_control(p_tool);
 	p_area->sculpt_reserve_color = sc::sculpt_is_color(p_tool);
-	if (!build_snapshot(true) || !p_area->sculpt_cache || !p_area->sculpt_cache->valid) {
-		p_area->sculpt_reserve = sc::SculptRect();
-		return false;
-	}
-	p_area->sculpt_cache->live = true;
+	sculpt_live.reset(); // made at the first stamp, around it
+	sculpt_live_done = 0;
 	sculpt_live_id = p_area->get_instance_id();
 	sculpt_live_cells.clear();
 	sculpt_live_regions.clear();
 	return true;
 }
 
-// The stroke being painted, as its layer will apply it (stamps repeated, strength scaled), so what you see while
-// painting is what stays.
-void TerrainScatter::sculpt_live_stamps(TerrainArea *p_area, const sc::SculptStroke &p_raw, size_t p_raw_from) {
-	int n = 1;
-	float k = 1.f;
-	if (!p_area || !p_area->get_layer_effect(p_raw.layer, n, k)) return; // its layer is off: begin_stroke refuses that
-	if (n == 1 && k == 1.f) {
-		sculpt_live_layer_stamps(p_area, p_raw, p_raw_from);
-		return;
+// p_rect of the area as it is now, for a stroke to be painted into: from the area's field where that is up to date, else
+// worked out there. Nothing else is (no other ground, no paths, no plants), so a stroke starts at once on any area.
+// p_busy: the fields are being worked on in the background, so they are not read; false when it would take long without.
+bool TerrainScatter::sculpt_live_window(TerrainArea *p_area, const sc::SculptRect &p_rect, bool p_busy) {
+	if (p_area->get_apply_order() == 1) return false; // it starts from the paths' ground
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	if (!data) return false;
+	Snapshot snap;
+	snap.region_size = snap.terrain.region_size = (int)(int64_t)terrain->call("get_region_size");
+	snap.vertex_spacing = snap.terrain.vertex_spacing = (float)(double)terrain->call("get_vertex_spacing");
+	snap.protect = collect_protect_masks(terrain);
+	std::vector<const sc::DeltaStore *> subtract;
+	std::vector<const sc::PaintStore *> unpaint;
+	own_changes(subtract, unpaint);
+	refresh_ground(data, snap.region_size, subtract, unpaint);
+	use_ground(snap, false);
+	auto apart = [&](const sc::SculptRect &o) { return o.empty() || o.x0 >= p_rect.x1 || o.x1 <= p_rect.x0 || o.z0 >= p_rect.z1 || o.z1 <= p_rect.z0; };
+	double work = 0.0; // vertices the strokes go over
+	for (TerrainArea *v : find_sculpts()) { // the areas before it lie under it
+		if (v->get_apply_order() == 1) continue;
+		std::vector<SculptDesc> d{ sculpt_desc(v, snap, data, &p_rect) };
+		if (v != p_area && apart(d[0].rect)) continue;
+		d[0].rect = p_rect;
+		if (p_busy) {
+			d[0].cache.reset();
+			for (const auto &s : d[0].strokes) {
+				if (s->tool == sc::SCULPT_RASTER) work += (double)(p_rect.x1 - p_rect.x0) * (p_rect.z1 - p_rect.z0);
+				for (const sc::SculptStamp &st : s->stamps) {
+					sc::SculptRect o = sc::sculpt_stamp_rect(*s, st, d[0].xf, snap.vertex_spacing);
+					if (apart(o)) continue;
+					work += (double)(std::min(o.x1, p_rect.x1) - std::max(o.x0, p_rect.x0)) * (std::min(o.z1, p_rect.z1) - std::max(o.z0, p_rect.z0));
+				}
+			}
+			if (work > LIVE_WORK) return false;
+		}
+		const std::shared_ptr<SculptCache> c = ensure_sculpt(d[0], snap, true);
+		if (!c) return false;
+		c->live = true; // build_sculpt takes it as it is
+		if (v == p_area) {
+			sculpt_live = c;
+			return true;
+		}
+		d[0].cache = c;
+		build_sculpt(snap, d, false);
 	}
-	sculpt_live_layer_stamps(p_area, sc::sculpt_effective(p_raw, n, k), p_raw_from * (size_t)n);
+	return false;
 }
 
-void TerrainScatter::sculpt_live_layer_stamps(TerrainArea *p_area, const sc::SculptStroke &p_stroke, size_t p_from) {
-	if (!p_area || p_area->get_instance_id() != sculpt_live_id || p_from >= p_stroke.stamps.size()) return;
-	SculptCache *cache = p_area->sculpt_cache.get();
+// Makes sure p_need is in the field the stroke is painted into. p_stroke: its stamps so far are kept. LIVE_WAIT: not before
+// the background work is done (p_busy).
+TerrainScatter::LiveState TerrainScatter::sculpt_live_ensure(TerrainArea *p_area, const sc::SculptRect &p_need, const sc::SculptStroke &p_stroke, size_t p_done, bool p_busy) {
+	const float vs = (float)(double)get_terrain()->call("get_vertex_spacing");
+	const AABB b = p_area->get_bounds();
+	sc::SculptRect outline;
+	outline.x0 = (int)std::floor(b.position.x / vs) - 32;
+	outline.z0 = (int)std::floor(b.position.z / vs) - 32;
+	outline.x1 = (int)std::ceil((b.position.x + b.size.x) / vs) + 32;
+	outline.z1 = (int)std::ceil((b.position.z + b.size.z) / vs) + 32;
+	auto clip = [&](sc::SculptRect &r) {
+		if (!p_area->get_clip_to_outline()) return;
+		r.x0 = std::max(r.x0, outline.x0); r.z0 = std::max(r.z0, outline.z0);
+		r.x1 = std::min(r.x1, outline.x1); r.z1 = std::min(r.z1, outline.z1);
+	};
+	sc::SculptRect need = p_need;
+	clip(need);
+	if (need.empty()) return LIVE_OUTSIDE;
+	std::shared_ptr<SculptCache> old = sculpt_live;
+	if (old && old->valid && old->field.rect.contains(need)) return LIVE_READY;
+	sc::SculptRect rect = need;
+	if (old) rect.add(old->field.rect);
+	const int pad = std::max(32, std::max(rect.x1 - rect.x0, rect.z1 - rect.z0) / 4); // in growing steps: a long stroke does so a few times
+	rect.x0 -= pad; rect.z0 -= pad;
+	rect.x1 += pad; rect.z1 += pad;
+	clip(rect);
+	if (old && old == p_area->sculpt_cache) { // the area's own field: rebuilt with the stroke in it
+		old->live = old->valid = false;
+		old.reset();
+	}
+	if (!sculpt_live_window(p_area, rect, p_busy)) { // the long way: everything, into the area's own field
+		if (p_busy) return LIVE_WAIT;
+		sculpt_live.reset();
+		rect.add(outline);
+		p_area->sculpt_reserve = rect;
+		if (!build_snapshot(true) || !p_area->sculpt_cache || !p_area->sculpt_cache->valid) return LIVE_OUTSIDE;
+		sculpt_live = p_area->sculpt_cache;
+		sculpt_live->live = true;
+	}
+	static const sc::ParallelFor par = scatter_parallel;
+	if (p_done > 0 && !(old && sculpt_live->field.carry(old->field, BASE_TOLERANCE, &par))) { // (new regions: other ground)
+		sc::SculptStroke sofar = p_stroke;
+		sofar.stamps.resize(p_done);
+		sculpt_live->field.apply(sofar, 0, p_area->get_sculpt_xform(), *SculptBrushes::get(String::utf8(p_stroke.brush.c_str())), &par); // already in the terrain
+	}
+	return LIVE_READY;
+}
+
+// The stamps of the stroke being painted that are not in the terrain yet, as its layer will apply them (stamps repeated,
+// strength scaled), so what you see while painting is what stays. While the paint areas are being worked out in the
+// background and it takes long to do without their fields, the stamps follow at a later call (one comes every frame) or p_wait.
+void TerrainScatter::sculpt_live_stamps(TerrainArea *p_area, const sc::SculptStroke &p_raw, bool p_wait) {
+	if (!p_area || p_area->get_instance_id() != sculpt_live_id || sculpt_live_done >= p_raw.stamps.size() || !get_terrain()) return;
+	const bool busy = ground_job && ground_job->group < 0 && !p_wait && !ground_job_done();
+	if (ground_job && ground_job->group < 0 && !busy) finish_ground_job();
+	int n = 1;
+	float k = 1.f;
+	if (!p_area->get_layer_effect(p_raw.layer, n, k)) return; // its layer is off: begin_stroke refuses that
+	const size_t from = sculpt_live_done;
+	const bool done = n == 1 && k == 1.f ? sculpt_live_layer_stamps(p_area, p_raw, from, busy) : sculpt_live_layer_stamps(p_area, sc::sculpt_effective(p_raw, n, k), from * (size_t)n, busy);
+	if (done) sculpt_live_done = p_raw.stamps.size();
+}
+
+// False: later (see LIVE_WAIT).
+bool TerrainScatter::sculpt_live_layer_stamps(TerrainArea *p_area, const sc::SculptStroke &p_stroke, size_t p_from, bool p_busy) {
+	const float vs = (float)(double)get_terrain()->call("get_vertex_spacing");
 	const sc::SculptXform xf = p_area->get_sculpt_xform();
 	const std::shared_ptr<const sc::Brush> brush = SculptBrushes::get(String::utf8(p_stroke.brush.c_str()));
 	sc::SculptRect need;
-	for (size_t i = p_from; i < p_stroke.stamps.size(); i++) need.add(sc::sculpt_stamp_rect(p_stroke, p_stroke.stamps[i], xf, cache->field.vs));
+	for (size_t i = p_from; i < p_stroke.stamps.size(); i++) need.add(sc::sculpt_stamp_rect(p_stroke, p_stroke.stamps[i], xf, vs));
 	if (p_area->get_add_regions()) {
-		const float vs = cache->field.vs;
 		if (sculpt_add_regions(AABB(Vector3(need.x0 * vs, 0, need.z0 * vs), Vector3((need.x1 - need.x0) * vs, 1, (need.z1 - need.z0) * vs))) > 0) {
-			cache->valid = false; // new ground
+			if (sculpt_live) sculpt_live->valid = false; // new ground
 			// sculpt_add_regions leaves the update to its caller, and add_needed_regions won't do it later (they aren't
 			// missing any more): without it the new regions have no height / control / colour layer on the GPU and
 			// show as flat, black, mirror-wet ground until some other full update
 			if (Object *data = get_data(get_terrain())) data->call("update_maps", 3 /* TYPE_MAX */, true, false);
 		}
 	}
-	if (!cache->valid || (!cache->field.rect.contains(need) && !p_area->get_clip_to_outline())) { // larger field: rebuilt, then the stroke so far again
-		sc::SculptRect grow = cache->field.rect;
-		sc::SculptRect more = need;
-		const int pad = std::max(32, (need.x1 - need.x0));
-		more.x0 -= pad; more.z0 -= pad;
-		more.x1 += pad; more.z1 += pad;
-		grow.add(more);
-		p_area->sculpt_reserve = grow;
-		cache->live = false;
-		cache->valid = false;
-		const bool ok = build_snapshot(true) != nullptr && p_area->sculpt_cache && p_area->sculpt_cache->valid;
-		cache = p_area->sculpt_cache.get();
-		if (!ok || !cache) {
-			sculpt_live_end(p_area, false, 0);
-			return;
-		}
-		cache->live = true;
-		sc::SculptStroke sofar = p_stroke;
-		sofar.stamps.resize(p_from);
-		cache->field.apply(sofar, 0, xf, *brush); // already in the terrain
-	}
-	sc::SculptField &f = cache->field;
+	const LiveState state = sculpt_live_ensure(p_area, need, p_stroke, p_from, p_busy);
+	if (state != LIVE_READY) return state == LIVE_OUTSIDE;
+	sc::SculptField &f = sculpt_live->field;
 	need.x0 = std::max(need.x0, f.rect.x0); need.z0 = std::max(need.z0, f.rect.z0);
 	need.x1 = std::min(need.x1, f.rect.x1); need.z1 = std::min(need.z1, f.rect.z1);
-	if (need.empty()) return;
+	if (need.empty()) return true;
 	const int w = need.x1 - need.x0, h = need.z1 - need.z0;
 	std::vector<float> before((size_t)w * h);
 	std::vector<uint32_t> ctl, col;
@@ -651,6 +737,7 @@ void TerrainScatter::sculpt_live_layer_stamps(TerrainArea *p_area, const sc::Scu
 	}
 	f.apply(p_stroke, p_from, xf, *brush);
 	sculpt_live_write(p_area, need, before, ctl, col);
+	return true;
 }
 
 // Shows what changed in p_rect at once. Heights: the difference goes into the terrain and this node's delta alike, so the
@@ -659,7 +746,7 @@ void TerrainScatter::sculpt_live_write(TerrainArea *p_area, const sc::SculptRect
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
 	if (!data) return;
-	const SculptCache &cache = *p_area->sculpt_cache;
+	const SculptCache &cache = *sculpt_live;
 	const sc::SculptField &f = cache.field;
 	const int N = sc::DeltaStore::N, rs = (int)(int64_t)terrain->call("get_region_size");
 	const float amount = p_area->get_amount(), vs = f.vs;
@@ -746,18 +833,21 @@ void TerrainScatter::sculpt_live_write(TerrainArea *p_area, const sc::SculptRect
 	}
 }
 
-void TerrainScatter::sculpt_live_end(TerrainArea *p_area, bool p_keep, uint64_t p_hash) {
+// p_stroke: all of it, when it stays.
+void TerrainScatter::sculpt_live_end(TerrainArea *p_area, bool p_keep, uint64_t p_hash, const sc::SculptStroke *p_stroke) {
 	if (!sculpt_live_id) return;
+	if (p_keep && p_stroke) sculpt_live_stamps(p_area, *p_stroke, !auto_update || paused); // (else the update after it shows what is missing)
 	if (p_area) {
 		p_area->sculpt_reserve = sc::SculptRect();
 		p_area->sculpt_reserve_control = p_area->sculpt_reserve_color = false;
-		if (p_area->sculpt_cache) {
+		if (sculpt_live && sculpt_live == p_area->sculpt_cache) { // (a window of it is just dropped: the update adds the stroke)
 			p_area->sculpt_cache->live = false;
 			if (p_keep && p_area->sculpt_cache->valid) p_area->sculpt_cache->hashes.push_back(p_hash); // already in the field
 			else p_area->sculpt_cache->valid = false;
 		}
 	}
 	sculpt_live_id = 0;
+	sculpt_live.reset();
 	Object *terrain = get_terrain();
 	finish_heights(terrain, sculpt_live_regions);
 	sculpt_live_regions.clear();

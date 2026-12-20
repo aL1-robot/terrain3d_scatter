@@ -115,7 +115,7 @@ struct SculptCache {
 	std::vector<float> weight; // per vertex: 1 inside the outline, fading over `feather`, 0 outside
 	std::vector<uint32_t> under; // after paths: the control words without the paths' paint (empty = no path paints here)
 	std::vector<uint64_t> hashes; // strokes already applied to the field
-	uint64_t key = 0, weight_key = 0;
+	uint64_t key = 0, plain_key = 0, weight_key = 0; // plain_key: without the autoshader, which only texture strokes look at
 	bool valid = false;
 	bool live = false; // a stroke is being painted into it right now
 };

@@ -276,7 +276,7 @@ bool ScatterSculptEditor::begin_stroke(const Vector3 &p_hit, bool p_invert, bool
 	stroke_angle = 0.f;
 	last_hit = on;
 	add_stamp(on);
-	ts->sculpt_live_stamps(a, stroke, 0);
+	ts->sculpt_live_stamps(a, stroke);
 	return true;
 }
 
@@ -302,12 +302,11 @@ void ScatterSculptEditor::stamp_to(const Vector3 &p_hit) {
 	const int n = std::min(400, (int)(len / step));
 	if (n <= 0) return;
 	stroke_angle = std::atan2(d.z, d.x);
-	const size_t from = stroke.stamps.size();
 	for (int i = 1; i <= n; i++) add_stamp(last_hit + d * (step * i / len));
 	last_hit += d * (std::min(1.f, step * n / len));
 	if (n == 400) last_hit = p_hit; // a jump across the map is not a line of thousands of stamps
 	hold = 0.f;
-	ts->sculpt_live_stamps(a, stroke, from);
+	ts->sculpt_live_stamps(a, stroke);
 }
 
 void ScatterSculptEditor::end_stroke(bool p_keep) {
@@ -325,7 +324,7 @@ void ScatterSculptEditor::end_stroke(bool p_keep) {
 		const int n = std::min(2000, std::max(1, (int)std::ceil(d.length() / step)));
 		stroke_angle = std::atan2(d.z, d.x);
 		for (int i = 0; i <= n; i++) add_stamp(settings.slope_a + d * ((float)i / n));
-		ts->sculpt_live_stamps(a, stroke, 0);
+		ts->sculpt_live_stamps(a, stroke);
 	}
 	if (!painting) return;
 	painting = false;
@@ -339,7 +338,7 @@ void ScatterSculptEditor::end_stroke(bool p_keep) {
 		ts = pl ? pl->get_target() : nullptr;
 	}
 	const uint64_t hash = sc::sculpt_hash(raw.data(), raw.size());
-	if (ts) ts->sculpt_live_end(a, keep, a ? a->effective_stroke_hash(hash, stroke.layer) : hash); // as the area will key it
+	if (ts) ts->sculpt_live_end(a, keep, a ? a->effective_stroke_hash(hash, stroke.layer) : hash, &stroke); // as the area will key it
 	if (keep) {
 		PackedByteArray bytes;
 		bytes.resize((int64_t)raw.size());
@@ -377,13 +376,14 @@ void ScatterSculptEditor::tick(double p_delta) {
 		if (!get_area()) end_stroke(false);
 		return;
 	}
+	if (TerrainScatter *ts = scatter()) ts->sculpt_live_stamps(get_area(), stroke); // any that had to wait
 	// holding still: these tools keep building up
 	if (stroke.tool == sc::SCULPT_SLOPE || stroke.tool == sc::SCULPT_PAINT || stroke.tool == sc::SCULPT_HOLES || stroke.tool == sc::SCULPT_NAVIGATION || stroke.tool == sc::SCULPT_AUTOSHADER) return;
 	hold += (float)p_delta;
 	if (hold < CLICK_TIME + HOLD_STEP) return;
 	hold -= HOLD_STEP;
 	add_stamp(last_hit);
-	if (TerrainScatter *ts = scatter()) ts->sculpt_live_stamps(get_area(), stroke, stroke.stamps.size() - 1);
+	if (TerrainScatter *ts = scatter()) ts->sculpt_live_stamps(get_area(), stroke);
 	redraw();
 }
 

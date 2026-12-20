@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -375,6 +376,40 @@ struct SculptField {
 		cur = base;
 		control = control_base;
 		color = color_base;
+	}
+
+	// Takes over what p_from made of the ground both cover. Right when no stroke of p_from reaches outside its rect, as the
+	// rest of this field then is the ground itself. False (nothing changed): that ground is not the same. After reset().
+	bool carry(const SculptField &p_from, float p_tolerance, const ParallelFor *p_par = nullptr) {
+		if (p_from.vs != vs) return false;
+		SculptRect r = p_from.rect;
+		clip(r);
+		if (r.empty()) return true;
+		const bool ctl = !control.empty() && !p_from.control.empty(), col = !color.empty() && !p_from.color.empty();
+		const size_t len = (size_t)(r.x1 - r.x0);
+		std::atomic<bool> same(true);
+		rows(r.z0, r.z1, (int)len, p_par, [&](int za, int zb) {
+			for (int z = za; z < zb && same.load(std::memory_order_relaxed); z++) {
+				const size_t a = index(r.x0, z), b = p_from.index(r.x0, z);
+				bool ok = (!ctl || std::memcmp(&control_base[a], &p_from.control_base[b], len * 4) == 0) && (!col || std::memcmp(&color_base[a], &p_from.color_base[b], len * 4) == 0);
+				for (size_t k = 0; ok && k < len; k++) {
+					const float x = base[a + k], y = p_from.base[b + k];
+					ok = std::fabs(x - y) <= p_tolerance || (std::isnan(x) && std::isnan(y));
+				}
+				if (!ok) same.store(false, std::memory_order_relaxed);
+			}
+		});
+		if (!same.load()) return false;
+		rows(r.z0, r.z1, (int)len, p_par, [&](int za, int zb) {
+			for (int z = za; z < zb; z++) {
+				const size_t a = index(r.x0, z), b = p_from.index(r.x0, z);
+				std::memcpy(&base[a], &p_from.base[b], len * 4);
+				std::memcpy(&cur[a], &p_from.cur[b], len * 4);
+				if (ctl) std::memcpy(&control[a], &p_from.control[b], len * 4);
+				if (col) std::memcpy(&color[a], &p_from.color[b], len * 4);
+			}
+		});
+		return true;
 	}
 
 	// p_rows(z0, z1) over bands of rows; on several threads when there is enough to do (no row may depend on another)

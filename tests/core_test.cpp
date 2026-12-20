@@ -1813,6 +1813,39 @@ int main() {
 			CHECK(std::memcmp(fa.cur.data(), fb.cur.data(), fa.cur.size() * 4) == 0 && fa.control == fb.control && fa.color == fb.color && fa.cur != fa.base && fa.control != fa.control_base,
 					"strokes in parallel bands: the same bits as one row after the other");
 		}
+		{ // carry: a field taken over into a larger one, or a window of it, then painted on = all strokes replayed there
+			auto field = [&](int x0, int z0, int x1, int z1, bool words) {
+				SculptField f;
+				SculptRect r; r.x0 = x0; r.z0 = z0; r.x1 = x1; r.z1 = z1;
+				f.setup(r, 1.f);
+				for (int z = z0; z < z1; z++) for (int x = x0; x < x1; x++) f.base.push_back(4.f + 0.9f * std::sin(x * 0.31f) * std::cos(z * 0.23f));
+				if (words) f.control_base.assign(f.base.size(), 1u);
+				f.auto_on = true;
+				f.reset();
+				return f;
+			};
+			SculptStroke q1 = stroke(SCULPT_RAISE, 16.f, 0.8f), q2 = stroke(SCULPT_SMOOTH, 18.f, 1.f), q3 = stroke(SCULPT_SPRAY, 14.f, 1.f), q4 = stroke(SCULPT_SMOOTH, 15.f, 1.f);
+			q3.texture = 5;
+			for (int k = 0; k < 9; k++) { q1.stamps.push_back({ 60.f + 3 * k, 60.f, 0.3f * k }); q2.stamps.push_back({ 62.f + 3 * k, 63.f, 0.2f * k }); q3.stamps.push_back({ 70.f, 55.f + 2 * k, 0.f }); q4.stamps.push_back({ 80.f + 4 * k, 66.f, 0.f }); }
+			SculptRect tight = sculpt_stroke_rect(q1, id, 1.f);
+			tight.add(sculpt_stroke_rect(q2, id, 1.f));
+			SculptField small = field(tight.x0, tight.z0, tight.x1, tight.z1, false); // no texture strokes yet
+			small.apply(q1, 0, id, *flat); small.apply(q2, 0, id, *flat);
+			SculptField grown = field(0, 0, 160, 140, true), replayed = grown;
+			const bool ok = grown.carry(small, 1e-3f);
+			for (const SculptStroke *q : { &q1, &q2, &q3, &q4 }) replayed.apply(*q, 0, id, *flat);
+			grown.apply(q3, 0, id, *flat); grown.apply(q4, 0, id, *flat);
+			CHECK(ok && grown.cur == replayed.cur && grown.control == replayed.control && grown.cur != grown.base, "a paint field grown without replaying its strokes: the same bits as replaying them");
+			SculptField win = field(70, 50, 100, 80, true);
+			bool same = win.carry(replayed, 1e-3f);
+			for (int z = 50; z < 80; z++) for (int x = 70; x < 100; x++) same = same && win.cur[win.index(x, z)] == replayed.cur[replayed.index(x, z)] && win.control[win.index(x, z)] == replayed.control[replayed.index(x, z)];
+			CHECK(same, "a window of a paint field holds what the field holds there");
+			SculptField other = field(70, 50, 100, 80, true);
+			other.base[40] += 0.5f;
+			other.reset();
+			const std::vector<float> was = other.cur;
+			CHECK(!other.carry(replayed, 1e-3f) && other.cur == was, "a paint field is not taken over where the ground is another");
+		}
 		{ // sculpt_change_reach: ground changed in a corner of the strokes -> nothing outside the rect it gives may differ
 			std::vector<std::shared_ptr<const SculptStroke>> all;
 			auto keep = [&](SculptStroke q) { all.push_back(std::make_shared<const SculptStroke>(std::move(q))); };

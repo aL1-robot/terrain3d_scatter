@@ -2270,6 +2270,23 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 	}
 }
 
+// The changes to take off Terrain3D's maps to get this node's starting ground: its own and the later nodes' (F1, D2).
+void TerrainScatter::own_changes(std::vector<const sc::DeltaStore *> &r_subtract, std::vector<const sc::PaintStore *> &r_unpaint) {
+	const std::vector<TerrainScatter *> st = get_stack();
+	bool mine = st.empty();
+	for (TerrainScatter *ts : st) {
+		if (ts == this) mine = true;
+		if (mine) {
+			const sc::DeltaStore &d = ts->terrain_delta();
+			if (!d.empty()) r_subtract.push_back(&d);
+			const sc::PaintStore &pp = ts->terrain_paint();
+			if (!pp.empty()) r_unpaint.push_back(&pp);
+		}
+	}
+	if (st.empty() && !terrain_delta().empty()) r_subtract.push_back(&delta);
+	if (st.empty() && !terrain_paint().empty()) r_unpaint.push_back(&paint);
+}
+
 std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_with_terrain, bool p_async) {
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
@@ -2448,21 +2465,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		// stack (your terrain + the changes of the nodes before it).
 		std::vector<const sc::DeltaStore *> subtract;
 		std::vector<const sc::PaintStore *> unpaint; // D2: the same for paint (filters see your painting, not the plugin's)
-		{
-			const std::vector<TerrainScatter *> st = get_stack();
-			bool mine = st.empty();
-			for (TerrainScatter *ts : st) {
-				if (ts == this) mine = true;
-				if (mine) {
-					const sc::DeltaStore &d = ts->terrain_delta();
-					if (!d.empty()) subtract.push_back(&d);
-					const sc::PaintStore &pp = ts->terrain_paint();
-					if (!pp.empty()) unpaint.push_back(&pp);
-				}
-			}
-			if (st.empty() && !terrain_delta().empty()) subtract.push_back(&delta);
-			if (st.empty() && !terrain_paint().empty()) unpaint.push_back(&paint);
-		}
+		own_changes(subtract, unpaint);
 		// D3: this node's paths are carved into the copy below, so its objects stand on the carved terrain
 		std::vector<TerrainPath *> own_paths;
 		if (terrain_changes_seen()) {
