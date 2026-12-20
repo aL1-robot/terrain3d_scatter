@@ -20,6 +20,7 @@
 #include "../src/core/river_curtain.h"
 #include "../src/core/terrain_displacement_math.h"
 #include "../src/core/texture_rules.h"
+#include "../src/core/path_mesh.h"
 #include <array>
 #include <map>
 #include <chrono>
@@ -4442,6 +4443,129 @@ int main() {
 		rule_live_mask(ctrl.data(), rules.data(), hh.data(), 4, 0, 0, 1.f, [](float x, float) { return x >= 3.f ? 1.f : 0.f; }, out.data());
 		CHECK(out[0] == 255 && out[1] == 255 && out[2] == 0 && out[3] == 0 && out[4] == 0 && out[5] == 0 && out[7] == 0 && out[6] == 255,
 				"live rules: they draw on autoshaded and baked pixels, not on paint, holes, missing ground or protect areas");
+	}
+
+	// ---- meshes bent along a path (path_mesh.h)
+	{
+		using namespace sc::bent;
+		// a closed box 4 m long (x), 1 m high, 0.2 m thick, with UV.x = x / 4 as extra
+		Surf box;
+		box.stride = 1;
+		auto quad = [&](std::array<float, 3> a, std::array<float, 3> b, std::array<float, 3> c, std::array<float, 3> d, std::array<float, 3> n) {
+			const int at = box.count();
+			for (const auto &v : { a, b, c, d }) {
+				box.pos.insert(box.pos.end(), v.begin(), v.end());
+				box.nrm.insert(box.nrm.end(), n.begin(), n.end());
+				box.extra.push_back(v[0] / 4.f);
+			}
+			for (int i : { 0, 1, 2, 0, 2, 3 }) box.idx.push_back(at + i);
+		};
+		const float X = 4.f, Y = 1.f, Z = 0.1f; // (counter-clockwise seen from outside)
+		quad({ 0, 0, Z }, { X, 0, Z }, { X, Y, Z }, { 0, Y, Z }, { 0, 0, 1 });
+		quad({ X, 0, -Z }, { 0, 0, -Z }, { 0, Y, -Z }, { X, Y, -Z }, { 0, 0, -1 });
+		quad({ 0, Y, Z }, { X, Y, Z }, { X, Y, -Z }, { 0, Y, -Z }, { 0, 1, 0 });
+		quad({ 0, 0, -Z }, { X, 0, -Z }, { X, 0, Z }, { 0, 0, Z }, { 0, -1, 0 });
+		quad({ X, 0, Z }, { X, 0, -Z }, { X, Y, -Z }, { X, Y, Z }, { 1, 0, 0 });
+		quad({ 0, 0, -Z }, { 0, 0, Z }, { 0, Y, Z }, { 0, Y, -Z }, { -1, 0, 0 });
+		auto volume = [](const Surf &m) { // > 0 and exact only when nothing is missing, doubled or turned over
+			double v = 0;
+			for (size_t i = 0; i + 2 < m.idx.size(); i += 3) {
+				const float *a = &m.pos[(size_t)m.idx[i] * 3], *b = &m.pos[(size_t)m.idx[i + 1] * 3], *c = &m.pos[(size_t)m.idx[i + 2] * 3];
+				v += (double)a[0] * (b[1] * c[2] - b[2] * c[1]) + (double)a[1] * (b[2] * c[0] - b[0] * c[2]) + (double)a[2] * (b[0] * c[1] - b[1] * c[0]);
+			}
+			return v / 6.0;
+		};
+		auto normals_agree = [](const Surf &m) { // every normal within about 25 degrees of its triangle's face
+			for (size_t i = 0; i + 2 < m.idx.size(); i += 3) {
+				const float *a = &m.pos[(size_t)m.idx[i] * 3], *b = &m.pos[(size_t)m.idx[i + 1] * 3], *c = &m.pos[(size_t)m.idx[i + 2] * 3];
+				const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], wx = c[0] - a[0], wy = c[1] - a[1], wz = c[2] - a[2];
+				const double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx, nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+				if (nl < 1e-7) continue;
+				for (int k = 0; k < 3; k++) {
+					const float *n = &m.nrm[(size_t)m.idx[i + k] * 3];
+					if ((n[0] * nx + n[1] * ny + n[2] * nz) / nl < 0.9) return false;
+				}
+			}
+			return true;
+		};
+		auto run = [&](const Line &l, double p_piece, bool p_stretch, bool p_level) {
+			Surf out;
+			out.stride = 1;
+			const Fit f = fit_pieces(l.length(), p_piece, p_stretch);
+			for (int i = 0; i < f.count; i++) {
+				Piece c;
+				c.from = i * f.length;
+				c.length = f.length;
+				c.size = 4.f;
+				c.level = p_level;
+				bend(box, l, c, out);
+			}
+			return out;
+		};
+		const Surf straight = run(make_line({ { 0, 0, 0 }, { 0, 9, 0 } }, 0.1), 4.0, true, false);
+		float zmax = 0.f;
+		for (int i = 0; i < straight.count(); i++) zmax = std::max(zmax, straight.pos[(size_t)i * 3 + 2]);
+		CHECK(straight.idx.size() == 2 * box.idx.size() && std::fabs(zmax - 9.f) < 1e-4f && std::fabs(volume(straight) - 9 * 0.2) < 1e-4,
+				"bent meshes: 4 m pieces on 9 m: two, stretched to end exactly at the end, with no extra triangles on a straight");
+		const Fit loose = fit_pieces(10.0, 4.0, false);
+		CHECK(loose.count == 2 && loose.length == 4.0 && fit_pieces(1.0, 4.0, true).count == 1 && fit_pieces(1.0, 4.0, false).count == 0 && fit_pieces(12.0, 4.0, false).count == 3,
+				"bent meshes: without stretching the pieces keep their length and only whole ones are placed");
+		// a quarter circle of radius 10 up a 20 % slope: the wall's middle stays on the circle although the box has no vertices there
+		std::vector<Pt> q;
+		for (int i = 0; i <= 200; i++) {
+			const double a = 1.5707963 * i / 200;
+			q.push_back({ 10 * std::cos(a), 10 * std::sin(a), (float)(10 * a * 0.2) });
+		}
+		const Line ql = make_line(simplify(q, 0.02, true), 0.1);
+		const Surf curved = run(ql, 4.0, true, false);
+		double off = 0.0, base = 0.0;
+		for (int i = 0; i < curved.count(); i++) {
+			const double r = std::hypot(curved.pos[(size_t)i * 3], curved.pos[(size_t)i * 3 + 2]);
+			const double a = std::atan2(curved.pos[(size_t)i * 3 + 2], curved.pos[(size_t)i * 3]);
+			const float *n = &curved.nrm[(size_t)i * 3];
+			const double out_n = n[0] * std::cos(a) + n[2] * std::sin(a); // (cuts of a face's diagonal lie inside the face)
+			if (std::fabs(out_n) > 0.9) off = std::max(off, std::fabs(r - 10.0 - (out_n > 0 ? 0.1 : -0.1)));
+			const double h = curved.pos[(size_t)i * 3 + 1] - 2.0 * a;
+			if (std::fabs(n[1]) > 0.9) base = std::max(base, std::fabs(h - (n[1] > 0 ? 1.0 : 0.0)));
+		}
+		printf("      %d line points, faces %.3f m off the circle, %.3f m off the slope\n", (int)ql.p.size(), off, base);
+		CHECK(off < 0.025 && base < 0.04, "bent meshes: a box bends along a curve and a slope (cut where the line bends)");
+		CHECK(std::fabs(volume(curved) - ql.length() * 0.2) < 2e-3 && normals_agree(curved), "bent meshes: nothing missing, doubled or inside out after cutting; normals follow the bend");
+		bool uv_ok = true;
+		for (float u : curved.extra) uv_ok = uv_ok && u >= -1e-4f && u <= 1.0001f;
+		CHECK(uv_ok, "bent meshes: UVs at the cuts are interpolated");
+		// a right-angled corner in the middle of a piece
+		const Surf corner = run(make_line({ { 0, 0, 0 }, { 6, 0, 0 }, { 6, 6, 0 } }, 0.1), 4.0, true, false);
+		CHECK(std::fabs(volume(corner) - 12 * 0.2) < 1e-3 && normals_agree(corner), "bent meshes: a sharp corner is mitred at full thickness, and joints away from it stay square");
+		// level pieces ignore the line's heights
+		const Surf lev = run(ql, 4.0, true, true);
+		float ymin = 9.f, ymax = -9.f;
+		for (int i = 0; i < lev.count(); i++) {
+			ymin = std::min(ymin, lev.pos[(size_t)i * 3 + 1]);
+			ymax = std::max(ymax, lev.pos[(size_t)i * 3 + 1]);
+		}
+		CHECK(std::fabs(ymin) < 1e-5f && std::fabs(ymax - 1.f) < 1e-5f, "bent meshes: level pieces stay level on a slope");
+		// offset lines: 3 m to either side of a right-angled corner
+		std::vector<Pt> cl;
+		for (int i = 0; i <= 40; i++) cl.push_back({ i * 0.5, 0, 0 });
+		for (int i = 1; i <= 40; i++) cl.push_back({ 20, i * 0.5, 0 });
+		auto dist = [&](const std::vector<Pt> &p_l) { // the nearest the offset line comes to the centre line
+			double m = 1e9;
+			for (const Pt &a : p_l)
+				for (const Pt &b : cl) m = std::min(m, std::hypot(a.x - b.x, a.z - b.z));
+			return m;
+		};
+		const std::vector<Pt> in = offset_line(cl, std::vector<float>(cl.size(), -3.f)), out = offset_line(cl, std::vector<float>(cl.size(), 3.f));
+		printf("      corner: inner line %.2f m long, %.2f m away; outer %.2f m long, %.2f m away\n", arc(in).back(), dist(in), arc(out).back(), dist(out));
+		CHECK(std::fabs(arc(in).back() - 34.0) < 0.05 && dist(in) > 2.95, "bent meshes: the inner line of a tight bend has no loop and keeps its distance");
+		CHECK(std::fabs(arc(out).back() - (40.0 + 4.712)) < 0.05 && dist(out) > 2.95, "bent meshes: the outer line goes round the corner, not across it");
+		CHECK(in.front().z > 2.9 && out.front().z < -2.9, "bent meshes: + is left of the path's direction, as for layers along a path");
+		std::vector<Pt> hill;
+		for (int i = 0; i <= 40; i++) hill.push_back({ i * 0.5, 0, i * 0.1f });
+		smooth_heights(hill, 4.0);
+		bool same = true;
+		for (int i = 0; i <= 40; i++) same = same && std::fabs(hill[i].y - i * 0.1f) < 1e-4f;
+		CHECK(same && simplify(hill, 0.02, true).size() == 2, "bent meshes: smoothing leaves an even slope as it is, and it needs no cuts");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

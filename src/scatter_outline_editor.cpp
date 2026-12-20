@@ -163,11 +163,12 @@ float ScatterOutlineEditor::metres_per_px(Camera3D *p_camera, const Vector3 &p_w
 
 void ScatterOutlineEditor::preview_path_mesh() {
 	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
-	if (!p || p->get_mesh_type() == 0) return;
+	if (!p || (p->get_mesh_type() == 0 && !p->has_path_meshes())) return;
 	const uint64_t now = Time::get_singleton()->get_ticks_usec();
 	if (now - last_preview_usec < 120000) return; // about 8 times a second at most
 	last_preview_usec = now;
 	p->preview_surface_mesh();
+	p->preview_path_meshes();
 }
 
 bool ScatterOutlineEditor::is_path() const {

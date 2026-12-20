@@ -960,6 +960,7 @@ void TerrainPath::_notification(int p_what) {
 		spray.reset(); // (its copies of the spray scene go)
 		curtain.reset(); // (its render instance goes)
 		free_mesh_instance(); // out of the world (it is made again on entering)
+		free_path_meshes();
 		if (sim_job) { // removed while simulating: stop it (the river that runs it waits and frees the others)
 			std::shared_ptr<SimJob> job = sim_job;
 			job->cancel.store(true);
@@ -978,16 +979,19 @@ void TerrainPath::_notification(int p_what) {
 	}
 	if (p_what == NOTIFICATION_EDITOR_PRE_SAVE) {
 		write_mesh_file();
+		write_path_mesh_file();
 		return;
 	}
 	if (p_what == NOTIFICATION_ENTER_TREE && is_node_ready()) { // moved in the tree, or the scene came back
 		ensure_mesh_node();
 		river_live::add(this);
 		show_mesh();
+		show_path_meshes();
 		return;
 	}
 	if (p_what == NOTIFICATION_VISIBILITY_CHANGED) { // hiding the path hides its mesh
 		show_mesh();
+		update_path_mesh_visibility();
 		return;
 	}
 	if (p_what == NOTIFICATION_READY) {
@@ -998,6 +1002,9 @@ void TerrainPath::_notification(int p_what) {
 		river_live::add(this);
 		set_process_internal(true);
 		show_mesh();
+		if (path_mesh_data.is_valid() && path_mesh_data->get_path().get_file() == String("scatter_mesh_bent_") + get_area_uid() + ".res") path_mesh_written = path_mesh_data;
+		show_path_meshes();
+		if (path_mesh_data.is_null() && !path_meshes.is_empty()) queue_path_meshes();
 		// nothing saved yet (older scene or a new path): build it once the terrain is loaded
 		if (mesh_type != 0 && surface_mesh.is_null() && Engine::get_singleton()->is_editor_hint()) call_deferred("rebuild_surface_mesh");
 		else if (mesh_type == 2 && Engine::get_singleton()->is_editor_hint()) call_deferred("compute_bank_report"); // P6, once the terrain is loaded
@@ -1531,6 +1538,12 @@ void TerrainPath::restore_mesh_material() {
 	surface_mesh->surface_set_material(0, surface_material());
 }
 
+void TerrainPath::ensure_area_uid() {
+	if (!get_area_uid().is_empty()) return;
+	const uint64_t a = Time::get_singleton()->get_ticks_usec() ^ ((uint64_t)UtilityFunctions::randi() << 20) ^ (uint64_t)get_instance_id();
+	set_area_uid(String::num_uint64(sc::splitmix64(a), 16).lpad(16, "0"));
+}
+
 // Before the scene is saved: the mesh goes to its file and takes that file's path, so the scene stores a reference to
 // it instead of the mesh. Without a data folder, or read only (saved by a newer plugin), it stays as it is.
 void TerrainPath::write_mesh_file() {
@@ -1542,10 +1555,7 @@ void TerrainPath::write_mesh_file() {
 		mesh_written.unref();
 		return;
 	}
-	if (get_area_uid().is_empty()) {
-		const uint64_t a = Time::get_singleton()->get_ticks_usec() ^ ((uint64_t)UtilityFunctions::randi() << 20) ^ (uint64_t)get_instance_id();
-		set_area_uid(String::num_uint64(sc::splitmix64(a), 16).lpad(16, "0"));
-	}
+	ensure_area_uid();
 	const String path = get_mesh_file_path();
 	const String had = surface_mesh->get_path();
 	if (had == path && mesh_written == surface_mesh && FileAccess::file_exists(path)) return; // unchanged
@@ -2140,6 +2150,7 @@ TerrainPath::TerrainPath() { path_node = true; }
 TerrainPath::~TerrainPath() {
 	sound.reset();
 	free_mesh_instance();
+	free_path_meshes();
 	if (sim_job) {
 		sim_job->cancel.store(true);
 		if (sim_task >= 0) WorkerThreadPool::get_singleton()->wait_for_task_completion(sim_task);
@@ -2268,7 +2279,7 @@ TerrainPath *TerrainPath::make_branch(const PackedVector3Array &p_points) const 
 		b->water_turbidity = water_turbidity;
 		if (sim_discharge > 0.f) b->set_sim_discharge(std::max(0.05f, std::round(sim_discharge * 0.4f * 100.f) / 100.f));
 	} else { // a road's side road looks like it: every saved setting but its shape and what is made from it
-		static const char *own[] = { "script", "curve", "surface_mesh", "width_curve", "stroke_offset", "strokes", "baked_bounds", "scatter_node" };
+		static const char *own[] = { "script", "curve", "surface_mesh", "path_mesh_data", "width_curve", "stroke_offset", "strokes", "baked_bounds", "scatter_node" };
 		std::set<String> skip;
 		for (const char *k : own) skip.insert(k);
 		const TypedArray<Dictionary> base = ClassDB::class_get_property_list("Node3D"); // transform, visibility, processing
@@ -4158,6 +4169,16 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_layer_rules"), &TerrainPath::get_layer_rules);
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "layer_rules", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPathRule"), "set_layer_rules", "get_layer_rules");
 	ClassDB::bind_method(D_METHOD("get_path_layer_choices"), &TerrainPath::get_path_layer_choices);
+	ADD_GROUP("Meshes along the path", "");
+	ClassDB::bind_method(D_METHOD("set_path_meshes", "meshes"), &TerrainPath::set_path_meshes);
+	ClassDB::bind_method(D_METHOD("get_path_meshes"), &TerrainPath::get_path_meshes);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "path_meshes", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPathMesh"), "set_path_meshes", "get_path_meshes");
+	ClassDB::bind_method(D_METHOD("set_path_mesh_data", "data"), &TerrainPath::set_path_mesh_data);
+	ClassDB::bind_method(D_METHOD("get_path_mesh_data"), &TerrainPath::get_path_mesh_data);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "path_mesh_data", PROPERTY_HINT_RESOURCE_TYPE, "ScatterPathMeshData", PROPERTY_USAGE_STORAGE), "set_path_mesh_data", "get_path_mesh_data");
+	ClassDB::bind_method(D_METHOD("preview_path_meshes"), &TerrainPath::preview_path_meshes);
+	ClassDB::bind_method(D_METHOD("rebuild_path_meshes"), &TerrainPath::rebuild_path_meshes);
+	ClassDB::bind_method(D_METHOD("get_path_mesh_stats"), &TerrainPath::get_path_mesh_stats);
 	ADD_GROUP("Curling", "");
 	SP_BIND_RANGE(curl_1_amount, Variant::FLOAT, "0,30,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(curl_1_tiling, Variant::FLOAT, "1,500,0.5,or_greater,suffix:m")

@@ -8,7 +8,7 @@
 		The carve and paint go through the node's terrain changes ([member TerrainScatter.terrain_changes]), so moving or deleting the path heals the old trench and restores the old textures, and what you sculpt beside it afterwards stays. It is applied before objects are placed, so objects stand on the carved terrain. Paths are applied in Scene dock order; where two overlap, the later one wins (a road over a river makes a ford). Protect-terrain volumes block it.
 		Layers react to paths with [member ScatterLayer.path_rule]. Paths of TerrainScatter nodes higher in the Scene dock count too.
 		Objects along the path: assign a [ScatterProfile] to [member TerrainArea.profile]. Each of its layers is placed beside this path only, every [member ScatterLayer.path_spacing] metres, [member ScatterLayer.path_offset] beyond the edge, on the sides and facing its Along path settings say; [member ScatterLayer.density] and clumps are not used. No Scatter area is needed. Save the profile as a file to give several paths the same fence or row of trees. The layers keep their filters and overlap rules, stay off the bed of other paths they cross, and are not placed in holes.
-		Road and water meshes are not part of this; [method get_cross_section_at] is there for a tool that adds them.
+		Walls, kerbs, rails and other meshes that bend with the path: add them to [member path_meshes].
 	</description>
 	<tutorials>
 	</tutorials>
@@ -24,6 +24,24 @@
 			<return type="PackedStringArray" />
 			<description>
 				The scatter layer names [member layer_rules] can hold: the layers of this path's [TerrainScatter], then those of later nodes in the stack as [code]"node/layer"[/code].
+			</description>
+		</method>
+		<method name="get_path_mesh_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				About the last time the [member path_meshes] were built: [code]pieces[/code], [code]parts[/code] (drawn separately, about 32 m each), [code]triangles[/code] and [code]build_ms[/code]. Empty when nothing was built since the scene was opened.
+			</description>
+		</method>
+		<method name="preview_path_meshes">
+			<return type="void" />
+			<description>
+				Like [method rebuild_path_meshes], quicker and without levels of detail: the editor shows it while the path is dragged.
+			</description>
+		</method>
+		<method name="rebuild_path_meshes">
+			<return type="void" />
+			<description>
+				Builds the [member path_meshes] from the terrain as it is now. The editor does this by itself; call it after changing them or the path in a running game. Does nothing when nothing changed.
 			</description>
 		</method>
 		<method name="get_point_sound_mode" qualifiers="const">
@@ -268,6 +286,12 @@
 		</member>
 		<member name="layer_rules" type="ScatterPathRule[]" setter="set_layer_rules" getter="get_layer_rules" default="[]">
 			Scatter layers that behave differently near this path, one [ScatterPathRule] each (like a layer's [member ScatterLayer.avoid] rules): keep trees further from the river, grow reeds only along it. Layers without a rule here follow their own [member ScatterLayer.path_rule] (Avoid uses [member clearance], [member edge_density] and [member edge_scale]).
+		</member>
+		<member name="path_meshes" type="ScatterPathMesh[]" setter="set_path_meshes" getter="get_path_meshes" default="[]">
+			Meshes repeated along this path and bent to follow it, one [ScatterPathMesh] each: walls, kerbs, rails, hedges, pipes. They are built in the editor after every change of the path, the ground or their settings, and saved with the scene (with a data folder, in a file of their own in it). They run along the whole path, also where another path crosses it.
+		</member>
+		<member name="path_mesh_data" type="ScatterPathMeshData" setter="set_path_mesh_data" getter="get_path_mesh_data">
+			What was built from [member path_meshes]. Saved with the scene, not shown.
 		</member>
 		<member name="point_width_offsets" type="PackedFloat32Array" setter="set_point_width_offsets" getter="get_point_width_offsets" default="PackedFloat32Array()">
 			Width offset per curve point in metres (+ wider, - narrower), added to [member width] x [member width_curve] and blended smoothly between points. Edit it in the viewport (the round knob on the edge of the selected point, or Ctrl+wheel over a point) or the toolbar's Width field. Points without an entry use 0. Adding or deleting points in the viewport keeps it in step.

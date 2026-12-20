@@ -20,6 +20,7 @@
 #include <godot_cpp/classes/surface_tool.hpp>
 
 #include "core/river_curtain.h"
+#include "path_meshes.h"
 #include "terrain_area.h"
 
 using namespace godot;
@@ -29,6 +30,7 @@ struct RiverSim;
 struct StepMark;
 }
 class GroundDisplacement;
+struct PathMeshJob;
 class RiverSound;
 class RiverSpray;
 class RiverCurtain;
@@ -304,6 +306,25 @@ private:
 	// path's own is set on the mesh when it is loaded (a material kept in the scene must not be copied into the file).
 	Ref<ArrayMesh> mesh_written; // the mesh last written to its file (unchanged since: nothing to write)
 	void write_mesh_file();
+	void ensure_area_uid(); // the id this path's files are named after
+	// Meshes bent along the path (path_meshes.cpp): what is built is drawn through the RenderingServer, like the surface mesh
+	Array path_meshes; // ScatterPathMesh
+	Ref<ScatterPathMeshData> path_mesh_data, path_mesh_written; // built; as last written to its file
+	struct PathMeshShown {
+		RID instance, body, shape;
+		std::vector<Ref<Material>> materials;
+	};
+	std::vector<PathMeshShown> path_meshes_shown;
+	bool path_meshes_queued = false;
+	int path_mesh_edits = 0; // the rules' mesh_edits it was built with
+	Dictionary path_mesh_stats;
+	struct PathMeshJob *path_mesh_job = nullptr; // while it is built
+	void run_path_mesh_part(int p_index); // (worker threads)
+	void queue_path_meshes();
+	void free_path_meshes();
+	void show_path_meshes();
+	void update_path_mesh_visibility();
+	void write_path_mesh_file();
 	void restore_mesh_material();
 	void fill_default_materials(); // a river's empty material slots get their own copies of the addon's materials
 	// drawn straight through the RenderingServer, not by a child MeshInstance3D: a child would make the editor draw its
@@ -592,6 +613,16 @@ public:
 	bool start_simulation();
 	// P6: a quick surface mesh while the path is being dragged (the carve follows later); not for simulated water.
 	void preview_surface_mesh();
+	// Meshes bent along the path, built from the terrain as it is now; nothing is done when nothing changed. TerrainScatter
+	// calls it where it calls rebuild_surface_mesh.
+	void set_path_meshes(const Array &v);
+	Array get_path_meshes() const { return path_meshes; }
+	void set_path_mesh_data(const Ref<ScatterPathMeshData> &v);
+	Ref<ScatterPathMeshData> get_path_mesh_data() const { return path_mesh_data; }
+	void rebuild_path_meshes();
+	void preview_path_meshes(); // quick, without LODs, while the path is being dragged
+	bool has_path_meshes() const { return !path_meshes.is_empty() || path_mesh_data.is_valid(); }
+	Dictionary get_path_mesh_stats() const { return path_mesh_stats; }
 	void _on_sim_result_changed(); // undo / redo of a simulation
 	void cancel_simulation();
 	// Back to the fixed-level water.

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterPathMeshData" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		The meshes a [TerrainPath] built from its [member TerrainPath.path_meshes].
+	</brief_description>
+	<description>
+		Made and saved by the plugin, so a game does not have to build them. Not meant to be edited.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="chunks" type="Array" setter="set_chunks" getter="get_chunks" default="[]">
+			One [Dictionary] per drawn part of about 32 m: [code]mesh[/code] ([ArrayMesh] without materials, around [code]origin[/code]), [code]origin[/code] (world position), [code]rule[/code] (index in [member TerrainPath.path_meshes]) and [code]surfaces[/code] (which of the source's surfaces each of the mesh's is).
+		</member>
+		<member name="signature" type="int" setter="set_signature" getter="get_signature" default="0">
+			What the meshes were built from (path, ground, settings); while it is the same, nothing is built again.
+		</member>
+	</members>
+</class>

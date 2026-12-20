@@ -113,7 +113,7 @@ static void redraw_label_buttons() {
 		EditorResourcePicker *p = Object::cast_to<EditorResourcePicker>((Object *)pickers[i]);
 		const Ref<Resource> r = p ? p->get_edited_resource() : Ref<Resource>();
 		if (r.is_valid() && (Object::cast_to<ScatterTextureOverride>(r.ptr()) || Object::cast_to<ScatterRule>(r.ptr()) || Object::cast_to<ScatterCollisionEntry>(r.ptr()) ||
-									Object::cast_to<ScatterAreaRule>(r.ptr()) || Object::cast_to<ScatterPathRule>(r.ptr()) || Object::cast_to<ScatterPaintLayer>(r.ptr()) || Object::cast_to<ScatterTextureOverrideMask>(r.ptr())))
+									Object::cast_to<ScatterAreaRule>(r.ptr()) || Object::cast_to<ScatterPathRule>(r.ptr()) || Object::cast_to<ScatterPathMesh>(r.ptr()) || Object::cast_to<ScatterPaintLayer>(r.ptr()) || Object::cast_to<ScatterTextureOverrideMask>(r.ptr())))
 			p->set_edited_resource(r); // redraws the button's text from resource_name
 	}
 }
