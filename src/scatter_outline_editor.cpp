@@ -787,7 +787,7 @@ void ScatterOutlineEditor::set_point_handle_mode(int p_index, int p_mode) {
 	if (old == p_mode) return;
 	if ((p_mode == TerrainPath::HANDLE_ALIGNED || p_mode == TerrainPath::HANDLE_FREE) && old == TerrainPath::HANDLE_SHARP) {
 		Vector3 ti, to; // from a corner to handles you can grab: start where Auto would put them
-		TerrainPath::auto_tangent(pos, p_index, p->flat_tangents(), ti, to);
+		TerrainPath::auto_tangent(pos, p_index, p->flat_tangents(), p->is_loop(), ti, to);
 		in.set(p_index, ti);
 		out.set(p_index, to);
 	}
@@ -1050,6 +1050,8 @@ void ScatterOutlineEditor::selected_to_ground() {
 Array ScatterOutlineEditor::with_point(const Array &p_before, int p_at, const Vector3 &p_local, const Vector3 &p_in, const Vector3 &p_out) const {
 	PackedVector3Array pos = p_before[0], in = p_before[1], out = p_before[2];
 	const int n = pos.size();
+	const TerrainArea *line = get_volume();
+	const bool wrap = line && !line->is_open_line(); // a closed line: the first point comes after the last
 	pos.insert(p_at, p_local);
 	in.insert(p_at, p_in);
 	out.insert(p_at, p_out);
@@ -1062,7 +1064,7 @@ Array ScatterOutlineEditor::with_point(const Array &p_before, int p_at, const Ve
 		w.resize(n);
 		float o = 0.f;
 		if (n > 0) {
-			const int a = std::max(0, std::min(n - 1, p_at - 1)), b = std::max(0, std::min(n - 1, p_at));
+			const int a = std::max(0, std::min(n - 1, p_at - 1)), b = wrap ? p_at % n : std::max(0, std::min(n - 1, p_at));
 			o = 0.5f * (w[a] + w[b]);
 		}
 		w.insert(p_at, o);
@@ -1079,7 +1081,7 @@ Array ScatterOutlineEditor::with_point(const Array &p_before, int p_at, const Ve
 		dep.resize(n);
 		float o = 0.f;
 		if (n > 0) {
-			const int a = std::max(0, std::min(n - 1, p_at - 1)), b = std::max(0, std::min(n - 1, p_at));
+			const int a = std::max(0, std::min(n - 1, p_at - 1)), b = wrap ? p_at % n : std::max(0, std::min(n - 1, p_at));
 			o = 0.5f * (dep[a] + dep[b]);
 		}
 		dep.insert(p_at, o);
@@ -1115,7 +1117,7 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 	int insert_at = n; // fewer than 2 points: just append
 	float curve_y = NAN;
 	if (n >= 2) {
-		const bool open = v->is_path(); // D3: no segment from the last point back to the first
+		const bool open = v->is_open_line(); // D3: no segment from the last point back to the first
 		std::vector<std::vector<sc::P2>> segs(open ? n - 1 : n);
 		std::vector<std::vector<float>> seg_y(segs.size()); // D3: the curve's own height along each segment
 		for (int i = 0; i < (int)segs.size(); i++) {
@@ -1159,8 +1161,8 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 	const Vector3 local = inv.xform(w);
 	Vector3 tin, tout;
 	if (n >= 2) {
-		const int prev = v->is_path() ? std::max(0, insert_at - 1) : (insert_at - 1 + n) % n;
-		const int next = v->is_path() ? std::min(n - 1, insert_at) : insert_at % n;
+		const int prev = v->is_open_line() ? std::max(0, insert_at - 1) : (insert_at - 1 + n) % n;
+		const int next = v->is_open_line() ? std::min(n - 1, insert_at) : insert_at % n;
 		const bool smooth = out0[prev].length_squared() > 1e-8f || in0[next].length_squared() > 1e-8f;
 		if (smooth) {
 			const Vector3 a = pos0[prev], b = pos0[next];
@@ -1182,8 +1184,8 @@ void ScatterOutlineEditor::delete_point(int p_index) {
 	const Array before = v->get_curve_data();
 	PackedVector3Array pos = before[0], in = before[1], out = before[2];
 	if (p_index < 0 || p_index >= pos.size()) return;
-	if (pos.size() <= (v->is_path() ? 2 : 3)) {
-		set_message(v->is_path() ? "A path needs at least 2 points, so this point cannot be deleted." : "A volume needs at least 3 points, so this point cannot be deleted.");
+	if (pos.size() <= (v->is_open_line() ? 2 : 3)) {
+		set_message(v->is_path() && !v->is_open_line() ? "A closed path needs at least 3 points, so this point cannot be deleted." : v->is_path() ? "A path needs at least 2 points, so this point cannot be deleted." : "A volume needs at least 3 points, so this point cannot be deleted.");
 		return;
 	}
 	pos.remove_at(p_index);
@@ -1237,7 +1239,7 @@ void ScatterOutlineEditor::toggle_smooth(int p_index) {
 		in.set(p_index, Vector3());
 		out.set(p_index, Vector3());
 	} else {
-		const bool open = v->is_path(); // D3: an end point uses its one neighbour
+		const bool open = v->is_open_line(); // D3: an end point uses its one neighbour
 		const Vector3 a = open ? pos[std::max(0, p_index - 1)] : pos[(p_index - 1 + n) % n];
 		const Vector3 b = open ? pos[std::min(n - 1, p_index + 1)] : pos[(p_index + 1) % n];
 		const sc::P2 t = sc::smooth_tangent(sc::P2(a.x, a.z), sc::P2(b.x, b.z));
@@ -1351,7 +1353,7 @@ int ScatterOutlineEditor::pick_point(Camera3D *p_camera, const Vector2 &p_mouse)
 bool ScatterOutlineEditor::is_end_point(int p_index) const {
 	TerrainArea *v = get_volume();
 	Ref<Curve3D> c = v ? v->get_curve() : Ref<Curve3D>();
-	return c.is_valid() && (p_index == 0 || p_index == c->get_point_count() - 1);
+	return c.is_valid() && v->is_open_line() && (p_index == 0 || p_index == c->get_point_count() - 1);
 }
 
 bool ScatterOutlineEditor::drag_target(Camera3D *p_camera, const Vector2 &p_mouse, float p_level, bool p_ground, Vector3 &r_hit) const {

@@ -11,13 +11,13 @@
 	</tutorials>
 	<members>
 		<member name="fit" type="int" setter="set_fit" getter="get_fit" default="0">
-			[b]Automatic[/b] (0): Between and Corner pieces keep their shape, the others bend.
+			[b]Automatic[/b] (0): Between and Corner pieces keep their shape, a Gate stays straight and is made as long as its opening, the others bend.
 			[b]Bend with the path[/b] (1): follows the curve and the slope, like a wall.
-			[b]Keep its shape[/b] (2): neither bent nor stretched; it stands upright at the lowest ground under it (posts, towers, a gate).
+			[b]Keep its shape[/b] (2): neither bent nor stretched; it stands upright at the lowest ground under it (posts, towers, a gate). The row comes right up to a Gate that keeps its shape, however wide the road is.
 			Only Middle pieces that bend are stretched to fill the path; give a row at least one.
 		</member>
 		<member name="length" type="float" setter="set_length" getter="get_length" default="0.0">
-			How long the piece is along the path, in metres: the mesh is stretched or squeezed to it. 0 = the mesh's own length.
+			How long the piece is along the path, in metres: the mesh is stretched or squeezed to it. 0 = the mesh's own length; a Gate is then made as long as its opening. With a length of its own, the row comes right up to the gate, however wide the road is.
 		</member>
 		<member name="length_axis" type="int" setter="set_length_axis" getter="get_length_axis" default="0">
 			Which axis of the mesh runs along the path. [b]Automatic[/b] (0): the longer of X and Z. [b]X[/b] (1), [b]Z[/b] (2). Set it for a piece that is deeper than long.
@@ -35,6 +35,8 @@
 			[b]Start[/b] (2): at the path's first point.
 			[b]End[/b] (3): at the path's last point.
 			[b]Corner[/b] (4): centred on every corner, facing half way between both directions (a corner post, pillar or tower). What counts as a corner: [member ScatterPathMesh.corner_angle].
+			[b]Gate[/b] (5): in every opening a road or river makes ([member ScatterPathMesh.crossings]). For a gate every few panels, whatever crosses, use a Middle piece.
+			On a closed path ([member TerrainPath.closed_loop]) Start and End are only used at openings.
 		</member>
 	</members>
 </class>

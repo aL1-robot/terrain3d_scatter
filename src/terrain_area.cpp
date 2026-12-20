@@ -68,8 +68,8 @@ void TerrainArea::_ready() {
 			callable_mp(this, &TerrainArea::give_empty_profile).call_deferred(); // Phase 4 A1
 		}
 		reset_to_circle(shape_radius); // new node: smooth closed circle (a path: a straight line) you can drag
-	} else if (get_curve()->is_closed() == path_node) {
-		get_curve()->set_closed(!path_node);
+	} else if (get_curve()->is_closed() != wants_closed()) {
+		get_curve()->set_closed(wants_closed());
 	}
 	// terrain data may not be ready during the first _ready; drape once it is (also lifts volumes from older builds)
 	if (Engine::get_singleton()->is_editor_hint()) call_deferred("drape_on_terrain");
@@ -481,7 +481,7 @@ void TerrainArea::set_curve_data(const Array &p_data) {
 			c->set_point_out(i, i < out.size() ? out[i] : Vector3());
 		}
 	}
-	if (c->is_closed() == path_node) c->set_closed(!path_node);
+	if (c->is_closed() != wants_closed()) c->set_closed(wants_closed());
 	if (!path_node && p_data.size() > 3 && p_data[3].get_type() == Variant::VECTOR2) stroke_offset = p_data[3];
 	suppress_notify = was;
 	notify_changed();

@@ -97,6 +97,7 @@ struct PathDef {
 	float wet_reach = 0.f; // m beyond hw it may reach (the largest PathSample::wr)
 	uint64_t seed = 0;
 	std::vector<PathLayerRule> layer_rules; // per layer (PathLayerRule)
+	bool loop = false; // closed: the last sample is the first
 	// 1.1: distance along the centre line at each sample (m) and the widest half width; filled by PathField::build
 	std::vector<float> arc;
 	float max_hw = 0.f;
@@ -265,6 +266,23 @@ inline void smooth_heights(std::vector<float> &r_y, int p_window) {
 		out[i] = (float)((pre[b + 1] - pre[a]) / (b - a + 1));
 	}
 	r_y.swap(out);
+}
+
+// Something done to the heights along a closed line (the last sample is the first) as if it went on and on: p_do gets
+// them, and p_ground with them, with p_pad more samples at both ends.
+template <typename F>
+inline void on_loop(std::vector<float> &r_y, const std::vector<float> &p_ground, int p_pad, F &&p_do) {
+	const int m = (int)r_y.size() - 1; // once round
+	if (m < 1) return;
+	std::vector<float> y, g;
+	for (int i = -p_pad; i <= m + p_pad; i++) {
+		const int k = ((i % m) + m) % m;
+		y.push_back(r_y[k]);
+		g.push_back(p_ground[k]);
+	}
+	p_do(y, g);
+	for (int i = 0; i < m; i++) r_y[i] = y[(size_t)(p_pad + i)];
+	r_y[m] = r_y[0];
 }
 
 // D3 rivers: water never flows uphill. The centre height never rises along the path (from its first point).

@@ -1190,6 +1190,7 @@ inline void hash_paths(Hasher &r, const PathField *p_paths) {
 		r.f(d.wetness);
 		r.f(d.wet_reach);
 		r.word(d.seed);
+		if (d.loop) r.word(0x6c6f6f70ull);
 		r.word(d.layer_rules.size());
 		for (const PathLayerRule &lr : d.layer_rules) {
 			r.word(lr.layer.size());
@@ -1269,6 +1270,7 @@ inline uint64_t hash_layer(const LayerParams &L) {
 		r.i(L.path_facing);
 		r.vec(L.along->s); // the path's centre line (PathSample is plain floats)
 		r.word(L.along->seed);
+		if (L.along->loop) r.word(0x6c6f6f70ull);
 	}
 	if (L.wind_on) { // W1: only when on, so the keys of every layer without wind stay as they were
 		r.i(1);
@@ -1567,7 +1569,12 @@ private:
 		if (!L.along) return;
 		const PathDef &P = *L.along;
 		if (P.s.size() < 2 || P.arc.size() != P.s.size()) return;
-		const float sp = std::max(0.1f, L.path_spacing);
+		float sp = std::max(0.1f, L.path_spacing);
+		long long once = 0; // a closed path: so many spots, evenly all the way round, and none twice at its seam
+		if (P.loop) {
+			once = std::max(1ll, (long long)std::llround(P.length() / sp));
+			sp = P.length() / (float)once;
+		}
 		const float jit = std::min(1.f, std::max(0.f, L.path_jitter));
 		const float lat = L.along_reach() + 0.5f * jit * sp + 1.f; // furthest a spot can lie from its segment
 		const bool centre = L.path_sides == 3;
@@ -1580,8 +1587,11 @@ private:
 			for (long long k = (long long)std::ceil(sa / sp - 1e-6f);; k++) {
 				const float s0 = (float)k * sp;
 				if (last ? s0 > sb + 1e-4f : s0 >= sb) break;
+				if (once && k >= once) break;
 				const uint64_t hk = hash_i(base, k, 0);
-				const float s = std::min(P.length(), std::max(0.f, s0 + (u01(hk, 20) - 0.5f) * jit * sp));
+				float s = s0 + (u01(hk, 20) - 0.5f) * jit * sp;
+				if (once) s -= P.length() * std::floor(s / P.length());
+				s = std::min(P.length(), std::max(0.f, s));
 				float cx, cz, hw, dx, dz;
 				P.at_arc(s, cx, cz, hw, dx, dz);
 				const float nx = dz, nz = -dx; // left of the direction (Y up)

@@ -17,6 +17,7 @@
 #include <godot_cpp/classes/physics_server3d.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/resource_saver.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/worker_thread_pool.hpp>
 #include <godot_cpp/classes/world3d.hpp>
@@ -193,8 +194,8 @@ ScatterPathPiece::ScatterPathPiece() {
 }
 
 void ScatterPathPiece::update_label() {
-	static const char *ROLES[] = { "Middle", "Between", "Start", "End", "Corner" };
-	scatter_label_set(this, auto_label, String(ROLES[std::min(4, std::max(0, role))]) + ": " + slot.label());
+	static const char *ROLES[] = { "Middle", "Between", "Start", "End", "Corner", "Gate" };
+	scatter_label_set(this, auto_label, String(ROLES[std::min(5, std::max(0, role))]) + ": " + slot.label());
 }
 
 void ScatterPathPiece::_validate_property(PropertyInfo &p_property) const {
@@ -265,6 +266,7 @@ void ScatterPathMesh::_validate_property(PropertyInfo &p_property) const {
 	scatter_label_validate(this, auto_label, p_property);
 	const StringName n = p_property.name; // settings without an effect are hidden (they stay in the file)
 	if (n == StringName("offset") && sides == 3) p_property.usage = PROPERTY_USAGE_STORAGE;
+	if (n == StringName("crossing_margin") && crossings != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("smoothing") && ground_mode != GROUND_FOLLOW) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if ((n == StringName("mesh") || n == StringName("piece_length") || n == StringName("length_axis")) && (shown_state & 1)) p_property.usage = PROPERTY_USAGE_STORAGE; // the Middle pieces take its place
 	if (n == StringName("corner_angle") && !(shown_state & 2)) p_property.usage = PROPERTY_USAGE_STORAGE;
@@ -278,7 +280,7 @@ void ScatterPathMesh::_validate_property(PropertyInfo &p_property) const {
 #define PM_BIND(NAME, INFO) PM_BIND_IN(ScatterPathMesh, NAME, INFO)
 
 void ScatterPathPiece::_bind_methods() {
-	PM_BIND_IN(ScatterPathPiece, role, PropertyInfo(Variant::INT, "role", PROPERTY_HINT_ENUM, "Middle,Between,Start,End,Corner"))
+	PM_BIND_IN(ScatterPathPiece, role, PropertyInfo(Variant::INT, "role", PROPERTY_HINT_ENUM, "Middle,Between,Start,End,Corner,Gate"))
 	PM_BIND_IN(ScatterPathPiece, mesh, PropertyInfo(Variant::OBJECT, "mesh", PROPERTY_HINT_RESOURCE_TYPE, "Mesh,PackedScene"))
 	PM_BIND_IN(ScatterPathPiece, repeat, PropertyInfo(Variant::INT, "repeat", PROPERTY_HINT_RANGE, "1,50,1,or_greater"))
 	PM_BIND_IN(ScatterPathPiece, length, PropertyInfo(Variant::FLOAT, "length", PROPERTY_HINT_RANGE, "0,50,0.05,or_greater,suffix:m"))
@@ -292,6 +294,8 @@ void ScatterPathMesh::_bind_methods() {
 	PM_BIND(material, PropertyInfo(Variant::OBJECT, "material", PROPERTY_HINT_RESOURCE_TYPE, "BaseMaterial3D,ShaderMaterial"))
 	PM_BIND(sides, PropertyInfo(Variant::INT, "sides", PROPERTY_HINT_ENUM, "Centre line:3,Both sides:0,Left:1,Right:2"))
 	PM_BIND(offset, PropertyInfo(Variant::FLOAT, "offset", PROPERTY_HINT_RANGE, "-20,50,0.01,or_less,or_greater,suffix:m"))
+	PM_BIND(crossings, PropertyInfo(Variant::INT, "crossings", PROPERTY_HINT_ENUM, "Run on,Leave an opening"))
+	PM_BIND(crossing_margin, PropertyInfo(Variant::FLOAT, "crossing_margin", PROPERTY_HINT_RANGE, "-5,10,0.05,or_less,or_greater,suffix:m"))
 	PM_BIND(height_offset, PropertyInfo(Variant::FLOAT, "height_offset", PROPERTY_HINT_RANGE, "-5,5,0.01,or_less,or_greater,suffix:m"))
 	PM_BIND(flip, PropertyInfo(Variant::BOOL, "flip"))
 	ADD_GROUP("Pieces", "");
@@ -346,6 +350,15 @@ bool TerrainPath::shows_edges() const {
 		centred = true;
 	}
 	return !centred;
+}
+
+bool TerrainPath::opens_at_crossings() const {
+	if (!get_enabled()) return false;
+	for (int i = 0; i < path_meshes.size(); i++) {
+		const Ref<ScatterPathMesh> r = path_meshes[i];
+		if (r.is_valid() && r->get_enabled() && r->get_crossings() == 1) return true;
+	}
+	return false;
 }
 
 // Built once at the end of the frame, however many settings changed. No re-scatter: they don't touch the terrain.
@@ -588,6 +601,7 @@ void TerrainPath::rebuild_path_meshes() {
 		int role, repeat;
 		bool keep, along_z;
 		float length; // m, 0 = the mesh's own
+		bool fixed; // Keep its shape: not even made longer
 		std::shared_ptr<const PathMeshSource> src;
 	};
 	std::vector<std::unique_ptr<std::vector<Source>>> rule_sources;
@@ -597,6 +611,7 @@ void TerrainPath::rebuild_path_meshes() {
 		const std::vector<Source> *sources;
 		bool reversed; // the line runs against the path
 		std::vector<Pt> line;
+		std::vector<Gap> gaps; // where roads and rivers cross it, along the line
 	};
 	std::vector<Strip> strips;
 	// The ground between the terrain's vertices. Terrain3D 1.1's get_height doesn't interpolate: it returns the
@@ -621,12 +636,37 @@ void TerrainPath::rebuild_path_meshes() {
 	const PackedVector3Array cl = get_enabled() && !path_meshes.is_empty() ? get_centerline(0.5f) : PackedVector3Array();
 	const int n = cl.size();
 	const std::vector<float> ws = n >= 2 ? widths_along(n) : std::vector<float>();
+	const bool loop = is_loop() && n > 3;
+	// the roads and rivers near this path, of every TerrainScatter on this terrain
+	std::vector<Band> bands;
+	if (n >= 2 && ts && opens_at_crossings()) {
+		float reach = 0.f;
+		for (int i = 0; i < path_meshes.size(); i++) {
+			const Ref<ScatterPathMesh> r = path_meshes[i];
+			if (r.is_valid()) reach = std::max(reach, std::fabs(r->get_offset()) + std::max(0.f, r->get_crossing_margin()));
+		}
+		const AABB here = get_bounds().grow(reach);
+		const TypedArray<Node> nodes = get_tree()->get_nodes_in_group(sc_groups::volumes);
+		for (int i = 0; i < nodes.size(); i++) {
+			const TerrainPath *p = Object::cast_to<TerrainPath>((Object *)nodes[i]);
+			if (!p || p == this || !p->makes_openings()) continue;
+			const AABB b = p->get_bounds();
+			if (b.size == Vector3() || b.position.x > here.position.x + here.size.x || b.position.x + b.size.x < here.position.x || b.position.z > here.position.z + here.size.z || b.position.z + b.size.z < here.position.z) continue;
+			TerrainScatter *other = p->get_scatter();
+			if (!other || (other != ts && other->get_terrain_object() != terrain)) continue;
+			const PackedVector3Array pc = p->get_centerline(1.f);
+			const std::vector<float> pw = p->widths_along(pc.size());
+			Band band;
+			for (int k = 0; k < pc.size(); k++) band.add(pc[k].x, pc[k].z, 0.5f * pw[(size_t)k] + (p->get_mesh_type() == 1 ? std::max(0.f, p->get_mesh_extra_width()) : 0.f));
+			if (band.p.size() >= 2) bands.push_back(std::move(band));
+		}
+	}
 	for (int i = 0; i < path_meshes.size() && n >= 2; i++) {
 		Ref<ScatterPathMesh> r = path_meshes[i];
 		if (r.is_null()) continue;
 		if (!r->get_enabled()) continue;
 		auto sources = std::make_unique<std::vector<Source>>();
-		auto add_source = [&](int p_id, PathMeshSlot &p_slot, int p_role, int p_repeat, bool p_keep, int p_axis, float p_length) {
+		auto add_source = [&](int p_id, PathMeshSlot &p_slot, int p_role, int p_repeat, bool p_keep, int p_axis, float p_length, bool p_fixed) {
 			const std::shared_ptr<const PathMeshSource> src = p_slot.get_source();
 			if (!src) return;
 			const bool along_z = p_axis == 2 || (p_axis == 0 && src->hi[2] - src->lo[2] > src->hi[0] - src->lo[0]);
@@ -635,13 +675,13 @@ void TerrainPath::rebuild_path_meshes() {
 				UtilityFunctions::push_warning(String("TerrainPath '") + String(get_name()) + "': the mesh '" + p_slot.label() + "' in path_meshes[" + String::num_int64(i) + "] is flat along its length axis; choose another length_axis.");
 				return;
 			}
-			sources->push_back({ p_id, p_role, p_repeat, p_keep, along_z, p_length, src });
+			sources->push_back({ p_id, p_role, p_repeat, p_keep, along_z, p_length, p_fixed, src });
 		};
 		const Array pcs = r->get_pieces();
-		if (!r->has_piece(ScatterPathPiece::ROLE_MIDDLE)) add_source(0, r->slot, ScatterPathPiece::ROLE_MIDDLE, 1, false, r->get_length_axis(), r->get_piece_length());
+		if (!r->has_piece(ScatterPathPiece::ROLE_MIDDLE)) add_source(0, r->slot, ScatterPathPiece::ROLE_MIDDLE, 1, false, r->get_length_axis(), r->get_piece_length(), false);
 		for (int q = 0; q < pcs.size(); q++) {
 			const Ref<ScatterPathPiece> p = pcs[q];
-			if (p.is_valid()) add_source(q + 1, p->slot, p->get_role(), std::max(1, p->get_repeat()), p->keeps_shape(), p->get_length_axis(), p->get_length());
+			if (p.is_valid()) add_source(q + 1, p->slot, p->get_role(), std::max(1, p->get_repeat()), p->keeps_shape(), p->get_length_axis(), p->get_length(), p->get_fit() == ScatterPathPiece::FIT_KEEP);
 		}
 		if (sources->empty()) continue;
 		const bool plain = pcs.is_empty(); // the mesh alone
@@ -657,6 +697,7 @@ void TerrainPath::rebuild_path_meshes() {
 				c[q] = { cl[q].x, cl[q].z, (float)cl[q].y - lift };
 				if (sides != 3) d[q] = (left ? 1.f : -1.f) * (0.5f * ws[q] + r->get_offset());
 			}
+			if (loop) seam_on_straight(c, d, 2.0);
 			if (corners) sharpen_corners(c, d, Math::deg_to_rad(std::max(5.f, r->get_corner_angle())), 0.75);
 			std::vector<Pt> line = densify(offset_line(c, d), 0.25); // the ground is sampled at each: it may crease within a metre
 			if (line.size() < 2) continue;
@@ -682,7 +723,17 @@ void TerrainPath::rebuild_path_meshes() {
 					for (size_t w = q; w < e; w++) line[w].y = a + (b - a) * (float)(w - q + 1) / (float)(e - q + 1);
 					q = e;
 				}
-				if (r->get_ground_mode() == ScatterPathMesh::GROUND_FOLLOW) smooth_heights(line, r->get_smoothing());
+				if (r->get_ground_mode() == ScatterPathMesh::GROUND_FOLLOW) smooth_heights(line, r->get_smoothing(), loop);
+			}
+			std::vector<Gap> gaps;
+			if (r->get_crossings() == 1) gaps = find_gaps(line, bands, r->get_crossing_margin(), loop);
+			if (r->get_ground_mode() == ScatterPathMesh::GROUND_PATH && !gaps.empty()) { // a pipe or rail well above the road runs on over it
+				const std::vector<double> at = arc(line);
+				gaps.erase(std::remove_if(gaps.begin(), gaps.end(), [&](const Gap &g) {
+					const double mid = std::fmod(0.5 * (g.from + g.to), at.back() + 1e-9);
+					const Pt &q = line[std::min(line.size() - 1, (size_t)(std::lower_bound(at.begin(), at.end(), mid) - at.begin()))];
+					return q.y - ground(q.x, q.z) > 2.f;
+				}), gaps.end());
 			}
 			h.add((int32_t)i);
 			h.add((int32_t)r->get_ground_mode());
@@ -693,6 +744,7 @@ void TerrainPath::rebuild_path_meshes() {
 				if (!plain) {
 					for (int v : { q.id, q.role, q.repeat, (int)q.keep, (int)q.along_z }) h.add((int32_t)v);
 					h.add(q.length);
+					if (q.role == ScatterPathPiece::ROLE_GATE) h.add((int32_t)q.fixed);
 				}
 				h.add(q.src->lo);
 				h.add(q.src->hi);
@@ -706,7 +758,12 @@ void TerrainPath::rebuild_path_meshes() {
 				h.add(q.y);
 				if (q.corner) h.add((int32_t)-1);
 			}
-			strips.push_back({ i, r.ptr(), sources.get(), reversed, std::move(line) });
+			if (loop) h.add((int32_t)-2);
+			for (const Gap &g : gaps) {
+				h.add((float)g.from);
+				h.add((float)g.to);
+			}
+			strips.push_back({ i, r.ptr(), sources.get(), reversed, std::move(line), std::move(gaps) });
 		}
 		rule_sources.push_back(std::move(sources));
 	}
@@ -719,7 +776,7 @@ void TerrainPath::rebuild_path_meshes() {
 	PathMeshJob job;
 	job.lods = !preview_build;
 	int pieces = 0;
-	for (const Strip &S : strips) {
+	for (Strip &S : strips) {
 		const float scale = std::max(0.01f, S.r->get_mesh_scale());
 		const bool level = S.r->get_ground_mode() == ScatterPathMesh::GROUND_LEVEL, stretch = S.r->get_stretch_to_fit();
 		float reach = 0.f;
@@ -727,12 +784,6 @@ void TerrainPath::rebuild_path_meshes() {
 			const int cr = q.along_z ? 0 : 2;
 			reach = std::max(reach, std::max(std::fabs(q.src->lo[cr]), std::fabs(q.src->hi[cr])) * scale);
 		}
-		auto strip = std::make_shared<PathMeshJob::Strip>();
-		strip->rule = S.rule;
-		strip->line = make_line(simplify(S.line, 0.02, !level), reach);
-		const Line &line = strip->line;
-		const double total = line.length();
-		if (!(total > 0.0)) continue;
 		// which mesh goes where. Molds: every source, and after them the same turned round for the ends of a line that
 		// runs against the path (its start piece still joins the wall with the same side).
 		const int count = (int)S.sources->size();
@@ -741,6 +792,10 @@ void TerrainPath::rebuild_path_meshes() {
 			const Source &o = (*S.sources)[(size_t)q];
 			const int ax = o.along_z ? 2 : 0;
 			const Item item{ q, o.length > 0.f ? std::max(0.05, (double)o.length) : (double)(o.src->hi[ax] - o.src->lo[ax]) * scale, o.role == ScatterPathPiece::ROLE_MIDDLE && !o.keep };
+			if (o.role == ScatterPathPiece::ROLE_GATE) { // as long as its opening, unless it has a length of its own
+				if (set.gate.id < 0) set.gate = { q, item.length, !(o.length > 0.f) && !o.fixed };
+				continue;
+			}
 			if (o.role == ScatterPathPiece::ROLE_MIDDLE) set.middle.insert(set.middle.end(), (size_t)std::min(1000, o.repeat), item);
 			Item *slot = o.role == ScatterPathPiece::ROLE_BETWEEN ? &set.between : o.role == ScatterPathPiece::ROLE_START ? &set.start : o.role == ScatterPathPiece::ROLE_END ? &set.end : o.role == ScatterPathPiece::ROLE_CORNER ? &set.corner : nullptr;
 			if (slot && slot->id < 0) *slot = item; // (the first of its role)
@@ -750,11 +805,35 @@ void TerrainPath::rebuild_path_meshes() {
 		// laid out in the path's direction, so that start is its first point on both sides. A single stretched mesh fills
 		// the line evenly either way and is laid out along the line.
 		const bool turned = S.reversed && (count > 1 || (*S.sources)[0].id != 0 || !stretch);
-		std::vector<double> corners;
-		for (size_t q = 1; q + 1 < line.p.size(); q++)
-			if (line.p[q].corner) corners.push_back(turned ? total - line.s[q] : line.s[q]);
-		if (turned) std::reverse(corners.begin(), corners.end());
-		std::vector<Placed> row = layout(total, corners, set, stretch);
+		auto corners_of = [&](const std::vector<Pt> &p_p, const std::vector<double> &p_s) {
+			std::vector<double> o;
+			for (size_t q = 1; q + 1 < p_p.size(); q++)
+				if (p_p[q].corner) o.push_back(turned ? p_s.back() - p_s[q] : p_s[q]);
+			if (turned) std::reverse(o.begin(), o.end());
+			return o;
+		};
+		std::vector<Gap> gaps = S.gaps; // in the direction of the layout
+		const double measured = arc(S.line).back();
+		if (turned) {
+			for (Gap &g : gaps) g = { measured - g.to, measured - g.from };
+			for (Gap &g : gaps)
+				if (g.from < 0.0 && loop) g = { g.from + measured, g.to + measured };
+			std::sort(gaps.begin(), gaps.end(), [](const Gap &a, const Gap &b) { return a.from < b.from; });
+		}
+		fit_gaps(gaps, set.gate, measured, loop);
+		if (loop) { // it begins where a piece or an opening does
+			const double at = loop_start(gaps, corners_of(S.line, arc(S.line)), set);
+			if (at != 0.0) turn_line(S.line, turned ? measured - at : at);
+			for (Gap &g : gaps) g = { g.from - at, g.to - at };
+		}
+		auto strip = std::make_shared<PathMeshJob::Strip>();
+		strip->rule = S.rule;
+		strip->line = make_line(simplify(S.line, 0.02, !level), reach, loop);
+		const Line &line = strip->line;
+		const double total = line.length();
+		if (!(total > 0.0)) continue;
+		for (Gap &g : gaps) g = { g.from * total / measured, g.to * total / measured }; // (the reduced line is a hair shorter)
+		std::vector<Placed> row = layout_open(total, corners_of(line.p, line.s), gaps, set, stretch, loop);
 		if (turned) {
 			for (Placed &q : row) q.from = total - q.from - q.length;
 			std::reverse(row.begin(), row.end());

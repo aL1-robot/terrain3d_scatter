@@ -1362,6 +1362,23 @@ bool TerrainScatter::path_needs_run(TerrainPath *p_path, const AABB &p_area) {
 	return false;
 }
 
+// The fences and walls that open where this path crosses them (ScatterPathMesh.crossings) are rebuilt once it stops
+// changing. p_all: also this node's own, which a run would rebuild at its end anyway.
+void TerrainScatter::queue_crossed_meshes(TerrainPath *p_path, const AABB &p_area, bool p_all) {
+	if (!is_inside_tree() || !Engine::get_singleton()->is_editor_hint() || p_area.size == Vector3()) return;
+	const TypedArray<Node> nodes = get_tree()->get_nodes_in_group(sc_groups::volumes);
+	for (int i = 0; i < nodes.size(); i++) {
+		TerrainPath *p = Object::cast_to<TerrainPath>((Object *)nodes[i]);
+		if (!p || p == p_path || !p->opens_at_crossings()) continue;
+		TerrainScatter *ts = p->get_scatter();
+		if (!ts || (ts == this && !p_all) || ts->get_terrain() != get_terrain()) continue;
+		const AABB b = p->get_bounds();
+		if (b.position.x > p_area.position.x + p_area.size.x || b.position.x + b.size.x < p_area.position.x || b.position.z > p_area.position.z + p_area.size.z || b.position.z + b.size.z < p_area.position.z) continue;
+		ts->mesh_paths.insert(p->get_instance_id());
+		ts->mesh_paths_timer = debounce_seconds;
+	}
+}
+
 void TerrainScatter::on_volume_changed(Object *p_volume) {
 	TerrainArea *v = Object::cast_to<TerrainArea>(p_volume);
 	Object *terrain = get_terrain();
@@ -1372,6 +1389,10 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 	if (pth && pth->has_path_meshes() && (!auto_update || paused)) { // no run follows: its meshes are rebuilt on their own
 		mesh_paths.insert(v->get_instance_id());
 		mesh_paths_timer = debounce_seconds;
+	}
+	if (pth) {
+		const AABB now = pth->get_bounds(), was = pth->get_baked_bounds();
+		queue_crossed_meshes(pth, was.size == Vector3() ? now : now.size == Vector3() ? was : now.merge(was), !auto_update || paused);
 	}
 	if (!auto_update) return;
 	{
@@ -1962,6 +1983,7 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 	if (cl.size() < 2) return false;
 	r_def = sc::PathDef();
 	const int n = (int)cl.size();
+	r_def.loop = p_path->is_loop();
 	std::vector<float> ys(n, 0.f);
 	if (p_terrain) {
 		sc::TerrainView::Cursor cur;
@@ -2005,12 +2027,19 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 				cliffs = sc::detect_falls(ground, len / (float)std::max(1, n - 1), fp);
 			}
 			const int window = (int)std::lround(0.5f * p_path->use_smoothing_length()); // samples are ~1 m apart
-			sc::per_reach(ys, cliffs, [&](std::vector<float> &part, int) { sc::smooth_heights(part, window); });
-			if (p_path->use_downhill()) sc::make_downhill(ys);
-			sc::per_reach(ys, cliffs, [&](std::vector<float> &part, int from) { // on steep ground: rapids, not a trench
-				const std::vector<float> g(ground.begin() + from, ground.begin() + from + part.size());
-				sc::limit_cut(part, g, p_path->use_max_cut());
-			});
+			if (r_def.loop) { // no step where it closes; and round and round there is no downhill
+				sc::on_loop(ys, ground, window + 4, [&](std::vector<float> &y, const std::vector<float> &g) {
+					sc::smooth_heights(y, window);
+					sc::limit_cut(y, g, p_path->use_max_cut());
+				});
+			} else {
+				sc::per_reach(ys, cliffs, [&](std::vector<float> &part, int) { sc::smooth_heights(part, window); });
+				if (p_path->use_downhill()) sc::make_downhill(ys);
+				sc::per_reach(ys, cliffs, [&](std::vector<float> &part, int from) { // on steep ground: rapids, not a trench
+					const std::vector<float> g(ground.begin() + from, ground.begin() + from + part.size());
+					sc::limit_cut(part, g, p_path->use_max_cut());
+				});
+			}
 		}
 		// a branch meets its main river's bed where it joins it: no step into the main channel (a branch higher up)
 		// and no trench dug into the main bed (a branch lower down). Its last stretch eases onto the main bed.
@@ -4213,6 +4242,7 @@ void TerrainScatter::on_shape_exit(TerrainArea *p_shape) {
 		collect_owned_ids(p_shape->get_profile(), ids);
 		for (int id : ids) extra_clear_ids.insert(id);
 	}
+	if (TerrainPath *pth = Object::cast_to<TerrainPath>(p_shape)) queue_crossed_meshes(pth, all, true); // the openings it made close again
 	if (p_shape->is_protect()) dirty_other_nodes(cells, "a protect-terrain area was removed");
 	const auto rec = volume_records.find(p_shape->get_instance_id());
 	if (!p_shape->is_path() || rec == volume_records.end() || rec->second.ground) mark_dependents(all, p_shape); // E1

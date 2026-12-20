@@ -77,6 +77,55 @@ inline void sharpen_corners(std::vector<Pt> &r_cl, std::vector<float> &r_d, doub
 	r_d.swap(e);
 }
 
+// A closed line (its last point is its first): moves the point where it starts to the middle of its straightest stretch
+// (the least turning within p_reach metres), so everything done to it as a line with two ends meets there without a kink.
+// Not on a corner, nor where an offset line has loops to cut off.
+inline void seam_on_straight(std::vector<Pt> &r_cl, std::vector<float> &r_d, double p_reach) {
+	std::vector<Pt> c;
+	std::vector<float> d;
+	for (size_t i = 0; i < r_cl.size(); i++) {
+		if (!c.empty() && std::hypot(r_cl[i].x - c.back().x, r_cl[i].z - c.back().z) < 1e-4) continue;
+		c.push_back(r_cl[i]);
+		d.push_back(r_d[i]);
+	}
+	while (c.size() > 1 && std::hypot(c.back().x - c[0].x, c.back().z - c[0].z) < 1e-3) {
+		c.pop_back();
+		d.pop_back();
+	}
+	const int n = (int)c.size();
+	if (n < 3) return;
+	std::vector<double> turn(n), len(n); // at point i; from i to i + 1
+	for (int i = 0; i < n; i++) {
+		const Pt &a = c[(i + n - 1) % n], &b = c[i], &e = c[(i + 1) % n];
+		const double ax = b.x - a.x, az = b.z - a.z, bx = e.x - b.x, bz = e.z - b.z;
+		turn[i] = std::fabs(std::atan2(ax * bz - az * bx, ax * bx + az * bz));
+		len[i] = std::hypot(bx, bz);
+	}
+	int at = 0;
+	double best = 1e30;
+	for (int i = 0; i < n; i++) {
+		double sum = 0.0, run = 0.5 * len[i];
+		for (int k = 1; k < n && run < p_reach; run += len[(i + k) % n], k++) sum += turn[(i + k) % n];
+		run = 0.5 * len[i];
+		for (int k = 0; k < n && run < p_reach; k++, run += len[(i + n - k) % n]) sum += turn[(i + n - k) % n];
+		if (sum < best - 1e-3) {
+			best = sum;
+			at = i;
+		}
+	}
+	const Pt &a = c[at], &b = c[(at + 1) % n];
+	const Pt mid{ 0.5 * (a.x + b.x), 0.5 * (a.z + b.z), 0.5f * (a.y + b.y) };
+	const float md = 0.5f * (d[at] + d[(at + 1) % n]);
+	r_cl.assign(1, mid);
+	r_d.assign(1, md);
+	for (int k = 1; k <= n; k++) {
+		r_cl.push_back(c[(at + k) % n]);
+		r_d.push_back(d[(at + k) % n]);
+	}
+	r_cl.push_back(mid);
+	r_d.push_back(md);
+}
+
 // The line p_d metres to the left of a centre line (one value per sample, < 0 = right), seen in its direction with Y up.
 // The outside of a sharp corner is rounded (a marked one stays sharp, up to 120 degrees); the loops an offset line makes on the inside of a bend tighter than the
 // offset are cut off where the line crosses itself. Heights are the centre line's.
@@ -140,6 +189,7 @@ inline std::vector<Pt> offset_line(const std::vector<Pt> &p_cl, const std::vecto
 			if (std::fabs(den) < 1e-12) continue;
 			const double t = ((p.x - a.x) * sz - (p.z - a.z) * sx) / den, u = ((p.x - a.x) * rz - (p.z - a.z) * rx) / den;
 			if (t < 0.0 || t > 1.0 || u < 0.0 || u > 1.0) continue;
+			if (i == 0 && j + 2 == o.size() && std::hypot(q.x - a.x, q.z - a.z) < 1e-6) continue; // a closed line meets itself there
 			hit = j; // the last crossing in reach: nested loops go too
 			at = { a.x + rx * t, a.z + rz * t, (float)(a.y + (b.y - a.y) * t) };
 		}
@@ -177,10 +227,51 @@ inline std::vector<double> arc(const std::vector<Pt> &p) {
 	return s;
 }
 
-// Heights averaged over p_window metres along the line (a straight slope stays as it is, also at the ends).
-inline void smooth_heights(std::vector<Pt> &r_p, double p_window) {
+// A closed line started p_s metres further along (its last point stays its first).
+inline void turn_line(std::vector<Pt> &r_p, double p_s) {
+	const int n = (int)r_p.size();
+	if (n < 3) return;
+	const std::vector<double> s = arc(r_p);
+	p_s -= s[n - 1] * std::floor(p_s / s[n - 1]);
+	const int k = std::min(n - 2, std::max(0, (int)(std::upper_bound(s.begin(), s.end(), p_s) - s.begin()) - 1));
+	const double l = s[k + 1] - s[k], u = l > 0.0 ? (p_s - s[k]) / l : 0.0;
+	const Pt &a = r_p[k], &b = r_p[k + 1];
+	Pt at{ a.x + (b.x - a.x) * u, a.z + (b.z - a.z) * u, (float)(a.y + (b.y - a.y) * u) };
+	if ((p_s - s[k]) < 1e-6) at = a;
+	std::vector<Pt> o;
+	o.push_back(at);
+	for (int i = k + 1; i < n - 1; i++) o.push_back(r_p[i]);
+	for (int i = 0; i <= k; i++) o.push_back(r_p[i]);
+	if (std::hypot(o.back().x - at.x, o.back().z - at.z) > 1e-6) o.push_back(at);
+	r_p.swap(o);
+}
+
+// Heights averaged over p_window metres along the line (a straight slope stays as it is, also at the ends). p_loop: the
+// line is closed, the average goes on across its seam.
+inline void smooth_heights(std::vector<Pt> &r_p, double p_window, bool p_loop = false) {
 	const int n = (int)r_p.size();
 	if (n < 3 || p_window <= 0.0) return;
+	if (p_loop) {
+		const double total = arc(r_p).back(), pad = std::min(p_window, total);
+		std::vector<Pt> q;
+		double run = 0.0;
+		int before = 0; // as many points as half the window needs, from the end of the line
+		while (before < n - 1 && run < 0.5 * pad) {
+			run += std::hypot(r_p[n - 1 - before].x - r_p[n - 2 - before].x, r_p[n - 1 - before].z - r_p[n - 2 - before].z);
+			before++;
+		}
+		q.insert(q.end(), r_p.begin() + (n - 1 - before), r_p.begin() + (n - 1));
+		q.insert(q.end(), r_p.begin(), r_p.end());
+		run = 0.0;
+		for (int i = 1; i < n && run < 0.5 * pad; i++) {
+			run += std::hypot(r_p[i].x - r_p[i - 1].x, r_p[i].z - r_p[i - 1].z);
+			q.push_back(r_p[i]);
+		}
+		smooth_heights(q, pad);
+		for (int i = 0; i < n; i++) r_p[i].y = q[(size_t)(before + i)].y;
+		r_p[n - 1].y = r_p[0].y;
+		return;
+	}
 	const std::vector<double> s = arc(r_p);
 	std::vector<double> sum(n, 0.0); // integral of the height
 	for (int i = 1; i < n; i++) sum[i] = sum[i - 1] + 0.5 * ((double)r_p[i].y + r_p[i - 1].y) * (s[i] - s[i - 1]);
@@ -256,8 +347,8 @@ struct Line {
 	int segment_at(double p_s) const { return std::min((int)seg.size() - 1, std::max(0, (int)(std::upper_bound(s.begin(), s.end(), p_s) - s.begin()) - 1)); }
 };
 
-// p_reach: how far the mesh reaches to the sides of the line (m).
-inline Line make_line(const std::vector<Pt> &p_points, double p_reach) {
+// p_reach: how far the mesh reaches to the sides of the line (m). p_loop: its last point is its first.
+inline Line make_line(const std::vector<Pt> &p_points, double p_reach, bool p_loop = false) {
 	std::vector<Pt> c;
 	for (const Pt &q : p_points)
 		if (c.empty() || std::hypot(q.x - c.back().x, q.z - c.back().z) > 1e-4) c.push_back(q);
@@ -299,8 +390,8 @@ inline Line make_line(const std::vector<Pt> &p_points, double p_reach) {
 		g.az = g.bz = g.fz;
 		g.sa = g.sb = g.slope;
 	}
-	for (int i = 1; i < n; i++) {
-		Line::Seg &a = l.seg[i - 1], &b = l.seg[i];
+	for (int i = p_loop && n > 2 ? 0 : 1; i < n; i++) {
+		Line::Seg &a = l.seg[i ? i - 1 : n - 1], &b = l.seg[i];
 		double hx = a.fx + b.fx, hz = a.fz + b.fz;
 		const double h = std::hypot(hx, hz);
 		if (h < 1e-6) continue; // doubles back on itself
@@ -343,11 +434,12 @@ struct Item {
 struct Set {
 	std::vector<Item> middle; // in turn, again from the first after the last and in every stretch
 	Item between, start, end, corner; // between: one between every two middles
+	Item gate; // in the openings (layout_open); flex: as long as the opening
 };
 struct Placed {
 	int id;
 	double from, length;
-	int role; // 0 middle, 1 between, 2 start, 3 end, 4 corner
+	int role; // 0 middle, 1 between, 2 start, 3 end, 4 corner, 5 gate
 };
 inline std::vector<Placed> layout(double p_line, const std::vector<double> &p_corners, const Set &S, bool p_stretch) {
 	std::vector<Placed> o;
@@ -418,6 +510,158 @@ inline std::vector<Placed> layout(double p_line, const std::vector<double> &p_co
 		}
 	at = fill(at, stop);
 	if (last.id >= 0) o.push_back({ last.id, p_stretch || S.middle.empty() ? stop : at, last.length, 3 }); // right after the last middle
+	return o;
+}
+
+// ---- where other paths cross the line
+// Another path on the plan: its centre line and half its width.
+struct Band {
+	std::vector<Pt> p;
+	std::vector<float> hw; // per point
+	double x0 = 1e30, z0 = 1e30, x1 = -1e30, z1 = -1e30;
+	void add(double x, double z, float p_hw) {
+		p.push_back({ x, z, 0.f });
+		hw.push_back(p_hw);
+		x0 = std::min(x0, x - p_hw);
+		z0 = std::min(z0, z - p_hw);
+		x1 = std::max(x1, x + p_hw);
+		z1 = std::max(z1, z + p_hw);
+	}
+};
+
+// Metres from a point to the nearest band's edge, < 0 = on it (far away: never more than it really is).
+inline double band_distance(const std::vector<Band> &p_bands, double x, double z) {
+	double best = 1e30;
+	for (const Band &b : p_bands) {
+		const double ox = std::max(0.0, std::max(b.x0 - x, x - b.x1)), oz = std::max(0.0, std::max(b.z0 - z, z - b.z1)), box = std::hypot(ox, oz);
+		if (box >= best) continue;
+		if (box > 20.0) {
+			best = box;
+			continue;
+		}
+		for (size_t i = 0; i + 1 < b.p.size(); i++) {
+			const double dx = b.p[i + 1].x - b.p[i].x, dz = b.p[i + 1].z - b.p[i].z, l2 = dx * dx + dz * dz;
+			const double u = l2 > 0.0 ? std::min(1.0, std::max(0.0, ((x - b.p[i].x) * dx + (z - b.p[i].z) * dz) / l2)) : 0.0;
+			best = std::min(best, std::hypot(x - b.p[i].x - dx * u, z - b.p[i].z - dz * u) - (b.hw[i] + (b.hw[i + 1] - b.hw[i]) * u));
+		}
+	}
+	return best;
+}
+
+struct Gap { // an opening, metres along the line; on a closed line `to` may lie beyond its length (across the seam)
+	double from, to;
+};
+
+// Openings closer together than p_least become one.
+inline void merge_gaps(std::vector<Gap> &r, double p_total, bool p_loop, double p_least) {
+	std::sort(r.begin(), r.end(), [](const Gap &a, const Gap &b) { return a.from < b.from; });
+	std::vector<Gap> o;
+	for (const Gap &g : r) {
+		if (!o.empty() && g.from - o.back().to < p_least) o.back().to = std::max(o.back().to, g.to);
+		else o.push_back(g);
+	}
+	while (p_loop && o.size() > 1 && o[0].from + p_total - o.back().to < p_least) { // across the seam
+		o.back().to = std::max(o.back().to, o[0].to + p_total);
+		o.erase(o.begin());
+	}
+	if (p_loop && o.size() == 1 && o[0].to - o[0].from > p_total - p_least) o[0] = { 0.0, p_total };
+	r.swap(o);
+}
+
+// Where the line (points at most about 0.25 m apart) runs within p_margin metres of a band.
+inline std::vector<Gap> find_gaps(const std::vector<Pt> &p, const std::vector<Band> &p_bands, double p_margin, bool p_loop) {
+	std::vector<Gap> o;
+	if (p.size() < 2 || p_bands.empty()) return o;
+	const std::vector<double> s = arc(p);
+	auto at = [&](double x, double z) { return band_distance(p_bands, x, z) - p_margin; };
+	auto edge = [&](size_t i, bool p_in) { // between points i and i + 1; p_in: i + 1 is inside
+		double a = 0.0, b = 1.0;
+		for (int k = 0; k < 16; k++) {
+			const double u = 0.5 * (a + b);
+			const bool in = at(p[i].x + (p[i + 1].x - p[i].x) * u, p[i].z + (p[i + 1].z - p[i].z) * u) < 0.0;
+			(in == p_in ? b : a) = u;
+		}
+		return s[i] + (s[i + 1] - s[i]) * 0.5 * (a + b);
+	};
+	double d = at(p[0].x, p[0].z), from = 0.0;
+	for (size_t i = 0; i + 1 < p.size();) {
+		if (d > 1.0) { // nothing that near: on to where it could be (a band may widen along its way too)
+			const double far = s[i] + 0.4 * d;
+			while (i + 1 < p.size() && s[i + 1] < far) i++;
+			if (i + 1 >= p.size()) break;
+			d = at(p[i].x, p[i].z);
+			if (d > 1.0) {
+				i++;
+				d = at(p[i].x, p[i].z);
+				continue;
+			}
+		}
+		const double e = at(p[i + 1].x, p[i + 1].z);
+		if (d >= 0.0 && e < 0.0) from = edge(i, true);
+		else if (d < 0.0 && e >= 0.0) o.push_back({ from, edge(i, false) });
+		d = e;
+		i++;
+	}
+	if (d < 0.0) o.push_back({ from, s.back() });
+	merge_gaps(o, s.back(), p_loop, 0.5);
+	return o;
+}
+
+// A gate with a length of its own: the row comes up to it, whatever the width of the opening. Not at an open line's ends.
+inline void fit_gaps(std::vector<Gap> &r, const Item &p_gate, double p_total, bool p_loop) {
+	if (p_gate.id < 0 || p_gate.flex || (p_loop && r.size() == 1 && r[0].to - r[0].from >= p_total)) return;
+	for (Gap &g : r) {
+		if (!p_loop && (g.from <= 1e-6 || g.to >= p_total - 1e-6)) continue;
+		const double c = 0.5 * (g.from + g.to), a = c - 0.5 * p_gate.length, b = c + 0.5 * p_gate.length;
+		if (p_loop ? p_gate.length < p_total : a > 0.0 && b < p_total) g = { a, b };
+	}
+	merge_gaps(r, p_total, p_loop, 0.01);
+}
+
+// Where a closed line has to start for layout_open: at an opening, else with a corner's piece, else anywhere.
+inline double loop_start(const std::vector<Gap> &p_gaps, const std::vector<double> &p_corners, const Set &S) {
+	if (!p_gaps.empty()) return p_gaps[0].from;
+	if (!p_corners.empty() && S.corner.id >= 0) return p_corners[0] - 0.5 * S.corner.length;
+	return 0.0;
+}
+
+// As layout, with openings: every stretch between them is a row with its own start and end, and the gate stands in them.
+// A closed line has no start and no end: it begins as loop_start says.
+inline std::vector<Placed> layout_open(double p_line, const std::vector<double> &p_corners, const std::vector<Gap> &p_gaps, const Set &S, bool p_stretch, bool p_loop) {
+	if (p_gaps.empty()) {
+		if (!p_loop) return layout(p_line, p_corners, S, p_stretch);
+		Set t = S;
+		const bool corner = !p_corners.empty() && S.corner.id >= 0;
+		t.start = corner ? S.corner : S.between;
+		t.end.id = -1;
+		std::vector<double> rest;
+		for (double c : p_corners)
+			if (!corner || c > S.corner.length) rest.push_back(c);
+		std::vector<Placed> o = layout(p_line, rest, t, p_stretch);
+		if (!o.empty() && o[0].role == 2) o[0].role = corner ? 4 : 1;
+		return o;
+	}
+	std::vector<Placed> o;
+	auto row = [&](double a, double b) {
+		if (b - a < 0.3) return;
+		std::vector<double> c;
+		for (double s : p_corners)
+			if (s > a && s < b) c.push_back(s - a);
+		for (Placed q : layout(b - a, c, S, p_stretch)) {
+			q.from += a;
+			o.push_back(q);
+		}
+	};
+	if (!p_loop) row(0.0, p_gaps[0].from);
+	for (size_t i = 0; i < p_gaps.size(); i++) {
+		const Gap &g = p_gaps[i];
+		const bool inside = p_loop ? g.to - g.from < p_line - 1e-6 : g.from > 1e-6 && g.to < p_line - 1e-6;
+		if (S.gate.id >= 0 && inside) {
+			const double l = S.gate.flex ? g.to - g.from : S.gate.length, a = 0.5 * (g.from + g.to - l);
+			if (a >= -1e-6 && a + l <= p_line + 1e-6) o.push_back({ S.gate.id, a, l, 5 });
+		}
+		row(g.to, i + 1 < p_gaps.size() ? p_gaps[i + 1].from : p_line);
+	}
 	return o;
 }
 

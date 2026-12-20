@@ -23,6 +23,15 @@
 		<member name="corner_angle" type="float" setter="set_corner_angle" getter="get_corner_angle" default="40.0">
 			With a Corner or Between piece in [member pieces]: how many degrees the path has to turn at one spot (within about a metre) to count as a corner. Wide bends are no corners, the meshes just follow them. For a real corner set the point's [b]Handles[/b] to Sharp.
 		</member>
+		<member name="crossing_margin" type="float" setter="set_crossing_margin" getter="get_crossing_margin" default="0.5">
+			Metres left free on both sides of a road or river that crosses, beyond the edge of its flat part ([member TerrainPath.width]). Used when [member crossings] leaves an opening.
+		</member>
+		<member name="crossings" type="int" setter="set_crossings" getter="get_crossings" default="1">
+			What the meshes do where another path crosses them.
+			[b]Run on[/b] (0): nothing, they go straight across.
+			[b]Leave an opening[/b] (1): they stop at the edge of the road or river and go on behind it, each side with its own end (an End, Start or Between piece from [member pieces]). Add a Gate piece to close the opening with a gate. A row that ends on a road ends at its edge.
+			Only paths that are something on the ground count: those with [member TerrainPath.carve], paint, a road or water mesh, and rivers. Two fences that cross don't cut each other. With [member ground_mode] Path height, meshes more than 2 m above the ground run on over the road. The openings follow when the road is moved, made wider or deleted.
+		</member>
 		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
 			Off: this mesh is not built.
 		</member>

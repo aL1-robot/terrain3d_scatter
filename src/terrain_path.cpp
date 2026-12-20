@@ -124,7 +124,8 @@ void TerrainPath::set_path_mode(int v) {
 		if (is_node_ready() && water_preset == 0) set_water_preset(1);
 	}
 	notify_property_list_changed();
-	notify_changed();
+	if (closed_loop && is_node_ready() && get_curve().is_valid()) set_curve_data(get_curve_data()); // a river opens the loop (notifies)
+	else notify_changed();
 	update_gizmos();
 }
 
@@ -266,6 +267,34 @@ void TerrainPath::set_point_depth_offsets(const PackedFloat32Array &v) {
 	update_gizmos();
 }
 
+std::vector<float> TerrainPath::point_distances() const {
+	Ref<Curve3D> c = get_curve();
+	const int pc = c.is_valid() ? (int)c->get_point_count() : 0;
+	const float len = pc >= 2 ? (float)c->get_baked_length() : 0.f;
+	const bool loop = is_loop();
+	std::vector<float> offs((size_t)pc, 0.f);
+	for (int i = 1; i < pc; i++) {
+		offs[i] = i == pc - 1 && !loop ? len : (float)c->get_closest_offset(c->get_point_position(i));
+		offs[i] = std::max(offs[i], offs[i - 1]);
+	}
+	if (loop) offs.push_back(len);
+	return offs;
+}
+
+// The curve closes when asked to and it can (a river can't, nor can two points); switching back opens it again.
+bool TerrainPath::wants_closed() const {
+	const Ref<Curve3D> c = get_curve();
+	return closed_loop && can_loop() && c.is_valid() && c->get_point_count() >= 3;
+}
+
+void TerrainPath::set_closed_loop(bool v) {
+	if (v == closed_loop) return;
+	closed_loop = v;
+	if (!is_node_ready() || get_curve().is_null()) return; // (loading: at ready)
+	if (v && can_loop() && get_curve()->get_point_count() < 3) UtilityFunctions::push_warning(String("TerrainPath '") + String(get_name()) + "': closed_loop needs at least 3 points.");
+	set_curve_data(get_curve_data()); // closes the curve, its Auto handles bend round the new corner, and notifies
+}
+
 std::vector<float> TerrainPath::blend_point_values(const PackedFloat32Array &p_values, int p_count) const {
 	std::vector<float> out(std::max(0, p_count), 0.f);
 	Ref<Curve3D> c = get_curve();
@@ -274,17 +303,14 @@ std::vector<float> TerrainPath::blend_point_values(const PackedFloat32Array &p_v
 	bool any = false;
 	for (int i = 0; i < pc && i < p_values.size(); i++) any = any || p_values[i] != 0.f;
 	if (!any) return out;
-	auto val = [&](int i) { return i < p_values.size() ? (float)p_values[i] : 0.f; };
+	auto val = [&](int i) { return i % pc < p_values.size() ? (float)p_values[i % pc] : 0.f; }; // (a loop: the first again)
 	const float len = (float)c->get_baked_length();
-	std::vector<float> offs(pc, 0.f);
-	for (int i = 0; i < pc; i++) {
-		offs[i] = i == 0 ? 0.f : (i == pc - 1 ? len : (float)c->get_closest_offset(c->get_point_position(i)));
-		if (i > 0) offs[i] = std::max(offs[i], offs[i - 1]);
-	}
+	const std::vector<float> offs = point_distances();
+	const int last = (int)offs.size() - 1;
 	int seg = 0;
 	for (int k = 0; k < p_count; k++) {
 		const float d = p_count > 1 ? len * (float)k / (float)(p_count - 1) : 0.f;
-		while (seg < pc - 2 && d > offs[seg + 1]) seg++;
+		while (seg < last - 1 && d > offs[seg + 1]) seg++;
 		const float span = offs[seg + 1] - offs[seg];
 		float u = span > 1e-5f ? std::min(1.f, std::max(0.f, (d - offs[seg]) / span)) : 0.f;
 		u = u * u * (3.f - 2.f * u);
@@ -413,7 +439,7 @@ std::vector<int> TerrainPath::point_samples(int p_count) const {
 	const float len = (float)c->get_baked_length();
 	std::vector<int> at(pc, 0);
 	for (int i = 0; i < pc; i++) {
-		const float o = i == 0 ? 0.f : (i == pc - 1 ? len : (float)c->get_closest_offset(c->get_point_position(i)));
+		const float o = i == 0 ? 0.f : (i == pc - 1 && !is_loop() ? len : (float)c->get_closest_offset(c->get_point_position(i)));
 		at[i] = std::min(p_count - 1, std::max(0, (int)std::lround(len > 1e-4f ? o / len * (float)(p_count - 1) : 0.f)));
 		if (i > 0) at[i] = std::max(at[i], at[i - 1]);
 	}
@@ -481,11 +507,12 @@ void TerrainPath::set_point_handle_modes(const PackedInt32Array &v) {
 	update_gizmos();
 }
 
-void TerrainPath::auto_tangent(const PackedVector3Array &p_pos, int p_index, bool p_flat, Vector3 &r_in, Vector3 &r_out) {
+void TerrainPath::auto_tangent(const PackedVector3Array &p_pos, int p_index, bool p_flat, bool p_loop, Vector3 &r_in, Vector3 &r_out) {
 	r_in = r_out = Vector3();
 	const int n = p_pos.size();
 	if (n < 2 || p_index < 0 || p_index >= n) return;
-	const Vector3 prev = p_pos[std::max(0, p_index - 1)], next = p_pos[std::min(n - 1, p_index + 1)], p = p_pos[p_index];
+	p_loop = p_loop && n > 2;
+	const Vector3 prev = p_pos[p_loop ? (p_index + n - 1) % n : std::max(0, p_index - 1)], next = p_pos[p_loop ? (p_index + 1) % n : std::min(n - 1, p_index + 1)], p = p_pos[p_index];
 	auto flat = [&](Vector3 v) {
 		if (p_flat) v.y = 0.f;
 		return v;
@@ -494,8 +521,8 @@ void TerrainPath::auto_tangent(const PackedVector3Array &p_pos, int p_index, boo
 	if (dir.length() < 1e-6f) return;
 	dir = dir.normalized();
 	float lo = flat(next - p).length() / 3.f, li = flat(p - prev).length() / 3.f;
-	if (p_index == 0) li = lo; // the end points: one neighbour, same length both sides (only one side shapes the curve)
-	if (p_index == n - 1) lo = li;
+	if (p_index == 0 && !p_loop) li = lo; // the end points: one neighbour, same length both sides (only one side shapes the curve)
+	if (p_index == n - 1 && !p_loop) lo = li;
 	r_out = dir * lo;
 	r_in = -dir * li;
 }
@@ -529,7 +556,7 @@ void TerrainPath::set_curve_data(const Array &p_data) {
 				any = true;
 			} else if (mode == HANDLE_AUTO) {
 				Vector3 ti, to;
-				auto_tangent(pos, i, flat_tangents(), ti, to);
+				auto_tangent(pos, i, flat_tangents(), closed_loop && can_loop(), ti, to);
 				in.set(i, ti);
 				out.set(i, to);
 				any = true;
@@ -550,6 +577,7 @@ void TerrainPath::on_shape_reset() {
 	// P2: a new path is a smooth curve with handles you can grab
 	Ref<Curve3D> c = get_curve();
 	if (c.is_null()) return;
+	closed_loop = false; // a straight line again
 	const int n = (int)c->get_point_count();
 	PackedVector3Array pos;
 	for (int i = 0; i < n; i++) pos.push_back(c->get_point_position(i));
@@ -557,7 +585,7 @@ void TerrainPath::on_shape_reset() {
 	for (int i = 0; i < n; i++) {
 		point_handle_modes.set(i, HANDLE_AUTO);
 		Vector3 ti, to;
-		auto_tangent(pos, i, flat_tangents(), ti, to);
+		auto_tangent(pos, i, flat_tangents(), false, ti, to);
 		c->set_point_in(i, ti);
 		c->set_point_out(i, to);
 	}
@@ -579,24 +607,23 @@ std::vector<float> TerrainPath::base_widths_along(int p_count) const {
 	const float len = (float)c->get_baked_length();
 	const int pc = (int)c->get_point_count();
 	// where each point sits along the line (metres), never going backwards
-	std::vector<float> offs(pc, 0.f);
+	std::vector<float> offs;
 	bool any_offset = false;
-	for (int i = 0; i < pc; i++) {
-		offs[i] = i == 0 ? 0.f : (i == pc - 1 ? len : (float)c->get_closest_offset(c->get_point_position(i)));
-		if (i > 0) offs[i] = std::max(offs[i], offs[i - 1]);
-		any_offset = any_offset || get_point_width_offset(i) != 0.f;
-	}
+	for (int i = 0; i < pc; i++) any_offset = any_offset || get_point_width_offset(i) != 0.f;
+	if (any_offset) offs = point_distances();
+	const int last = (int)offs.size() - 1;
 	int seg = 0;
 	for (int k = 0; k < p_count; k++) {
 		const float t = p_count > 1 ? (float)k / (float)(p_count - 1) : 0.f;
 		const float d = len * t;
 		float w = width * width_at(t);
 		if (any_offset) {
-			while (seg < pc - 2 && d > offs[seg + 1]) seg++;
+			while (seg < last - 1 && d > offs[seg + 1]) seg++;
 			const float span = offs[seg + 1] - offs[seg];
 			float u = span > 1e-5f ? std::min(1.f, std::max(0.f, (d - offs[seg]) / span)) : 0.f;
 			u = u * u * (3.f - 2.f * u); // eases into each point, so the point's width is reached exactly there
-			w += get_point_width_offset(seg) + (get_point_width_offset(seg + 1) - get_point_width_offset(seg)) * u;
+			const float a = get_point_width_offset(seg), b = get_point_width_offset((seg + 1) % pc); // (a loop: the first again)
+			w += a + (b - a) * u;
 		}
 		out[k] = std::max(0.1f, w);
 	}
@@ -695,8 +722,9 @@ void TerrainPath::apply_curl(PackedVector3Array &r_cl, std::vector<float> &r_w, 
 	const float fade_len = std::max(1e-3f, std::min(0.3f * len, std::max(1.5f * width, 0.5f * tiling)));
 	auto ease = [](float t) { t = std::min(1.f, std::max(0.f, t)); return t * t * (3.f - 2.f * t); };
 	const PackedVector3Array src = r_cl;
+	const bool loop = is_loop() && n > 3; // (its last sample is its first)
 	for (int i = 0; i < n; i++) {
-		const Vector3 a = src[std::max(0, i - 1)], b = src[std::min(n - 1, i + 1)];
+		const Vector3 a = src[loop && i == 0 ? n - 2 : std::max(0, i - 1)], b = src[loop && i == n - 1 ? 1 : std::min(n - 1, i + 1)];
 		Vector2 dir(b.x - a.x, b.z - a.z);
 		if (dir.length() < 1e-6f) continue;
 		dir = dir.normalized();
@@ -706,7 +734,7 @@ void TerrainPath::apply_curl(PackedVector3Array &r_cl, std::vector<float> &r_w, 
 		// each bank moves with the flow where it lies (across the path only: along it would just bunch the samples)
 		const float sl = flow(c.x + nrm.x * hw, c.y + nrm.y * hw).dot(nrm);
 		const float sr = flow(c.x - nrm.x * hw, c.y - nrm.y * hw).dot(nrm);
-		const float f = ease(along[i] / fade_len) * ease((len - along[i]) / fade_len);
+		const float f = loop ? 1.f : ease(along[i] / fade_len) * ease((len - along[i]) / fade_len);
 		const float shift = 0.5f * (sl + sr) * f;
 		r_cl.set(i, Vector3(src[i].x + nrm.x * shift, src[i].y, src[i].z + nrm.y * shift));
 		r_w[i] = std::max(0.1f, r_w[i] + (sl - sr) * f);
@@ -740,8 +768,10 @@ bool TerrainPath::point_frame(int p_index, Vector3 &r_world, Vector2 &r_normal, 
 	const float len = (float)c->get_baked_length();
 	if (len <= 1e-4f) return false;
 	const int pc = (int)c->get_point_count();
-	const float d = p_index == 0 ? 0.f : (p_index == pc - 1 ? len : (float)c->get_closest_offset(c->get_point_position(p_index)));
-	const Vector3 a = xf.xform(c->sample_baked(std::max(0.f, d - 0.5f), true)), b = xf.xform(c->sample_baked(std::min(len, d + 0.5f), true));
+	const bool loop = is_loop();
+	const float d = p_index == 0 ? 0.f : (p_index == pc - 1 && !loop ? len : (float)c->get_closest_offset(c->get_point_position(p_index)));
+	const float before = loop && d < 0.5f ? std::max(0.f, len + d - 0.5f) : std::max(0.f, d - 0.5f), after = loop && d > len - 0.5f ? std::min(len, d + 0.5f - len) : std::min(len, d + 0.5f);
+	const Vector3 a = xf.xform(c->sample_baked(before, true)), b = xf.xform(c->sample_baked(after, true));
 	Vector2 dir(b.x - a.x, b.z - a.z);
 	if (dir.length() < 1e-6f) return false;
 	dir = dir.normalized();
@@ -926,8 +956,10 @@ void TerrainPath::get_draped_edges(float p_spacing, PackedVector3Array &r_left, 
 	const PackedVector3Array cl = get_centerline(p_spacing);
 	const float fallback = is_inside_tree() ? get_global_position().y : get_position().y;
 	const std::vector<float> ws = widths_along((int)cl.size());
+	const int last = (int)cl.size() - 1;
+	const bool loop = is_loop() && last > 2;
 	for (int i = 0; i < cl.size(); i++) {
-		const Vector3 a = cl[std::max(0, i - 1)], b = cl[std::min((int)cl.size() - 1, i + 1)];
+		const Vector3 a = cl[loop && i == 0 ? last - 1 : std::max(0, i - 1)], b = cl[loop && i == last ? 1 : std::min(last, i + 1)];
 		Vector2 dir(b.x - a.x, b.z - a.z);
 		if (dir.length() < 1e-6f) continue;
 		dir = dir.normalized();
@@ -1477,7 +1509,9 @@ void TerrainPath::set_mesh_type(int v) {
 	if (v == 1) mesh_cast_shadows = true;
 	if (is_node_ready()) fill_default_materials(); // (while loading: at ready, after the saved slots are set)
 	notify_property_list_changed();
+	if (closed_loop && is_node_ready() && get_curve().is_valid()) set_curve_data(get_curve_data()); // water opens the loop
 	on_mesh_setting_changed();
+	if (TerrainScatter *ts = is_inside_tree() && is_node_ready() ? get_scatter() : nullptr) ts->queue_crossed_meshes(this, get_bounds(), true);
 }
 
 // In the editor, a river's empty material slots (the water surface, its waterfalls and the foam where they land) get
@@ -1668,8 +1702,10 @@ void TerrainPath::rebuild_surface_mesh() {
 	// abruptly and cross each other on the inside, folding the surface into steps.
 	std::vector<Vector2> nrm(n, Vector2(1.f, 0.f)), dirs(n, Vector2(0.f, 1.f));
 	std::vector<float> along(n, 0.f);
+	const bool loop = is_loop() && !water && n > 3; // the last row is the first
+	if (loop) cl.set(n - 1, cl[0]);
 	for (int i = 0; i < n; i++) {
-		const Vector3 a = cl[std::max(0, i - 1)], b = cl[std::min(n - 1, i + 1)];
+		const Vector3 a = cl[loop && i == 0 ? n - 2 : std::max(0, i - 1)], b = cl[loop && i == n - 1 ? 1 : std::min(n - 1, i + 1)];
 		Vector2 dir(b.x - a.x, b.z - a.z);
 		if (dir.length() > 1e-6f) dirs[i] = dir.normalized();
 		else if (i > 0) dirs[i] = dirs[i - 1];
@@ -1682,7 +1718,10 @@ void TerrainPath::rebuild_surface_mesh() {
 		const int k = std::max(1, (int)std::lround(0.5f * wmax / spacing));
 		for (int i = 0; i < n; i++) {
 			Vector2 sum;
-			for (int j = std::max(0, i - k); j <= std::min(n - 1, i + k); j++) sum += dirs[j];
+			if (loop)
+				for (int j = i - k; j <= i + k; j++) sum += dirs[((j % (n - 1)) + n - 1) % (n - 1)];
+			else
+				for (int j = std::max(0, i - k); j <= std::min(n - 1, i + k); j++) sum += dirs[j];
 			const Vector2 d = sum.length() > 1e-6f ? sum.normalized() : dirs[i];
 			nrm[i] = Vector2(-d.y, d.x);
 		}
@@ -1885,9 +1924,10 @@ void TerrainPath::rebuild_surface_mesh() {
 		smooth(er);
 	}
 	// on the inside of a bend, a row may not reach past where it would cross its neighbours (the bend's radius there)
-	for (int i = 1; i + 1 < n; i++) {
-		const float turn = std::atan2(nrm[i - 1].x * nrm[i + 1].y - nrm[i - 1].y * nrm[i + 1].x, nrm[i - 1].dot(nrm[i + 1])); // > 0: turning left
-		const float seg = 0.5f * (along[i + 1] - along[i - 1]);
+	for (int i = loop ? 0 : 1; i + (loop ? 0 : 1) < n; i++) {
+		const int p = i ? i - 1 : n - 2, q = i + 1 < n ? i + 1 : 1; // (across a loop's seam)
+		const float turn = std::atan2(nrm[p].x * nrm[q].y - nrm[p].y * nrm[q].x, nrm[p].dot(nrm[q])); // > 0: turning left
+		const float seg = 0.5f * (i == 0 ? along[1] + along[n - 1] - along[n - 2] : i == n - 1 ? along[1] + along[n - 1] - along[n - 2] : along[i + 1] - along[i - 1]);
 		if (std::fabs(turn) < 1e-4f || seg <= 0.f) continue;
 		const float radius = 2.f * seg / std::fabs(turn) * 0.9f;
 		if (turn > 0.f) el[i] = std::min(el[i], radius);
@@ -1987,7 +2027,8 @@ void TerrainPath::rebuild_surface_mesh() {
 	st.instantiate();
 	st->begin(Mesh::PRIMITIVE_TRIANGLES);
 	if (water) st->set_custom_format(0, SurfaceTool::CUSTOM_RGBA_FLOAT); // flow x, flow y (UV2 space), speed, steepness
-	const float uvs = std::max(0.01f, uv_scale);
+	float uvs = std::max(0.01f, uv_scale);
+	if (loop) uvs = along[n - 1] / std::max(1.f, std::round(along[n - 1] / uvs)); // a whole number of repeats: the texture goes on at the seam
 	// whitewater of fixed-level water: made on steep stretches, carried on with the flow and fading (about 8 m), so it
 	// trails into the pool below a rapid instead of stopping where the slope does
 	std::vector<float> white(n, 0.f);
@@ -4050,6 +4091,7 @@ void TerrainPath::_validate_property(PropertyInfo &p_property) const {
 		p_property.usage = PROPERTY_USAGE_NONE;
 		return;
 	}
+	if (n == StringName("closed_loop") && !can_loop()) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("smoothing_length") || n == StringName("downhill")) {
 		if (height_mode != 0) p_property.usage = PROPERTY_USAGE_STORAGE;
 	}
@@ -4107,6 +4149,7 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_path_mode", "value"), &TerrainPath::set_path_mode);
 	ClassDB::bind_method(D_METHOD("get_path_mode"), &TerrainPath::get_path_mode);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "path_mode", PROPERTY_HINT_ENUM, "Road,River,Custom"), "set_path_mode", "get_path_mode");
+	SP_BIND(closed_loop, Variant::BOOL)
 	ADD_GROUP("Cross-section", "");
 	SP_BIND_RANGE(width, Variant::FLOAT, "0.1,200,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(shoulder_width, Variant::FLOAT, "0,100,0.1,or_greater,suffix:m")

@@ -131,6 +131,10 @@
 		<member name="shoulder_width" type="float" setter="set_shoulder_width" getter="get_shoulder_width" default="3.0">
 			Metres on each side over which the path blends back into your terrain.
 		</member>
+		<member name="closed_loop" type="bool" setter="set_closed_loop" getter="get_closed_loop" default="false">
+			Joins the last point to the first: a fence or wall round a yard, a ring road. Everything goes on across the joint without a seam: the carving, the paint, the road mesh, objects along the path and [member path_meshes]. Needs at least 3 points, and the same value at both ends of [member width_curve] if there is one. Not for rivers and paths with a water mesh: while the path is one, it is open.
+			On a closed path every point has neighbours on both sides, so Alt+drag pulls out a branch from any of them. Turn this off to make the path longer at its ends.
+		</member>
 		<member name="curl_1_amount" type="float" setter="set_curl_1_amount" getter="get_curl_1_amount" default="0.0">
 			Curling: the largest distance in metres that the first octave of curl noise pushes the path's shape sideways. 0 = off. The noise lies in world space, and each bank moves with the flow where it lies. A path narrow compared with [member curl_1_tiling] meanders as a whole. A wide one also gets swirling banks, so its width changes along it. Applies to roads and rivers: the carve, paint, surface mesh, simulation and scatter clearance all follow it. Both ends stay where they were placed (it fades out towards them), so branches still join their river. At most a quarter of [member curl_1_tiling] is used, more would fold the banks back on themselves.
 		</member>
@@ -288,7 +292,7 @@
 			Scatter layers that behave differently near this path, one [ScatterPathRule] each (like a layer's [member ScatterLayer.avoid] rules): keep trees further from the river, grow reeds only along it. Layers without a rule here follow their own [member ScatterLayer.path_rule] (Avoid uses [member clearance], [member edge_density] and [member edge_scale]).
 		</member>
 		<member name="path_meshes" type="ScatterPathMesh[]" setter="set_path_meshes" getter="get_path_meshes" default="[]">
-			Meshes repeated along this path and bent to follow it, one [ScatterPathMesh] each: walls, kerbs, rails, hedges, pipes. They are built in the editor after every change of the path, the ground or their settings, and saved with the scene (with a data folder, in a file of their own in it). They run along the whole path, also where another path crosses it.
+			Meshes repeated along this path and bent to follow it, one [ScatterPathMesh] each: walls, kerbs, rails, hedges, pipes. They are built in the editor after every change of the path, the ground or their settings, and saved with the scene (with a data folder, in a file of their own in it). They run along the whole path; where a road or river crosses it they leave an opening ([member ScatterPathMesh.crossings]), which a Gate piece can close.
 		</member>
 		<member name="path_mesh_data" type="ScatterPathMeshData" setter="set_path_mesh_data" getter="get_path_mesh_data">
 			What was built from [member path_meshes]. Saved with the scene, not shown.

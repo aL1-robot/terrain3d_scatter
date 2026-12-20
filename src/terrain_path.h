@@ -76,6 +76,7 @@ class TerrainPath : public TerrainArea {
 
 private:
 	int path_mode = 0; // 0 Road, 1 River, 2 Custom
+	bool closed_loop = false;
 	float width = 4.f; // flat part
 	float shoulder_width = 3.f; // blends back into the terrain
 	float depth = 0.f; // below the centre height, at the middle
@@ -364,6 +365,11 @@ public:
 	T get_##N() const { return N; }
 	void set_path_mode(int v);
 	int get_path_mode() const { return path_mode; }
+	// A path that ends where it starts (a wall round a yard, a ring road). Not for rivers and water: they run downhill.
+	void set_closed_loop(bool v);
+	bool get_closed_loop() const { return closed_loop; }
+	bool can_loop() const { return path_mode != 1 && mesh_type != 2; }
+	bool is_loop() const { return path_node && !is_open_line(); }
 	SP_PROP(float, width)
 	SP_PROP(float, shoulder_width)
 	SP_PROP(float, depth)
@@ -447,6 +453,8 @@ public:
 	float get_curl_2_amount() const { return curl_2_amount; }
 	void set_curl_2_tiling(float v);
 	float get_curl_2_tiling() const { return curl_2_tiling; }
+	// Metres along the line of every curve point, never going backwards; on a loop one more, the first point again.
+	std::vector<float> point_distances() const;
 	bool has_curl() const { return curl_1_amount > 0.f || curl_2_amount > 0.f; }
 	void set_point_width_offsets(const PackedFloat32Array &v);
 	PackedFloat32Array get_point_width_offsets() const { return point_width_offsets; }
@@ -624,6 +632,9 @@ public:
 	void rebuild_path_meshes();
 	void preview_path_meshes(); // quick, without LODs, while the path is being dragged
 	bool shows_edges() const; // the editor draws the lines of the path's width
+	// Crossings (ScatterPathMesh.crossings): a road or river makes openings in the meshes of the paths it crosses
+	bool makes_openings() const { return get_enabled() && (changes_ground() || mesh_type != 0 || path_mode == 1); }
+	bool opens_at_crossings() const;
 	bool has_path_meshes() const { return !path_meshes.is_empty() || path_mesh_data.is_valid(); }
 	Dictionary get_path_mesh_stats() const { return path_mesh_stats; }
 	void _on_sim_result_changed(); // undo / redo of a simulation
@@ -732,6 +743,7 @@ public:
 	// Also recomputes the tangents of Auto points from their neighbours (5th entry: handle modes).
 	void set_curve_data(const Array &p_data) override;
 	void on_shape_reset() override;
+	bool wants_closed() const override;
 
 	// P2 handle modes. A point without a stored mode is Sharp when it has no tangents, else Aligned (older paths).
 	int get_point_handle_mode(int p_index) const;
@@ -739,7 +751,7 @@ public:
 	PackedInt32Array get_point_handle_modes() const { return point_handle_modes; }
 	// Auto tangents of point p_index (local space): along the line through its neighbours, a third of the distance to
 	// each. p_flat: horizontal only (the points are draped, height_mode Follow terrain).
-	static void auto_tangent(const PackedVector3Array &p_pos, int p_index, bool p_flat, Vector3 &r_in, Vector3 &r_out);
+	static void auto_tangent(const PackedVector3Array &p_pos, int p_index, bool p_flat, bool p_loop, Vector3 &r_in, Vector3 &r_out);
 	bool flat_tangents() const { return height_mode == 0; }
 
 	// Curve data (get_curve_data): 0-2 positions and handles, 3 width offsets, 4 handle modes, 5 depth offsets, 6 step

@@ -225,6 +225,7 @@ protected:
 	void notify_changed();
 	bool path_node = false; // D3: set by TerrainPath (an open centre line, not an area)
 	int min_points() const { return path_node ? 2 : 3; }
+	virtual bool wants_closed() const { return true; } // the curve runs from its last point back to its first (a path: only when asked to)
 	static void _bind_methods();
 	void _notification(int p_what);
 	void _validate_property(PropertyInfo &p_property) const;
@@ -247,6 +248,7 @@ public:
 	bool is_patch() const { return mode == 4 && !path_node; }
 	// D3: a TerrainPath (open centre line) rather than an area
 	bool is_path() const { return path_node; }
+	bool is_open_line() const { return path_node && !(get_curve().is_valid() && get_curve()->is_closed()); } // a path with two ends
 	// D3: extra metres around the curve that its footprint covers (a path's width and shoulders)
 	// P1: how far a hole's or protect area's perimeter reaches past the outline (Outside / Centered band, noise)
 	float perimeter_reach() const {

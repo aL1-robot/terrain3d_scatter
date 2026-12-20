@@ -4749,6 +4749,129 @@ int main() {
 		CHECK(same && simplify(hill, 0.02, true).size() == 2, "bent meshes: smoothing leaves an even slope as it is, and it needs no cuts");
 	}
 
+	{ // closed lines and openings (path meshes)
+		using namespace sc::bent;
+		auto contiguous = [](const std::vector<Placed> &p) { // no holes and no overlaps
+			for (size_t i = 1; i < p.size(); i++)
+				if (std::fabs(p[i - 1].from + p[i - 1].length - p[i].from) > 1e-6) return false;
+			return true;
+		};
+		// a yard, 12 x 8 m, its curve starting in a corner; the inside line 1 m from it
+		std::vector<Pt> yard;
+		std::vector<float> in;
+		auto side = [&](double x0, double z0, double x1, double z1, int k) {
+			for (int i = 0; i < k; i++) yard.push_back({ x0 + (x1 - x0) * i / k, z0 + (z1 - z0) * i / k, 0.f });
+		};
+		side(0, 0, 12, 0, 24);
+		side(12, 0, 12, 8, 16);
+		side(12, 8, 0, 8, 24);
+		side(0, 8, 0, 0, 16);
+		yard.push_back(yard[0]);
+		in.assign(yard.size(), -1.f);
+		std::vector<Pt> c = yard;
+		std::vector<float> d = in;
+		seam_on_straight(c, d, 2.0);
+		CHECK(std::hypot(c.front().x - c.back().x, c.front().z - c.back().z) < 1e-9 && std::fabs(arc(c).back() - 40.0) < 1e-6, "closed line: moving its seam keeps its shape");
+		sharpen_corners(c, d, 0.7, 0.75);
+		std::vector<Pt> l = densify(offset_line(c, d), 0.25);
+		int corners = 0;
+		for (const Pt &q : l) corners += q.corner;
+		CHECK(corners == 4 && std::hypot(l.front().x - l.back().x, l.front().z - l.back().z) < 1e-6 && std::fabs(arc(l).back() - 32.0) < 1e-3, "closed line: a yard's inner line has its four corners and closes exactly");
+		// posts at every corner, also the one it begins with, none twice, panels in between all the way round
+		Set S;
+		S.middle = { { 0, 2.0, true } };
+		S.between = { 1, 0.2, false };
+		S.start = S.end = S.corner = S.between;
+		auto corner_s = [](const std::vector<Pt> &p) {
+			const std::vector<double> s = arc(p);
+			std::vector<double> o;
+			for (size_t i = 1; i + 1 < p.size(); i++)
+				if (p[i].corner) o.push_back(s[i]);
+			return o;
+		};
+		turn_line(l, loop_start({}, corner_s(l), S));
+		std::vector<Placed> row = layout_open(arc(l).back(), corner_s(l), {}, S, true, true);
+		CHECK(std::count_if(row.begin(), row.end(), [](const Placed &q) { return q.role == 4; }) == 4 && row[0].role == 4 && row.back().role == 0,
+				"closed line: one post on each corner, a panel up to where it began");
+		CHECK(contiguous(row) && row[0].from == 0.0 && std::fabs(row.back().from + row.back().length - 32.0) < 1e-3, "closed line: the row goes all the way round");
+		// no corners (a round pen): a post where it begins, none at the end
+		row = layout_open(20.0, {}, {}, S, true, true);
+		CHECK(row[0].role == 1 && row.back().role == 0 && contiguous(row) && std::fabs(row.back().from + row.back().length - 20.0) < 1e-9, "closed line: without corners one post stands at the seam");
+		// the seam of a round wall: the end faces lie on each other, heights go on across it
+		std::vector<Pt> ring;
+		for (int i = 0; i <= 64; i++) ring.push_back({ 10.0 * std::cos((i % 64) * 0.09817477), 10.0 * std::sin((i % 64) * 0.09817477), (float)std::sin((i % 64) * 0.09817477) });
+		std::vector<Pt> other = ring;
+		turn_line(other, arc(ring).back() * 0.5);
+		smooth_heights(ring, 6.0, true);
+		smooth_heights(other, 6.0, true);
+		float worst = 0.f;
+		for (int i = 0; i <= 64; i++) worst = std::max(worst, std::fabs(ring[i].y - other[(size_t)((i + 32) % 64)].y));
+		CHECK(worst < 1e-4f && ring[0].y == ring[64].y && other[0].x < -9.99, "closed line: smoothed heights don't depend on where it begins");
+		const Line rl = make_line(ring, 0.5, true);
+		CHECK(std::fabs(rl.seg.front().mx0 - rl.seg.back().mx1) < 1e-12 && std::fabs(rl.seg.front().mz0 - rl.seg.back().mz1) < 1e-12 && rl.seg.front().ax == rl.seg.back().bx, "closed line: its ends are mitred and shaded as one");
+
+		// a road 4 m wide across a 40 m fence at 20 m, straight and at 45 degrees
+		std::vector<Pt> fence = densify({ { 0, 0, 0.f }, { 40, 0, 0.f } }, 0.25);
+		Band road, slant, at_end;
+		for (int i = -30; i <= 30; i++) {
+			road.add(20, i, 2.f);
+			slant.add(20 + i, i, 2.f);
+			at_end.add(40, i, 2.f);
+		}
+		std::vector<Gap> g = find_gaps(fence, { road }, 0.5, false);
+		CHECK(g.size() == 1 && std::fabs(g[0].from - 17.5) < 1e-3 && std::fabs(g[0].to - 22.5) < 1e-3, "crossings: the opening is the road's width and the margin on both sides");
+		g = find_gaps(fence, { slant }, 0.0, false);
+		CHECK(g.size() == 1 && std::fabs(g[0].to - g[0].from - 4.0 * std::sqrt(2.0)) < 1e-2, "crossings: wider where the road crosses at an angle");
+		g = find_gaps(fence, { at_end }, 0.0, false);
+		CHECK(g.size() == 1 && std::fabs(g[0].from - 38.0) < 1e-3 && g[0].to == 40.0 && find_gaps(fence, {}, 1.0, false).empty(), "crossings: a fence that ends on the road ends at its edge");
+		bool found = true; // nothing is skipped, wherever the road is
+		for (int i = 1; i < 390; i++) {
+			Band b;
+			b.add(i * 0.1, -5, 0.3f);
+			b.add(i * 0.1, 5, 0.3f);
+			const std::vector<Gap> q = find_gaps(fence, { b }, 0.0, false);
+			found = found && q.size() == 1 && std::fabs(q[0].from - std::max(0.0, i * 0.1 - 0.3)) < 1e-3;
+		}
+		CHECK(found, "crossings: a narrow path is found anywhere along the line");
+		// posts on both sides of the opening, the gate as wide as it
+		S.gate = { 2, 3.0, true };
+		g = find_gaps(fence, { road }, 0.5, false);
+		row = layout_open(40.0, {}, g, S, true, false);
+		const auto gate = std::find_if(row.begin(), row.end(), [](const Placed &q) { return q.role == 5; });
+		CHECK(gate != row.end() && std::fabs(gate->from - 17.5) < 1e-3 && std::fabs(gate->length - 5.0) < 1e-3 && (gate - 1)->role == 3 && (gate + 1)->role == 2 && contiguous(row), "crossings: the gate fills the opening between two posts");
+		S.gate.flex = false;
+		fit_gaps(g, S.gate, 40.0, false);
+		row = layout_open(40.0, {}, g, S, true, false);
+		CHECK(std::fabs(g[0].from - 18.5) < 1e-3 && std::fabs(g[0].to - 21.5) < 1e-3 && contiguous(row), "crossings: a gate that keeps its length: the fence comes up to it");
+		g = find_gaps(fence, { at_end }, 0.0, false);
+		row = layout_open(40.0, {}, g, S, true, false);
+		CHECK(row.back().role == 3 && std::fabs(row.back().from + row.back().length - 38.0) < 1e-3, "crossings: no gate at the end of the fence");
+		// a road out of the yard, over its seam: one opening
+		S.gate = { 2, 3.0, true };
+		std::vector<Pt> pen = densify(yard, 0.25);
+		Band out;
+		out.add(0.5, -10, 1.f);
+		out.add(0.5, 3, 1.f);
+		g = find_gaps(pen, { out }, 0.0, true);
+		CHECK(g.size() == 1 && g[0].to > 40.0, "crossings: an opening across a closed line's seam is one");
+		turn_line(pen, loop_start(g, {}, S));
+		const double w = g[0].to - g[0].from;
+		row = layout_open(40.0, {}, { { 0.0, w } }, S, true, true);
+		CHECK(row[0].role == 5 && row[1].role == 2 && row.back().role == 3 && contiguous(row) && std::fabs(row.back().from + row.back().length - 40.0) < 1e-6, "crossings: a closed fence starts and ends at its gate");
+	}
+	{ // a closed road (PathDef::loop)
+		std::vector<float> hill;
+		for (int i = 0; i <= 100; i++) hill.push_back((float)std::sin((i % 100) * 0.0628318f) + ((i % 100) == 0 ? 3.f : 0.f));
+		std::vector<float> a = hill, b;
+		for (int i = 0; i <= 100; i++) b.push_back(hill[(size_t)((i + 37) % 100)]);
+		auto smooth = [](std::vector<float> &y, const std::vector<float> &) { smooth_heights(y, 10); };
+		on_loop(a, a, 14, smooth);
+		on_loop(b, b, 14, smooth);
+		float worst = 0.f;
+		for (int i = 0; i < 100; i++) worst = std::max(worst, std::fabs(b[i] - a[(size_t)((i + 37) % 100)]));
+		CHECK(worst < 1e-5f && a[0] == a[100], "closed path: no step at its seam, wherever that is");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

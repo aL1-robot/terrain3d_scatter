@@ -39,9 +39,10 @@ public:
 		ROLE_START = 2, // at the path's first point
 		ROLE_END = 3, // at its last
 		ROLE_CORNER = 4, // where the path turns sharply
+		ROLE_GATE = 5, // in the openings where a road or river crosses (ScatterPathMesh.crossings)
 	};
 	enum Fit {
-		FIT_AUTO = 0, // Between and Corner keep their shape, the others bend
+		FIT_AUTO = 0, // Between and Corner keep their shape, a Gate is made as long as its opening, the others bend
 		FIT_BEND = 1,
 		FIT_KEEP = 2, // neither bent nor stretched
 	};
@@ -55,7 +56,7 @@ public:
 	SC_PROP(float, length, 0.f) // m along the path; 0 = the mesh's own
 	SC_PROP(int, length_axis, 0) // 0 the longer of X and Z, 1 X, 2 Z
 	SC_PROP(int, fit, FIT_AUTO)
-	bool keeps_shape() const { return fit == FIT_KEEP || (fit == FIT_AUTO && (role == ROLE_BETWEEN || role == ROLE_CORNER)); }
+	bool keeps_shape() const { return fit == FIT_KEEP || (fit == FIT_AUTO && (role == ROLE_BETWEEN || role == ROLE_CORNER || role == ROLE_GATE)); }
 
 	ScatterPathPiece();
 	void update_label();
@@ -90,6 +91,10 @@ public:
 	void set_sides(int v) { sides = v; emit_changed(); notify_property_list_changed(); }
 	int get_sides() const { return sides; }
 	SC_PROP(float, offset, 0.5f) // m from the edge of the path's flat part
+	int crossings = 1; // where a road or river crosses: 0 Run on, 1 Leave an opening
+	void set_crossings(int v) { crossings = v; emit_changed(); notify_property_list_changed(); }
+	int get_crossings() const { return crossings; }
+	SC_PROP(float, crossing_margin, 0.5f) // m left free beside the road
 	SC_PROP(float, height_offset, 0.f) // m
 	SC_PROP(bool, flip, false)
 	SC_PROP(int, length_axis, 0) // 0 the longer of X and Z, 1 X, 2 Z
