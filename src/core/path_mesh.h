@@ -414,6 +414,16 @@ inline Line make_line(const std::vector<Pt> &p_points, double p_reach, bool p_lo
 	return l;
 }
 
+// A closed line goes on past its end for p_by metres, round from its start: a piece may lie across its seam.
+inline void wrap_line(Line &l, double p_by) {
+	const double total = l.length();
+	for (size_t i = 0, n = l.seg.size(); i < n && l.s.back() < total + p_by; i++) {
+		l.p.push_back(Pt(l.p[i + 1]));
+		l.s.push_back(total + l.s[i + 1]);
+		l.seg.push_back(Line::Seg(l.seg[i]));
+	}
+}
+
 // How many pieces fill the line, and how long each gets.
 struct Fit {
 	int count = 0;
@@ -434,6 +444,7 @@ struct Item {
 	int id = -1; // the caller's; < 0 = there is none
 	double length = 0.0;
 	bool flex = false; // may be made longer or shorter to fit (middles only)
+	double over = 0.0; // m of its end the next piece in the row lies over
 };
 struct Set {
 	std::vector<Item> middle; // in turn, again from the first after the last and in every stretch
@@ -445,74 +456,102 @@ struct Placed {
 	double from, length;
 	int role; // 0 middle, 1 between, 2 start, 3 end, 4 corner, 5 gate
 };
-inline std::vector<Placed> layout(double p_line, const std::vector<double> &p_corners, const Set &S, bool p_stretch) {
+
+// Overlaps a row can be laid out with: it always gets on by at least a tenth of a middle, and what lies over a start or
+// corner piece doesn't reach out at its other side. A between piece may be passed altogether (a post behind the rails).
+inline void limit_overlaps(Set &S) {
+	double least = 1e9;
+	for (Item &m : S.middle) {
+		m.over = std::min(0.9 * m.length, std::max(0.0, m.over));
+		least = std::min(least, m.length - m.over);
+	}
+	S.between.over = std::min(S.between.length + (S.middle.empty() ? 0.0 : 0.5 * least), std::max(0.0, S.between.over));
+	for (Item *e : { &S.start, &S.corner }) e->over = std::min(e->length, std::max(0.0, e->over));
+}
+
+// p_wrap: a closed line, its last piece runs on over the first.
+inline std::vector<Placed> layout(double p_line, const std::vector<double> &p_corners, const Set &S, bool p_stretch, bool p_wrap = false) {
 	std::vector<Placed> o;
 	const size_t MOST = 200000;
 	Item first = S.start, last = S.end;
 	if (last.id >= 0 && (first.id >= 0 ? first.length : 0.0) + last.length > p_line + 1e-6) last.id = -1; // too short for both
 	if (first.id >= 0 && first.length > p_line + 1e-6) first.id = -1;
 	const double stop = p_line - (last.id >= 0 ? last.length : 0.0);
-	// fills a..b, returns where the last piece ends
-	auto fill = [&](double a, double b) {
+	// fills a..b, returns where the next piece begins. p_room: how far the last one may reach beyond b (over it lies the
+	// next piece, this long)
+	auto fill = [&](double a, double b, double p_room) {
 		const double len = b - a;
 		if (S.middle.empty() || len < 0.01) return a;
-		const double gap = S.between.id >= 0 ? S.between.length : 0.0;
+		const double gap = S.between.id >= 0 ? S.between.length - S.between.over : 0.0;
 		auto mid = [&](size_t i) -> const Item & { return S.middle[i % S.middle.size()]; };
-		bool any_flex = false;
-		for (const Item &m : S.middle) any_flex = any_flex || m.flex;
+		auto step = [](const Item &m) { return m.length - m.over; };
+		auto tail = [&](const Item &m) { return std::max(0.0, m.over - p_room); }; // of the last one: nothing lies over it
+		bool any_flex = false, any_over = false;
+		for (const Item &m : S.middle) {
+			any_flex = any_flex || m.flex;
+			any_over = any_over || m.over > 0.0;
+		}
 		const bool stretch = p_stretch && any_flex;
 		size_t k = 0;
 		double total = 0.0, flex = 0.0;
 		while (k < MOST) { // stretched: as many as come closest to the length; else as many as fit
 			const Item &m = mid(k);
-			const double next = total + (k ? gap : 0.0) + m.length;
-			if (stretch ? k > 0 && std::fabs(next - len) > std::fabs(total - len) + 1e-9 : next > len + 1e-4 * m.length) break;
+			const double next = total + (k ? gap : 0.0) + step(m), end = next + tail(m);
+			if (stretch ? k > 0 && std::fabs(end - len) > std::fabs(total + tail(mid(k - 1)) - len) + 1e-9 : end > len + 1e-4 * m.length) break;
 			total = next;
-			flex += m.flex ? m.length : 0.0;
+			flex += m.flex ? step(m) : 0.0;
 			k++;
 		}
 		// what can't be stretched must fit; what can, is never squeezed below a fifth because of it
+		auto add_tail = [&](double p_sign) {
+			const Item &m = mid(k - 1);
+			total += p_sign * tail(m);
+			flex += m.flex ? p_sign * tail(m) : 0.0;
+		};
+		if (k > 0 && any_over) add_tail(1.0);
 		while (stretch && k > 1 && len - (total - flex) < 0.2 * flex) {
+			if (any_over) add_tail(-1.0);
 			k--;
 			const Item &m = mid(k);
-			total -= gap + m.length;
-			flex -= m.flex ? m.length : 0.0;
+			total -= gap + step(m);
+			flex -= m.flex ? step(m) : 0.0;
+			if (any_over) add_tail(1.0);
 		}
 		if (k == 0) return a;
 		if (stretch && k == 1 && flex <= 0.0 && total > len + 1e-6) return a; // keeps its shape and doesn't fit
 		const double f = stretch && flex > 0.0 ? (len - (total - flex)) / flex : 1.0;
 		double at = a;
-		if (stretch && S.middle.size() == 1 && S.between.id < 0) { // one mesh all along: by its number, not added up (rounding)
+		if (stretch && S.middle.size() == 1 && S.between.id < 0 && !any_over) { // one mesh all along: by its number, not added up (rounding)
 			const double l = len / (double)k;
 			for (size_t i = 0; i < k; i++) o.push_back({ S.middle[0].id, a + (double)i * l, l, 0 });
 			return b;
 		}
 		for (size_t i = 0; i < k; i++) {
 			if (i && S.between.id >= 0) {
-				o.push_back({ S.between.id, at, gap, 1 });
+				o.push_back({ S.between.id, at, S.between.length, 1 });
 				at += gap;
 			}
 			const Item &m = mid(i);
 			const double l = m.flex ? m.length * f : m.length;
 			o.push_back({ m.id, at, l, 0 });
-			at += l;
+			at += m.over > 0.0 ? (m.flex ? step(m) * f : step(m)) : l; // (stretched, the overlap is too: bolts still meet)
 		}
 		return at;
 	};
 	double at = 0.0;
 	if (first.id >= 0) {
 		o.push_back({ first.id, 0.0, first.length, 2 });
-		at = first.length;
+		at = first.length - first.over;
 	}
 	if (S.corner.id >= 0)
 		for (double s : p_corners) {
 			const double a = s - 0.5 * S.corner.length, b = s + 0.5 * S.corner.length;
 			if (a < at - 1e-6 || b > stop + 1e-6) continue; // no room next to the last one: the middles bend round it
-			fill(at, a);
+			fill(at, a, S.corner.length);
 			o.push_back({ S.corner.id, a, S.corner.length, 4 });
-			at = b;
+			at = b - S.corner.over;
 		}
-	at = fill(at, stop);
+	at = fill(at, stop, last.id >= 0 ? last.length : p_wrap ? (first.id >= 0 ? first.length : 1e9) : 0.0);
 	if (last.id >= 0) o.push_back({ last.id, p_stretch || S.middle.empty() ? stop : at, last.length, 3 }); // right after the last middle
 	return o;
 }
@@ -733,7 +772,7 @@ inline std::vector<Placed> layout_open(double p_line, const std::vector<double> 
 		std::vector<double> rest;
 		for (double c : p_corners)
 			if (!corner || c > S.corner.length) rest.push_back(c);
-		std::vector<Placed> o = layout(p_line, rest, t, p_stretch);
+		std::vector<Placed> o = layout(p_line, rest, t, p_stretch, true);
 		if (!o.empty() && o[0].role == 2) o[0].role = corner ? 4 : 1;
 		return o;
 	}

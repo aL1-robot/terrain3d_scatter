@@ -202,6 +202,7 @@ void ScatterPathPiece::update_label() {
 void ScatterPathPiece::_validate_property(PropertyInfo &p_property) const {
 	scatter_label_validate(this, auto_label, p_property);
 	if (p_property.name == StringName("repeat") && role != ROLE_MIDDLE) p_property.usage = PROPERTY_USAGE_STORAGE;
+	if (p_property.name == StringName("overlap") && (role == ROLE_END || role == ROLE_GATE)) p_property.usage = PROPERTY_USAGE_STORAGE; // (nothing follows)
 }
 
 // ---- a stretch
@@ -311,7 +312,7 @@ void ScatterPathMesh::_validate_property(PropertyInfo &p_property) const {
 	if ((n == StringName("offset") || n == StringName("offset_from")) && sides == 3) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("crossing_margin") && crossings != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("smoothing") && ground_mode != GROUND_FOLLOW) p_property.usage = PROPERTY_USAGE_STORAGE;
-	if ((n == StringName("mesh") || n == StringName("piece_length") || n == StringName("length_axis")) && (shown_state & 1)) p_property.usage = PROPERTY_USAGE_STORAGE; // the Middle pieces take its place
+	if ((n == StringName("mesh") || n == StringName("piece_length") || n == StringName("overlap") || n == StringName("length_axis")) && (shown_state & 1)) p_property.usage = PROPERTY_USAGE_STORAGE; // the Middle pieces take its place
 	if (n == StringName("corner_angle") && !(shown_state & 2)) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("collision_layer") && !collision) p_property.usage = PROPERTY_USAGE_STORAGE;
 }
@@ -327,6 +328,7 @@ void ScatterPathPiece::_bind_methods() {
 	PM_BIND_IN(ScatterPathPiece, mesh, PropertyInfo(Variant::OBJECT, "mesh", PROPERTY_HINT_RESOURCE_TYPE, "Mesh,PackedScene"))
 	PM_BIND_IN(ScatterPathPiece, repeat, PropertyInfo(Variant::INT, "repeat", PROPERTY_HINT_RANGE, "1,50,1,or_greater"))
 	PM_BIND_IN(ScatterPathPiece, length, PropertyInfo(Variant::FLOAT, "length", PROPERTY_HINT_RANGE, "0,50,0.05,or_greater,suffix:m"))
+	PM_BIND_IN(ScatterPathPiece, overlap, PropertyInfo(Variant::FLOAT, "overlap", PROPERTY_HINT_RANGE, "0,5,0.001,or_greater,suffix:m"))
 	PM_BIND_IN(ScatterPathPiece, length_axis, PropertyInfo(Variant::INT, "length_axis", PROPERTY_HINT_ENUM, "Automatic,X,Z"))
 	PM_BIND_IN(ScatterPathPiece, fit, PropertyInfo(Variant::INT, "fit", PROPERTY_HINT_ENUM, "Automatic,Bend with the path,Keep its shape"))
 }
@@ -360,6 +362,7 @@ void ScatterPathMesh::_bind_methods() {
 	PM_BIND(length_axis, PropertyInfo(Variant::INT, "length_axis", PROPERTY_HINT_ENUM, "Automatic,X,Z"))
 	PM_BIND(mesh_scale, PropertyInfo(Variant::FLOAT, "mesh_scale", PROPERTY_HINT_RANGE, "0.05,10,0.01,or_greater,suffix:x"))
 	PM_BIND(piece_length, PropertyInfo(Variant::FLOAT, "piece_length", PROPERTY_HINT_RANGE, "0,50,0.05,or_greater,suffix:m"))
+	PM_BIND(overlap, PropertyInfo(Variant::FLOAT, "overlap", PROPERTY_HINT_RANGE, "0,5,0.001,or_greater,suffix:m"))
 	PM_BIND(stretch_to_fit, PropertyInfo(Variant::BOOL, "stretch_to_fit"))
 	PM_BIND(pieces, PropertyInfo(Variant::ARRAY, "pieces", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPathPiece"))
 	PM_BIND(corner_angle, PropertyInfo(Variant::FLOAT, "corner_angle", PROPERTY_HINT_RANGE, "10,120,1,suffix:deg"))
@@ -765,6 +768,7 @@ void TerrainPath::rebuild_path_meshes() {
 		bool keep, along_z;
 		float length; // m, 0 = the mesh's own
 		bool fixed; // Keep its shape: not even made longer
+		float over; // m of its end under the next piece
 		std::shared_ptr<const PathMeshSource> src;
 	};
 	std::vector<std::unique_ptr<std::vector<Source>>> rule_sources;
@@ -829,7 +833,7 @@ void TerrainPath::rebuild_path_meshes() {
 		if (r.is_null()) continue;
 		if (!r->get_enabled()) continue;
 		auto sources = std::make_unique<std::vector<Source>>();
-		auto add_source = [&](int p_id, PathMeshSlot &p_slot, int p_role, int p_repeat, bool p_keep, int p_axis, float p_length, bool p_fixed) {
+		auto add_source = [&](int p_id, PathMeshSlot &p_slot, int p_role, int p_repeat, bool p_keep, int p_axis, float p_length, bool p_fixed, float p_over) {
 			const std::shared_ptr<const PathMeshSource> src = p_slot.get_source();
 			if (!src) return;
 			const bool along_z = p_axis == 2 || (p_axis == 0 && src->hi[2] - src->lo[2] > src->hi[0] - src->lo[0]);
@@ -838,13 +842,13 @@ void TerrainPath::rebuild_path_meshes() {
 				UtilityFunctions::push_warning(String("TerrainPath '") + String(get_name()) + "': the mesh '" + p_slot.label() + "' in path_meshes[" + String::num_int64(i) + "] is flat along its length axis; choose another length_axis.");
 				return;
 			}
-			sources->push_back({ p_id, p_role, p_repeat, p_keep, along_z, p_length, p_fixed, src });
+			sources->push_back({ p_id, p_role, p_repeat, p_keep, along_z, p_length, p_fixed, std::max(0.f, p_over), src });
 		};
 		const Array pcs = r->get_pieces();
-		if (!r->has_piece(ScatterPathPiece::ROLE_MIDDLE)) add_source(0, r->slot, ScatterPathPiece::ROLE_MIDDLE, 1, false, r->get_length_axis(), r->get_piece_length(), false);
+		if (!r->has_piece(ScatterPathPiece::ROLE_MIDDLE)) add_source(0, r->slot, ScatterPathPiece::ROLE_MIDDLE, 1, false, r->get_length_axis(), r->get_piece_length(), false, r->get_overlap());
 		for (int q = 0; q < pcs.size(); q++) {
 			const Ref<ScatterPathPiece> p = pcs[q];
-			if (p.is_valid()) add_source(q + 1, p->slot, p->get_role(), std::max(1, p->get_repeat()), p->keeps_shape(), p->get_length_axis(), p->get_length(), p->get_fit() == ScatterPathPiece::FIT_KEEP);
+			if (p.is_valid()) add_source(q + 1, p->slot, p->get_role(), std::max(1, p->get_repeat()), p->keeps_shape(), p->get_length_axis(), p->get_length(), p->get_fit() == ScatterPathPiece::FIT_KEEP, p->get_overlap());
 		}
 		if (sources->empty()) continue;
 		const bool plain = pcs.is_empty(); // the mesh alone
@@ -920,6 +924,10 @@ void TerrainPath::rebuild_path_meshes() {
 					h.add(q.length);
 					if (q.role == ScatterPathPiece::ROLE_GATE) h.add((int32_t)q.fixed);
 				}
+				if (q.over > 0.f) {
+					h.add((int32_t)-4);
+					h.add(q.over);
+				}
 				h.add(q.src->lo);
 				h.add(q.src->hi);
 				h.add(q.src->vertices);
@@ -966,7 +974,7 @@ void TerrainPath::rebuild_path_meshes() {
 		for (int q = 0; q < count; q++) {
 			const Source &o = (*S.sources)[(size_t)q];
 			const int ax = o.along_z ? 2 : 0;
-			const Item item{ q, o.length > 0.f ? std::max(0.05, (double)o.length) : (double)(o.src->hi[ax] - o.src->lo[ax]) * scale, o.role == ScatterPathPiece::ROLE_MIDDLE && !o.keep };
+			const Item item{ q, o.length > 0.f ? std::max(0.05, (double)o.length) : (double)(o.src->hi[ax] - o.src->lo[ax]) * scale, o.role == ScatterPathPiece::ROLE_MIDDLE && !o.keep, (double)o.over };
 			if (o.role == ScatterPathPiece::ROLE_GATE) { // as long as its opening, unless it has a length of its own
 				if (set.gate.id < 0) set.gate = { q, item.length, !(o.length > 0.f) && !o.fixed };
 				continue;
@@ -977,6 +985,7 @@ void TerrainPath::rebuild_path_meshes() {
 		}
 		for (Item *e : { &set.start, &set.end, &set.corner })
 			if (e->id < 0) *e = set.between;
+		limit_overlaps(set);
 		// laid out in the path's direction, so that start is its first point on both sides. A single stretched mesh fills
 		// the line evenly either way and is laid out along the line.
 		const bool turned = S.reversed && (count > 1 || (*S.sources)[0].id != 0 || !stretch);
@@ -1004,7 +1013,7 @@ void TerrainPath::rebuild_path_meshes() {
 		auto strip = std::make_shared<PathMeshJob::Strip>();
 		strip->rule = S.rule;
 		strip->line = make_line(simplify(S.line, 0.02, !level), reach, loop);
-		const Line &line = strip->line;
+		Line &line = strip->line;
 		const double total = line.length();
 		if (!(total > 0.0)) continue;
 		for (Gap &g : gaps) g = { g.from * total / measured, g.to * total / measured, g.gate }; // (the reduced line is a hair shorter)
@@ -1014,6 +1023,14 @@ void TerrainPath::rebuild_path_meshes() {
 			std::reverse(row.begin(), row.end());
 		}
 		if (row.empty()) continue;
+		if (loop) { // a piece that overlaps the first one lies across the seam
+			if (row[0].from < -1e-6) {
+				row[0].from += total;
+				std::rotate(row.begin(), row.begin() + 1, row.end());
+			}
+			const double end = row.back().from + row.back().length;
+			if (end > total + 1e-6) wrap_line(line, end - total);
+		}
 		double vertices = 0.0;
 		for (const Placed &q : row) vertices += (double)(*S.sources)[(size_t)q.id].src->vertices;
 		if (vertices > 6e6) {

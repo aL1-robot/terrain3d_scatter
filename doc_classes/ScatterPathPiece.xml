@@ -25,6 +25,10 @@
 		<member name="mesh" type="Resource" setter="set_mesh" getter="get_mesh">
 			The piece: a [Mesh], or a scene such as a [code].glb[/code], whose meshes are used together. It stands on Y = 0. A Start piece has its free end at -X and joins the row at +X, an End piece the other way round; on the right side of the path they are mirrored, so this holds there too. (With the length along Z: -Z and +Z.)
 		</member>
+		<member name="overlap" type="float" setter="set_overlap" getter="get_overlap" default="0.0">
+			How far, in metres, the next piece in the row covers the end of this one ("next" in the path's direction). For a Start piece: how far the first rail lies over it. Not for End and Gate pieces, nothing follows them.
+			To put a post behind two rails that overlap, give the post an overlap too: a Between piece as long as its own overlap takes no room in the row.
+		</member>
 		<member name="repeat" type="int" setter="set_repeat" getter="get_repeat" default="1">
 			Middle pieces: how many of this one follow each other before the next Middle piece has its turn. Nine panels and one gate: 9 and 1.
 		</member>

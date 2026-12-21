@@ -54,6 +54,7 @@ public:
 	Ref<Resource> get_mesh() const { return slot.mesh; }
 	SC_PROP(int, repeat, 1) // Middle: how many in a row before the next one's turn
 	SC_PROP(float, length, 0.f) // m along the path; 0 = the mesh's own
+	SC_PROP(float, overlap, 0.f) // m of its end the next piece in the row lies over
 	SC_PROP(int, length_axis, 0) // 0 the longer of X and Z, 1 X, 2 Z
 	SC_PROP(int, fit, FIT_AUTO)
 	bool keeps_shape() const { return fit == FIT_KEEP || (fit == FIT_AUTO && (role == ROLE_BETWEEN || role == ROLE_CORNER || role == ROLE_GATE)); }
@@ -137,6 +138,7 @@ public:
 	SC_PROP(int, length_axis, 0) // 0 the longer of X and Z, 1 X, 2 Z
 	SC_PROP(float, mesh_scale, 1.f)
 	SC_PROP(float, piece_length, 0.f) // m; 0 = the mesh's own
+	SC_PROP(float, overlap, 0.f) // m of its end the next one lies over (the pieces have their own)
 	SC_PROP(bool, stretch_to_fit, true)
 	int ground_mode = GROUND_FOLLOW;
 	void set_ground_mode(int v) { ground_mode = v; emit_changed(); notify_property_list_changed(); }

@@ -5021,6 +5021,59 @@ int main() {
 		row = layout_open(40.0, {}, { { 0.0, w } }, S, true, true);
 		CHECK(row[0].role == 5 && row[1].role == 2 && row.back().role == 3 && contiguous(row) && std::fabs(row.back().from + row.back().length - 40.0) < 1e-6, "crossings: a closed fence starts and ends at its gate");
 	}
+	{ // pieces that overlap
+		using namespace sc::bent;
+		auto near_ = [](double a, double b) { return std::fabs(a - b) < 1e-6; };
+		auto end_of = [](const Placed &p) { return p.from + p.length; };
+		Set rail;
+		rail.middle = { { 0, 3.4, true, 0.4 } };
+		limit_overlaps(rail);
+		std::vector<Placed> row = layout(30.4, {}, rail, true);
+		bool ok = row.size() == 10 && near_(row[0].from, 0.0) && near_(end_of(row.back()), 30.4);
+		for (size_t i = 1; i < row.size(); i++) ok = ok && near_(row[i].from, 3.0 * i) && near_(row[i].length, 3.4);
+		CHECK(ok, "overlap: each starts that much before the last one's end, the row still ends at the path's end");
+		row = layout(33.0, {}, rail, true);
+		ok = row.size() == 11 && near_(end_of(row.back()), 33.0);
+		const double f = row[0].length / 3.4;
+		for (size_t i = 1; i < row.size(); i++) ok = ok && near_(end_of(row[i - 1]) - row[i].from, 0.4 * f);
+		CHECK(ok && f > 0.95 && f < 1.0, "overlap: squeezed to fit, the overlap is squeezed alike");
+		row = layout(33.0, {}, rail, false);
+		CHECK(row.size() == 10 && near_(end_of(row.back()), 30.4), "overlap: without stretching, as many as fit");
+		Set kit = rail; // an end post's stub under the first rail, the last rail over an end piece
+		kit.start = { 1, 0.5, false, 0.3 };
+		kit.end = { 2, 0.6, false };
+		limit_overlaps(kit);
+		row = layout(0.2 + 30.0 + 0.6, {}, kit, true);
+		CHECK(row.size() == 12 && near_(row[1].from, 0.2) && near_(row[1].length, 3.4) && near_(row.back().from, 30.2) && near_(end_of(row[10]), 30.6), "overlap: a start piece has its own, and the last rail reaches under the end piece");
+		Set posts = rail; // posts behind the overlaps
+		posts.between = { 1, 0.1, false, 0.1 + 0.15 };
+		posts.start = posts.end = posts.between;
+		limit_overlaps(posts);
+		row = layout(40.0, {}, posts, true);
+		ok = row.size() > 20 && row.front().role == 2 && near_(row[1].from, 0.0) && row.back().role == 3 && near_(end_of(row.back()), 40.0) && end_of(row[row.size() - 2]) < 40.0 + 0.02;
+		for (size_t i = 3; i + 1 < row.size(); i += 2) ok = ok && row[i].role == 0 && row[i - 1].role == 1 && row[i].from < row[i - 1].from && end_of(row[i - 2]) > end_of(row[i - 1]);
+		CHECK(ok, "overlap: a post with an overlap of its own stands behind where two rails lap, nothing sticks out past the end posts");
+		row = layout_open(60.0, {}, { { 20.0, 26.0 } }, rail, true, false);
+		ok = false;
+		for (size_t i = 1; i < row.size(); i++) ok = ok || (near_(end_of(row[i - 1]), 20.0) && near_(row[i].from, 26.0));
+		CHECK(ok, "overlap: rows end exactly at an opening");
+		row = layout_open(60.0, {}, {}, rail, true, true);
+		CHECK(row.size() == 20 && near_(end_of(row.back()), 60.4), "overlap: on a closed path the last lies under the first");
+		Set mad = rail;
+		mad.middle[0].over = 50.0;
+		mad.between = { 1, 0.1, false, 50.0 };
+		limit_overlaps(mad);
+		row = layout(100.0, {}, mad, true);
+		CHECK(row.size() > 10 && row.size() < 2000 && near_(end_of(row.back()), 100.0), "overlap: too large a value is held back");
+		// a closed line goes on round past its seam
+		std::vector<Pt> ring;
+		for (int i = 0; i <= 64; i++) ring.push_back({ 10.0 * std::cos(i % 64 * 0.09817477), 10.0 * std::sin(i % 64 * 0.09817477), 0.f });
+		Line l = make_line(ring, 0.5, true);
+		const double total = l.length();
+		wrap_line(l, 2.5);
+		const int g = l.segment_at(total + 2.0), g0 = l.segment_at(2.0);
+		CHECK(l.length() >= total + 2.5 && near_(l.p[g].x, l.p[g0].x) && near_(l.p[g].z, l.p[g0].z) && near_(l.s[g] - total, l.s[g0]) && near_(l.seg[g].mx0, l.seg[g0].mx0), "overlap: past a closed line's seam comes its beginning");
+	}
 	{ // meshes only on some stretches of the path
 		using namespace sc::bent;
 		auto on_line = [](std::vector<Pt> l, const std::vector<Span> &sp, bool loop, float off) {

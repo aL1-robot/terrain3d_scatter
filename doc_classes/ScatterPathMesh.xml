@@ -66,6 +66,10 @@
 			[b]Path edge[/b] (0): the edge of the path's flat part ([member TerrainPath.width]). The mesh moves along when the path is made wider or narrower.
 			[b]Centre line[/b] (1): the middle of the path. The mesh stays at that distance, whatever the path's width.
 		</member>
+		<member name="overlap" type="float" setter="set_overlap" getter="get_overlap" default="0.0">
+			How far, in metres, the next piece in the row covers the end of this one: for models made to be bolted together, like the rails of a guard rail. Every piece then starts that much earlier. Where nothing follows, the piece ends at the end of the path. With [member stretch_to_fit] the overlap is stretched along with the mesh, so bolts still meet.
+			Only for [member mesh]; every piece in [member pieces] has an overlap of its own ([member ScatterPathPiece.overlap]). The model has to leave room for it: two that are exactly the same where they overlap flicker.
+		</member>
 		<member name="piece_length" type="float" setter="set_piece_length" getter="get_piece_length" default="0.0">
 			How long one piece is along the path, in metres: the mesh is stretched or squeezed to it. 0 = the mesh's own length.
 		</member>
