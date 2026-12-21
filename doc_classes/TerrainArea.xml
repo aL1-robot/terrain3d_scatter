@@ -151,11 +151,11 @@
 			[b]Protect terrain[/b] (2): no TerrainScatter on this terrain changes the terrain inside (mounds, dips, and later paths and paint), wherever this volume sits in the scene. Use it to guard terrain you sculpted by hand. Scattering still happens inside unless [member also_block_scatter] is on. Drawn in blue.
 			[b]Paint[/b] (3, called Sculpt in 0.3.0): shapes and paints the terrain with brush strokes that are stored in this node and replayed on the ground under it, so they can be moved, scaled ([member amount]) or deleted at any time, and paths over them come and go cleanly. Nothing is scattered. Drawn in orange.
 			[b]Patch[/b] (4): a Hole and a Scatter area in one. The layers under it (all of this node's layers, or the ones ticked in [member affected_layers]) are removed inside and the layers of its own [member profile] are scattered there instead, cross-fading over [member edge_falloff]. Where patches overlap, the later one in the scene tree wins. Drawn in purple.
-			[b]Lake[/b] (5): digs a basin and fills it with still water at one level. Plants stay out of it (let a layer in with [member layer_overrides]). Rivers ([TerrainPath] with a water surface) that run into it or out of it blend with it by themselves, with fixed-level and with simulated water: draw the river so that its end lies a few metres inside the lake. Its bed and shore can be shaped and painted by hand with the brushes under Paint tools at the top of its inspector, like a Paint area's: they always work on top of the dug basin and may reach past the outline onto the shore. Drawn in light blue.
+			[b]Lake[/b] (5): digs a basin and fills it with still water at one level. Nothing scatters in it (let a layer in with [member layer_overrides]). Rivers ([TerrainPath] with a water surface) that run into it or out of it blend with it by themselves, with fixed-level and with simulated water: draw the river so that its end lies a few metres inside the lake. Its bed and shore can be shaped and painted by hand with the brushes under Paint tools at the top of its inspector, like a Paint area's: they always work on top of the dug basin and may reach past the outline onto the shore. Drawn in light blue.
 			The inspector shows only the settings of the chosen mode.
 		</member>
 		<member name="feather" type="float" setter="set_feather" getter="get_feather" default="4.0">
-			Protect terrain and Paint. Paint: metres inside the outline over which the sculpting fades in. Protect terrain: metres over which the protection fades in, so a change that runs into the area fades out instead of ending in a step.
+			Protect terrain and Paint. Paint: metres inside the outline over which the sculpting fades in (in the Paint tools at the top of the inspector). Protect terrain: metres over which the protection fades in, so a change that runs into the area fades out instead of ending in a step.
 		</member>
 		<member name="also_block_scatter" type="bool" setter="set_also_block_scatter" getter="get_also_block_scatter" default="false">
 			Protect terrain only. Also acts as a Hole: nothing is scattered inside.
@@ -185,13 +185,13 @@
 			Hole and Protect terrain. The size of the wobbles of [member perimeter_noise], in metres: small = a ragged edge, large = broad bays and points.
 		</member>
 		<member name="affect_all_layers" type="bool" setter="set_affect_all_layers" getter="get_affect_all_layers" default="true">
-			Hole, Protect terrain and Patch. On: the area affects every layer. Off: only the layers ticked in [member affected_layers].
+			Hole, Protect terrain and Patch. On: the area affects every layer. Off: only the layers ticked in [member affected_layers]. For a lake: on keeps every layer out of the water, off only the ticked ones.
 		</member>
 		<member name="affected_layers" type="PackedStringArray" setter="set_affected_layers" getter="get_affected_layers" default="PackedStringArray()">
 			The layers this area affects when [member affect_all_layers] is off, by name. A Hole removes only these layers. Protect terrain holds back only the mounds, dips and ground paint of these layers, and with [member also_block_scatter] removes only these layers; paths (and paint areas with [member respect_protect]) are always held back. A Protect terrain area can also list layers of other TerrainScatter nodes on the terrain, as [code]&lt;node&gt;/&lt;layer&gt;[/code]. Renaming a layer in the layer list updates this; renaming a TerrainScatter does not.
 		</member>
 		<member name="layer_overrides" type="ScatterAreaRule[]" setter="set_layer_overrides" getter="get_layer_overrides" default="[]">
-			Hole, Protect terrain and Patch. Layers that get their own edge from this area, one [ScatterAreaRule] each (like [member TerrainPath.layer_rules]): a hole that clears trees well past its outline but lets grass grow up to it, a patch that cross-fades bushes softly and rocks hard, a protect area that holds back one layer's mounds only half. A rule set to Exempt leaves its layer alone. Layers without a rule follow the area's own settings. Costs nothing at runtime: it only changes where instances are placed when scattering.
+			Hole, Protect terrain and Patch. Layers that get their own edge from this area, one [ScatterAreaRule] each (like [member TerrainPath.layer_rules]): a hole that clears trees well past its outline but lets grass grow up to it, a patch that cross-fades bushes softly and rocks hard, a protect area that holds back one layer's mounds only half. A rule set to Exempt leaves its layer alone. Layers without a rule follow the area's own settings. Costs nothing at runtime: it only changes where instances are placed when scattering. For a lake these are the exceptions: let a layer (reeds, say) scatter in it.
 		</member>
 		<member name="negative" type="bool" setter="set_negative" getter="get_negative" default="false">
 			Deprecated, use [member mode]. [code]true[/code] = Hole. Scenes saved before [member mode] existed load with it, then save [member mode] instead.
@@ -218,25 +218,25 @@
 			Internal. The footprint this volume last scattered, so moving or shrinking it can clear what it left behind.
 		</member>
 		<member name="active_paint_layer" type="int" setter="set_active_paint_layer" getter="get_active_paint_layer" default="0">
-			Paint mode, with [member paint_layers]: the layer new strokes go into (the index in the list). Also in the paint panel's Layer list.
+			Paint mode, with [member paint_layers]: the layer new strokes go into (the index in the list). Picked in the Paint tools at the top of the inspector.
 		</member>
 		<member name="paint_layers_checked" type="bool" setter="set_paint_layers_checked" getter="get_paint_layers_checked" default="false">
 			Set by the area, not shown: its strokes all have layers, so an empty [member paint_layers] means every layer was removed (nothing applies) rather than an area from before layers (all strokes apply).
 		</member>
 		<member name="paint_layers" type="Array" setter="set_paint_layers" getter="get_paint_layers" default="[]">
-			Paint mode and Lake: [ScatterPaintLayer]s, each a group of strokes that can be turned off, repeated ([member ScatterPaintLayer.stamps]) or scaled ([member ScatterPaintLayer.strength]). Add one with [b]Add Element[/b]; new strokes go into [member active_paint_layer]. Layers apply in list order. Painting into an area without layers adds "Layer 1" first (in the same undo step). An area painted before there were layers gets a "Layer 1" holding its strokes when the scene opens (same result as before). Removing a layer removes its strokes, the last one too: until the scene is saved, undo brings them back. A layer added meanwhile never takes over a removed layer's strokes. [b]Collapse strokes[/b] puts its result into a new first layer, "Collapsed", and keeps the strokes of layers that are off.
+			Paint mode and Lake: [ScatterPaintLayer]s, each a group of strokes that can be turned off, repeated ([member ScatterPaintLayer.stamps]) or scaled ([member ScatterPaintLayer.strength]). Add one with [b]Add Element[/b]; new strokes go into [member active_paint_layer]. Layers apply in list order. Painting into an area without layers adds "Layer 1" first (in the same undo step). An area painted before there were layers gets a "Layer 1" holding its strokes when the scene opens (same result as before). Removing a layer removes its strokes, the last one too: until the scene is saved, undo brings them back. A layer added meanwhile never takes over a removed layer's strokes. [b]Collapse strokes[/b] puts its result into a new first layer, "Collapsed", and keeps the strokes of layers that are off. Shown in the Paint tools at the top of the inspector.
 		</member>
 		<member name="amount" type="float" setter="set_amount" getter="get_amount" default="1.0">
-			Scales what this area does to the heights: 1 as painted, 0.5 half, 0 off, -1 upside down (hills become pits). The slider goes from -10 to 10; type a larger value to go further (up to 1000): a stroke that raises the ground 5 m becomes a 150 m mountain at 30, steeper in the same proportion. Paint strokes are not scaled.
+			Scales what this area does to the heights: 1 as painted, 0.5 half, 0 off, -1 upside down (hills become pits). The slider goes from -10 to 10; type a larger value to go further (up to 1000): a stroke that raises the ground 5 m becomes a 150 m mountain at 30, steeper in the same proportion. Paint strokes are not scaled. Shown in the Paint tools at the top of the inspector.
 		</member>
 		<member name="apply_order" type="int" setter="set_apply_order" getter="get_apply_order" default="0">
-			[b]Before paths[/b]: roads and rivers are carved into the area's ground and their textures cover its paint. [b]After paths[/b]: the area works on top of what the paths carved, and its textures cover theirs.
+			[b]Before paths[/b]: roads and rivers are carved into the area's ground and their textures cover its paint. [b]After paths[/b]: the area works on top of what the paths carved, and its textures cover theirs. Shown in the Paint tools at the top of the inspector.
 		</member>
 		<member name="clip_to_outline" type="bool" setter="set_clip_to_outline" getter="get_clip_to_outline" default="true">
-			Only inside the outline, fading over [member feather]. Off: strokes may reach past the outline (a fill never does).
+			Only inside the outline, fading over [member feather]. Off: strokes may reach past the outline (a fill never does). Shown in the Paint tools at the top of the inspector.
 		</member>
 		<member name="respect_protect" type="bool" setter="set_respect_protect" getter="get_respect_protect" default="false">
-			Protect terrain areas also hold back this area. Off by default: sculpting is deliberate.
+			Protect terrain areas also hold back this area. Off by default: sculpting is deliberate. Only for the brush strokes of a Paint area or a lake. Shown in the Paint tools at the top of the inspector.
 		</member>
 		<member name="add_regions" type="bool" setter="set_add_regions" getter="get_add_regions" default="false">
 			Adds the Terrain3D regions the outline touches, in every mode (on a [TerrainPath]: those its full width reaches, shoulders included; on a Paint area, when strokes are not clipped to the outline, also those the strokes reach past it), also while you move, scale or reshape it: new regions start flat at height 0. Works in the editor; the regions are saved with the terrain. Off by default. Use Remove empty added regions on the [TerrainScatter] to take unused ones away. At most 256 missing regions are added at once (a 4 km square with 256 m regions); beyond that a warning says how many would be needed.

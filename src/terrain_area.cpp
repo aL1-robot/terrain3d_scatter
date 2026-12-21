@@ -595,7 +595,7 @@ void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 	bool hide = false;
 	if (n == StringName("edge_falloff")) hide = mode != 0 && mode != 4;
 	else if (n == StringName("profile")) hide = mode != 0 && mode != 4;
-	else if (n == StringName("feather")) hide = mode != 2 && mode != 3;
+	else if (n == StringName("feather")) hide = mode != 2; // (a Paint area's is in the Paint tools)
 	else if (n == StringName("also_block_scatter")) hide = mode != 2;
 	// P1: the band's place and shape apply to a hole and to protect's feather; its width and what it does to scatter
 	// only where the area blocks scatter
@@ -614,15 +614,16 @@ void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 		return;
 	}
 	else if (String(n).begins_with("lake_")) hide = !is_lake();
-	else if (n == StringName("Lake") && p_property.usage == PROPERTY_USAGE_GROUP) {
-		if (!is_lake()) p_property.usage = PROPERTY_USAGE_NONE;
-		return;
+	else if ((n == StringName("Lake") || n == StringName("Scatter") || n == StringName("Advanced")) && p_property.usage == PROPERTY_USAGE_GROUP) {
+		if (!is_lake() && !(path_node && n == StringName("Scatter"))) p_property.usage = PROPERTY_USAGE_NONE;
+		return; // (paths have a section Scatter of their own, which comes through here too)
 	}
 	else if (n == StringName("affected_layers")) hide = !picks_layers();
 	else if (n == StringName("layer_overrides")) hide = !uses_layer_overrides();
-	else if (n == StringName("paint_layers")) hide = !paints();
+	// shown in the Paint tools (SculptPanel), not as rows of the inspector
+	else if (n == StringName("amount") || n == StringName("paint_layers") || n == StringName("respect_protect") || n == StringName("apply_order") || n == StringName("clip_to_outline")) hide = true;
 	else if (n == StringName("active_paint_layer")) {
-		hide = !paints() || paint_layers.is_empty();
+		hide = true;
 		PackedStringArray names;
 		for (int i = 0; i < paint_layers.size(); i++) {
 			Ref<ScatterPaintLayer> l = paint_layers[i];
@@ -630,8 +631,7 @@ void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 		}
 		p_property.hint_string = String(",").join(names);
 	}
-	else if (n == StringName("amount") || n == StringName("respect_protect")) hide = !paints();
-	else if (n == StringName("apply_order") || n == StringName("clip_to_outline") || n == StringName("fill_tool")) hide = mode != 3 || path_node;
+	else if (n == StringName("fill_tool")) hide = mode != 3 || path_node;
 	else if (n == StringName("fill_strength") || n == StringName("fill_brush")) hide = mode != 3 || fill_tool == 0;
 	else if (n == StringName("fill_height")) hide = mode != 3 || (fill_tool != 1 && fill_tool != 2);
 	else if (n == StringName("fill_slope_from") || n == StringName("fill_slope_to")) hide = mode != 3 || fill_tool != 4;
@@ -1289,96 +1289,8 @@ void TerrainArea::_bind_methods() {
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "get_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Scatter,Hole,Protect terrain,Paint,Patch,Lake"), "set_mode", "get_mode");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "negative", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_negative", "get_negative"); // pre-D5 scenes
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "feather", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_feather", "get_feather");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "also_block_scatter"), "set_also_block_scatter", "get_also_block_scatter");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "protect_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_protect_strength", "get_protect_strength");
-	ClassDB::bind_method(D_METHOD("set_affect_all_layers", "enabled"), &TerrainArea::set_affect_all_layers);
-	ClassDB::bind_method(D_METHOD("get_affect_all_layers"), &TerrainArea::get_affect_all_layers);
-	ClassDB::bind_method(D_METHOD("set_affected_layers", "names"), &TerrainArea::set_affected_layers);
-	ClassDB::bind_method(D_METHOD("get_affected_layers"), &TerrainArea::get_affected_layers);
-	ClassDB::bind_method(D_METHOD("get_layer_choices"), &TerrainArea::get_layer_choices);
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "affect_all_layers"), "set_affect_all_layers", "get_affect_all_layers");
-	ADD_PROPERTY(PropertyInfo(Variant::PACKED_STRING_ARRAY, "affected_layers"), "set_affected_layers", "get_affected_layers");
-	ClassDB::bind_method(D_METHOD("set_layer_overrides", "rules"), &TerrainArea::set_layer_overrides);
-	ClassDB::bind_method(D_METHOD("get_layer_overrides"), &TerrainArea::get_layer_overrides);
-	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "layer_overrides", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterAreaRule"), "set_layer_overrides", "get_layer_overrides");
-	ClassDB::bind_method(D_METHOD("set_amount", "value"), &TerrainArea::set_amount);
-	ClassDB::bind_method(D_METHOD("get_amount"), &TerrainArea::get_amount);
-	ClassDB::bind_method(D_METHOD("set_apply_order", "value"), &TerrainArea::set_apply_order);
-	ClassDB::bind_method(D_METHOD("get_apply_order"), &TerrainArea::get_apply_order);
-	ClassDB::bind_method(D_METHOD("set_clip_to_outline", "value"), &TerrainArea::set_clip_to_outline);
-	ClassDB::bind_method(D_METHOD("get_clip_to_outline"), &TerrainArea::get_clip_to_outline);
-	ClassDB::bind_method(D_METHOD("set_respect_protect", "value"), &TerrainArea::set_respect_protect);
-	ClassDB::bind_method(D_METHOD("get_respect_protect"), &TerrainArea::get_respect_protect);
-	ClassDB::bind_method(D_METHOD("set_add_regions", "value"), &TerrainArea::set_add_regions);
-	ClassDB::bind_method(D_METHOD("get_add_regions"), &TerrainArea::get_add_regions);
-	ClassDB::bind_method(D_METHOD("set_fill_tool", "value"), &TerrainArea::set_fill_tool);
-	ClassDB::bind_method(D_METHOD("get_fill_tool"), &TerrainArea::get_fill_tool);
-	ClassDB::bind_method(D_METHOD("set_fill_height", "value"), &TerrainArea::set_fill_height);
-	ClassDB::bind_method(D_METHOD("get_fill_height"), &TerrainArea::get_fill_height);
-	ClassDB::bind_method(D_METHOD("set_fill_strength", "value"), &TerrainArea::set_fill_strength);
-	ClassDB::bind_method(D_METHOD("get_fill_strength"), &TerrainArea::get_fill_strength);
-	ClassDB::bind_method(D_METHOD("set_fill_brush", "value"), &TerrainArea::set_fill_brush);
-	ClassDB::bind_method(D_METHOD("get_fill_brush"), &TerrainArea::get_fill_brush);
-	ClassDB::bind_method(D_METHOD("set_fill_slope_from", "value"), &TerrainArea::set_fill_slope_from);
-	ClassDB::bind_method(D_METHOD("get_fill_slope_from"), &TerrainArea::get_fill_slope_from);
-	ClassDB::bind_method(D_METHOD("set_fill_slope_to", "value"), &TerrainArea::set_fill_slope_to);
-	ClassDB::bind_method(D_METHOD("get_fill_slope_to"), &TerrainArea::get_fill_slope_to);
-	ClassDB::bind_method(D_METHOD("set_stroke_offset", "value"), &TerrainArea::set_stroke_offset);
-	ClassDB::bind_method(D_METHOD("get_stroke_offset"), &TerrainArea::get_stroke_offset);
-	ClassDB::bind_method(D_METHOD("set_strokes", "value"), &TerrainArea::set_strokes);
-	ClassDB::bind_method(D_METHOD("get_strokes"), &TerrainArea::get_strokes);
-	ClassDB::bind_method(D_METHOD("push_stroke", "bytes"), &TerrainArea::push_stroke);
-	ClassDB::bind_method(D_METHOD("pop_stroke"), &TerrainArea::pop_stroke);
-	ClassDB::bind_method(D_METHOD("get_stroke_count"), &TerrainArea::get_stroke_count);
-	ClassDB::bind_method(D_METHOD("get_stamp_count"), &TerrainArea::get_stamp_count);
-	ClassDB::bind_method(D_METHOD("add_stroke", "tool", "points", "settings"), &TerrainArea::add_stroke, DEFVAL(Dictionary()));
-	ClassDB::bind_method(D_METHOD("clear_strokes"), &TerrainArea::clear_strokes);
-	ClassDB::bind_method(D_METHOD("outline_from_strokes"), &TerrainArea::outline_from_strokes);
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "amount", PROPERTY_HINT_RANGE, "-10,10,0.01,or_less,or_greater"), "set_amount", "get_amount");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "apply_order", PROPERTY_HINT_ENUM, "Before paths,After paths"), "set_apply_order", "get_apply_order");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "clip_to_outline"), "set_clip_to_outline", "get_clip_to_outline");
-	ClassDB::bind_method(D_METHOD("set_paint_layers", "layers"), &TerrainArea::set_paint_layers);
-	ClassDB::bind_method(D_METHOD("get_paint_layers"), &TerrainArea::get_paint_layers);
-	ClassDB::bind_method(D_METHOD("set_active_paint_layer", "index"), &TerrainArea::set_active_paint_layer);
-	ClassDB::bind_method(D_METHOD("get_active_paint_layer"), &TerrainArea::get_active_paint_layer);
-	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "paint_layers", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPaintLayer"), "set_paint_layers", "get_paint_layers");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "active_paint_layer", PROPERTY_HINT_ENUM, ""), "set_active_paint_layer", "get_active_paint_layer");
-	ClassDB::bind_method(D_METHOD("set_paint_layers_checked", "value"), &TerrainArea::set_paint_layers_checked);
-	ClassDB::bind_method(D_METHOD("get_paint_layers_checked"), &TerrainArea::get_paint_layers_checked);
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "paint_layers_checked", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_paint_layers_checked", "get_paint_layers_checked");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "respect_protect"), "set_respect_protect", "get_respect_protect");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "add_regions"), "set_add_regions", "get_add_regions");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "edge_falloff", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_edge_falloff", "get_edge_falloff");
-	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile", PROPERTY_HINT_RESOURCE_TYPE, "ScatterProfile"), "set_profile", "get_profile");
-	ClassDB::bind_method(D_METHOD("set_scatter_node", "path"), &TerrainArea::set_scatter_node);
-	ClassDB::bind_method(D_METHOD("get_scatter_node"), &TerrainArea::get_scatter_node);
-	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "scatter_node", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "TerrainScatter"), "set_scatter_node", "get_scatter_node");
-	ADD_GROUP("Wind", "wind_"); // W1
-	ClassDB::bind_method(D_METHOD("set_wind_follow_sky3d", "value"), &TerrainArea::set_wind_follow_sky3d);
-	ClassDB::bind_method(D_METHOD("get_wind_follow_sky3d"), &TerrainArea::get_wind_follow_sky3d);
-	ClassDB::bind_method(D_METHOD("set_wind_direction", "degrees"), &TerrainArea::set_wind_direction);
-	ClassDB::bind_method(D_METHOD("get_wind_direction"), &TerrainArea::get_wind_direction);
-	ClassDB::bind_method(D_METHOD("set_wind_strength", "value"), &TerrainArea::set_wind_strength);
-	ClassDB::bind_method(D_METHOD("get_wind_strength"), &TerrainArea::get_wind_strength);
-	ClassDB::bind_method(D_METHOD("set_wind_speed", "metres_per_second"), &TerrainArea::set_wind_speed);
-	ClassDB::bind_method(D_METHOD("get_wind_speed"), &TerrainArea::get_wind_speed);
-	ClassDB::bind_method(D_METHOD("set_wind_gust_strength", "value"), &TerrainArea::set_wind_gust_strength);
-	ClassDB::bind_method(D_METHOD("get_wind_gust_strength"), &TerrainArea::get_wind_gust_strength);
-	ClassDB::bind_method(D_METHOD("set_wind_gust_size", "metres"), &TerrainArea::set_wind_gust_size);
-	ClassDB::bind_method(D_METHOD("get_wind_gust_size"), &TerrainArea::get_wind_gust_size);
-	ClassDB::bind_method(D_METHOD("get_wind_direction_now"), &TerrainArea::get_wind_direction_now);
-	ClassDB::bind_method(D_METHOD("set_wind_slot", "slot"), &TerrainArea::set_wind_slot);
-	ClassDB::bind_method(D_METHOD("get_wind_slot"), &TerrainArea::get_wind_slot);
-	ClassDB::bind_method(D_METHOD("update_wind_polling"), &TerrainArea::update_wind_polling);
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "wind_follow_sky3d"), "set_wind_follow_sky3d", "get_wind_follow_sky3d");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_direction", PROPERTY_HINT_RANGE, "-180,180,0.1,suffix:deg"), "set_wind_direction", "get_wind_direction");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_strength", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_wind_strength", "get_wind_strength");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_speed", PROPERTY_HINT_RANGE, "0,20,0.25,or_greater,suffix:m/s"), "set_wind_speed", "get_wind_speed");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_wind_gust_strength", "get_wind_gust_strength");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_size", PROPERTY_HINT_RANGE, "4,250,1,or_greater,suffix:m"), "set_wind_gust_size", "get_wind_gust_size");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "wind_slot", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_wind_slot", "get_wind_slot"); // the area's row of the wind table
+	// The order is the inspector's. A heading that isn't for the area's mode is left out (_validate_property), so what
+	// follows it stands with whatever came before.
 	ADD_GROUP("Lake", "lake_");
 #define TA_BIND(name) \
 	ClassDB::bind_method(D_METHOD("set_" #name, "value"), &TerrainArea::set_##name); \
@@ -1423,6 +1335,100 @@ void TerrainArea::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_water_y", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_lake_water_y", "get_lake_water_y");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lake_has_level", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_lake_has_level", "get_lake_has_level");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "lake_bed_version", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_lake_bed_version", "get_lake_bed_version");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "negative", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_negative", "get_negative"); // pre-D5 scenes
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "feather", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_feather", "get_feather");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "also_block_scatter"), "set_also_block_scatter", "get_also_block_scatter");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "protect_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_protect_strength", "get_protect_strength");
+	ClassDB::bind_method(D_METHOD("set_amount", "value"), &TerrainArea::set_amount);
+	ClassDB::bind_method(D_METHOD("get_amount"), &TerrainArea::get_amount);
+	ClassDB::bind_method(D_METHOD("set_apply_order", "value"), &TerrainArea::set_apply_order);
+	ClassDB::bind_method(D_METHOD("get_apply_order"), &TerrainArea::get_apply_order);
+	ClassDB::bind_method(D_METHOD("set_clip_to_outline", "value"), &TerrainArea::set_clip_to_outline);
+	ClassDB::bind_method(D_METHOD("get_clip_to_outline"), &TerrainArea::get_clip_to_outline);
+	ClassDB::bind_method(D_METHOD("set_paint_layers", "layers"), &TerrainArea::set_paint_layers);
+	ClassDB::bind_method(D_METHOD("get_paint_layers"), &TerrainArea::get_paint_layers);
+	ClassDB::bind_method(D_METHOD("set_active_paint_layer", "index"), &TerrainArea::set_active_paint_layer);
+	ClassDB::bind_method(D_METHOD("get_active_paint_layer"), &TerrainArea::get_active_paint_layer);
+	ClassDB::bind_method(D_METHOD("set_paint_layers_checked", "value"), &TerrainArea::set_paint_layers_checked);
+	ClassDB::bind_method(D_METHOD("get_paint_layers_checked"), &TerrainArea::get_paint_layers_checked);
+	ClassDB::bind_method(D_METHOD("set_respect_protect", "value"), &TerrainArea::set_respect_protect);
+	ClassDB::bind_method(D_METHOD("get_respect_protect"), &TerrainArea::get_respect_protect);
+	ADD_GROUP("", ""); // the paint settings: shown in the Paint tools
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "amount", PROPERTY_HINT_RANGE, "-10,10,0.01,or_less,or_greater"), "set_amount", "get_amount");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "apply_order", PROPERTY_HINT_ENUM, "Before paths,After paths"), "set_apply_order", "get_apply_order");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "clip_to_outline"), "set_clip_to_outline", "get_clip_to_outline");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "paint_layers", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPaintLayer"), "set_paint_layers", "get_paint_layers");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "active_paint_layer", PROPERTY_HINT_ENUM, ""), "set_active_paint_layer", "get_active_paint_layer");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "paint_layers_checked", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_paint_layers_checked", "get_paint_layers_checked");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "respect_protect"), "set_respect_protect", "get_respect_protect");
+	ADD_GROUP("Scatter", ""); // a lake's: which layers it clears
+	ClassDB::bind_method(D_METHOD("set_affect_all_layers", "enabled"), &TerrainArea::set_affect_all_layers);
+	ClassDB::bind_method(D_METHOD("get_affect_all_layers"), &TerrainArea::get_affect_all_layers);
+	ClassDB::bind_method(D_METHOD("set_affected_layers", "names"), &TerrainArea::set_affected_layers);
+	ClassDB::bind_method(D_METHOD("get_affected_layers"), &TerrainArea::get_affected_layers);
+	ClassDB::bind_method(D_METHOD("get_layer_choices"), &TerrainArea::get_layer_choices);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "affect_all_layers"), "set_affect_all_layers", "get_affect_all_layers");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_STRING_ARRAY, "affected_layers"), "set_affected_layers", "get_affected_layers");
+	ClassDB::bind_method(D_METHOD("set_layer_overrides", "rules"), &TerrainArea::set_layer_overrides);
+	ClassDB::bind_method(D_METHOD("get_layer_overrides"), &TerrainArea::get_layer_overrides);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "layer_overrides", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterAreaRule"), "set_layer_overrides", "get_layer_overrides");
+	ADD_GROUP("", "");
+	ClassDB::bind_method(D_METHOD("set_add_regions", "value"), &TerrainArea::set_add_regions);
+	ClassDB::bind_method(D_METHOD("get_add_regions"), &TerrainArea::get_add_regions);
+	ClassDB::bind_method(D_METHOD("set_fill_tool", "value"), &TerrainArea::set_fill_tool);
+	ClassDB::bind_method(D_METHOD("get_fill_tool"), &TerrainArea::get_fill_tool);
+	ClassDB::bind_method(D_METHOD("set_fill_height", "value"), &TerrainArea::set_fill_height);
+	ClassDB::bind_method(D_METHOD("get_fill_height"), &TerrainArea::get_fill_height);
+	ClassDB::bind_method(D_METHOD("set_fill_strength", "value"), &TerrainArea::set_fill_strength);
+	ClassDB::bind_method(D_METHOD("get_fill_strength"), &TerrainArea::get_fill_strength);
+	ClassDB::bind_method(D_METHOD("set_fill_brush", "value"), &TerrainArea::set_fill_brush);
+	ClassDB::bind_method(D_METHOD("get_fill_brush"), &TerrainArea::get_fill_brush);
+	ClassDB::bind_method(D_METHOD("set_fill_slope_from", "value"), &TerrainArea::set_fill_slope_from);
+	ClassDB::bind_method(D_METHOD("get_fill_slope_from"), &TerrainArea::get_fill_slope_from);
+	ClassDB::bind_method(D_METHOD("set_fill_slope_to", "value"), &TerrainArea::set_fill_slope_to);
+	ClassDB::bind_method(D_METHOD("get_fill_slope_to"), &TerrainArea::get_fill_slope_to);
+	ClassDB::bind_method(D_METHOD("set_stroke_offset", "value"), &TerrainArea::set_stroke_offset);
+	ClassDB::bind_method(D_METHOD("get_stroke_offset"), &TerrainArea::get_stroke_offset);
+	ClassDB::bind_method(D_METHOD("set_strokes", "value"), &TerrainArea::set_strokes);
+	ClassDB::bind_method(D_METHOD("get_strokes"), &TerrainArea::get_strokes);
+	ClassDB::bind_method(D_METHOD("push_stroke", "bytes"), &TerrainArea::push_stroke);
+	ClassDB::bind_method(D_METHOD("pop_stroke"), &TerrainArea::pop_stroke);
+	ClassDB::bind_method(D_METHOD("get_stroke_count"), &TerrainArea::get_stroke_count);
+	ClassDB::bind_method(D_METHOD("get_stamp_count"), &TerrainArea::get_stamp_count);
+	ClassDB::bind_method(D_METHOD("add_stroke", "tool", "points", "settings"), &TerrainArea::add_stroke, DEFVAL(Dictionary()));
+	ClassDB::bind_method(D_METHOD("clear_strokes"), &TerrainArea::clear_strokes);
+	ClassDB::bind_method(D_METHOD("outline_from_strokes"), &TerrainArea::outline_from_strokes);
+	ADD_GROUP("Advanced", "");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "add_regions"), "set_add_regions", "get_add_regions");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "edge_falloff", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_edge_falloff", "get_edge_falloff");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile", PROPERTY_HINT_RESOURCE_TYPE, "ScatterProfile"), "set_profile", "get_profile");
+	ClassDB::bind_method(D_METHOD("set_scatter_node", "path"), &TerrainArea::set_scatter_node);
+	ClassDB::bind_method(D_METHOD("get_scatter_node"), &TerrainArea::get_scatter_node);
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "scatter_node", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "TerrainScatter"), "set_scatter_node", "get_scatter_node");
+	ADD_GROUP("Wind", "wind_"); // W1
+	ClassDB::bind_method(D_METHOD("set_wind_follow_sky3d", "value"), &TerrainArea::set_wind_follow_sky3d);
+	ClassDB::bind_method(D_METHOD("get_wind_follow_sky3d"), &TerrainArea::get_wind_follow_sky3d);
+	ClassDB::bind_method(D_METHOD("set_wind_direction", "degrees"), &TerrainArea::set_wind_direction);
+	ClassDB::bind_method(D_METHOD("get_wind_direction"), &TerrainArea::get_wind_direction);
+	ClassDB::bind_method(D_METHOD("set_wind_strength", "value"), &TerrainArea::set_wind_strength);
+	ClassDB::bind_method(D_METHOD("get_wind_strength"), &TerrainArea::get_wind_strength);
+	ClassDB::bind_method(D_METHOD("set_wind_speed", "metres_per_second"), &TerrainArea::set_wind_speed);
+	ClassDB::bind_method(D_METHOD("get_wind_speed"), &TerrainArea::get_wind_speed);
+	ClassDB::bind_method(D_METHOD("set_wind_gust_strength", "value"), &TerrainArea::set_wind_gust_strength);
+	ClassDB::bind_method(D_METHOD("get_wind_gust_strength"), &TerrainArea::get_wind_gust_strength);
+	ClassDB::bind_method(D_METHOD("set_wind_gust_size", "metres"), &TerrainArea::set_wind_gust_size);
+	ClassDB::bind_method(D_METHOD("get_wind_gust_size"), &TerrainArea::get_wind_gust_size);
+	ClassDB::bind_method(D_METHOD("get_wind_direction_now"), &TerrainArea::get_wind_direction_now);
+	ClassDB::bind_method(D_METHOD("set_wind_slot", "slot"), &TerrainArea::set_wind_slot);
+	ClassDB::bind_method(D_METHOD("get_wind_slot"), &TerrainArea::get_wind_slot);
+	ClassDB::bind_method(D_METHOD("update_wind_polling"), &TerrainArea::update_wind_polling);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "wind_follow_sky3d"), "set_wind_follow_sky3d", "get_wind_follow_sky3d");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_direction", PROPERTY_HINT_RANGE, "-180,180,0.1,suffix:deg"), "set_wind_direction", "get_wind_direction");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_strength", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_wind_strength", "get_wind_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_speed", PROPERTY_HINT_RANGE, "0,20,0.25,or_greater,suffix:m/s"), "set_wind_speed", "get_wind_speed");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_wind_gust_strength", "get_wind_gust_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_size", PROPERTY_HINT_RANGE, "4,250,1,or_greater,suffix:m"), "set_wind_gust_size", "get_wind_gust_size");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "wind_slot", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_wind_slot", "get_wind_slot"); // the area's row of the wind table
 	ADD_GROUP("Perimeter", "perimeter_"); // P1
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_falloff", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m"), "set_perimeter_falloff", "get_perimeter_falloff");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "perimeter_position", PROPERTY_HINT_ENUM, "Inside,Centered,Outside"), "set_perimeter_position", "get_perimeter_position");

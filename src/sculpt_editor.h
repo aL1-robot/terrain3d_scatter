@@ -8,6 +8,7 @@
 #include <godot_cpp/classes/color_picker_button.hpp>
 #include <godot_cpp/classes/confirmation_dialog.hpp>
 #include <godot_cpp/classes/control.hpp>
+#include <godot_cpp/classes/editor_property.hpp>
 #include <godot_cpp/classes/editor_spin_slider.hpp>
 #include <godot_cpp/classes/h_box_container.hpp>
 #include <godot_cpp/classes/h_flow_container.hpp>
@@ -126,7 +127,7 @@ private:
 	Button *paint_button = nullptr, *edit_button = nullptr, *pick_button = nullptr, *pick_a = nullptr, *pick_b = nullptr;
 	TextureRect *preview = nullptr;
 	Label *preview_name = nullptr, *info = nullptr;
-	EditorSpinSlider *size = nullptr, *strength = nullptr, *gamma = nullptr, *height = nullptr, *spin = nullptr, *wetness = nullptr, *amount = nullptr;
+	EditorSpinSlider *size = nullptr, *strength = nullptr, *gamma = nullptr, *height = nullptr, *spin = nullptr, *wetness = nullptr, *amount = nullptr, *feather = nullptr;
 	OptionButton *spin_mode = nullptr, *order = nullptr, *layer = nullptr;
 	Button *fit_button = nullptr;
 	String layer_signature; // the layer names the dropdown was filled with
@@ -137,7 +138,9 @@ private:
 	PackedStringArray texture_names;
 	String texture_signature;
 	ColorPickerButton *color = nullptr;
-	CheckBox *slope_draw = nullptr, *clip = nullptr;
+	CheckBox *slope_draw = nullptr, *clip = nullptr, *respect = nullptr;
+	EditorProperty *layer_list = nullptr; // Paint Layers
+	String layer_list_ids; // the layers it was last drawn with
 	ConfirmationDialog *collapse_dialog = nullptr;
 	float timer = 0.f;
 	bool syncing = false;
@@ -165,6 +168,10 @@ private:
 	void on_order(int p_index);
 	void on_layer(int p_index);
 	void on_clip(bool p_on);
+	void on_feather(double p_value);
+	void on_respect(bool p_on);
+	void on_layer_list(const StringName &p_property, const Variant &p_value, const StringName &p_field, bool p_changing);
+	void on_layer_resource(const String &p_path, const Ref<Resource> &p_resource);
 	void on_action(int p_action);
 	void on_collapse_confirmed();
 	void set_area_property(const StringName &p_name, const Variant &p_value, bool p_merge);

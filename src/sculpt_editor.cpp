@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include <godot_cpp/classes/button_group.hpp>
+#include <godot_cpp/classes/editor_inspector.hpp>
 #include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/editor_plugin.hpp>
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
@@ -860,7 +861,7 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	box->add_child(g);
 	layer = memnew(OptionButton);
 	layer->set_fit_to_longest_item(false);
-	layer->set_tooltip_text("The paint layer new strokes go into. Add, remove and set up layers (Stamps, Strength, on/off) under Paint Layers in the inspector.");
+	layer->set_tooltip_text("The paint layer new strokes go into. Add, remove and set up layers (Stamps, Strength, on/off) under Paint Layers below.");
 	layer->connect("item_selected", callable_mp(this, &SculptPanel::on_layer));
 	g->add_child(layer);
 	amount = add_slider(g, "Amount", "", -10.0, 10.0, 0.01, "Scales everything this area does to the heights: 1 as painted, 0.5 half, 0 off, -1 upside down. Type a value for more (up to 1000): a stroke painted once can be raised into a mountain.");
@@ -879,6 +880,29 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	clip->set_tooltip_text("Only inside the outline, fading over feather. Off: strokes may reach past it.");
 	clip->connect("toggled", callable_mp(this, &SculptPanel::on_clip));
 	g->add_child(clip);
+	feather = add_slider(g, "Feather", "m", 0.0, 100.0, 0.1, "Metres inside the outline over which clipped painting and the fill fade in. Type a value for more than 100 m.");
+	feather->set_allow_greater(true);
+	feather->connect("value_changed", callable_mp(this, &SculptPanel::on_feather));
+	respect = memnew(CheckBox);
+	respect->set_text("Respect Protect");
+	respect->set_tooltip_text("Protect terrain areas also hold back this area's painting. Off by default: painting is deliberate.");
+	respect->connect("toggled", callable_mp(this, &SculptPanel::on_respect));
+	g->add_child(respect);
+	// Paint Layers: Godot's own array editor, as the inspector would show it
+	layer_list = EditorInspector::instantiate_property_editor(p_area, Variant::ARRAY, "paint_layers", PROPERTY_HINT_TYPE_STRING,
+			String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPaintLayer", PROPERTY_USAGE_DEFAULT);
+	if (layer_list) {
+		layer_list->set_label("Paint Layers");
+		layer_list->set_tooltip_text("Groups of strokes that can be turned off, repeated (Stamps) or scaled (Strength), applied in this order.\nRemoving a layer removes its strokes (undoable).");
+		layer_list->set_selectable(false);
+		layer_list->set_use_folding(true); // a layer opens in place
+		layer_list->set_object_and_property(p_area, "paint_layers");
+		layer_list->connect("property_changed", callable_mp(this, &SculptPanel::on_layer_list));
+		layer_list->connect("resource_selected", callable_mp(this, &SculptPanel::on_layer_resource));
+		box->add_child(layer_list);
+	}
+	HFlowContainer *actions = memnew(HFlowContainer);
+	box->add_child(actions);
 	static const char *acts[] = { "Undo stroke", "Clear strokes", "Fit outline", "Collapse strokes" };
 	static const char *tips[] = { "Remove the last stroke of this area (undoable).", "Remove every stroke of this area (undoable).", "Draw the outline around what you painted (undoable).",
 		"Merge the fill and all height strokes into one stored layer: fast to update, but Height, Smooth and Slope no longer follow changes under them. Paint strokes are kept. Undoable." };
@@ -887,7 +911,7 @@ void SculptPanel::setup(TerrainArea *p_area) {
 		b->set_text(acts[i]);
 		b->set_tooltip_text(tips[i]);
 		b->connect("pressed", callable_mp(this, &SculptPanel::on_action).bind(i));
-		g->add_child(b);
+		actions->add_child(b);
 		if (i == 2) fit_button = b;
 	}
 	info = memnew(Label);
@@ -981,12 +1005,27 @@ void SculptPanel::sync() {
 		layer->set_visible(!ls.is_empty());
 		if (!ls.is_empty() && layer->get_selected() != a->get_active_paint_layer()) layer->select(a->get_active_paint_layer());
 	}
+	if (layer_list) { // also after an undo
+		const Array ls = a->get_paint_layers();
+		String ids = "#";
+		for (int i = 0; i < ls.size(); i++) {
+			const Object *o = ls[i];
+			ids += String::num_uint64(o ? o->get_instance_id() : 0) + ",";
+		}
+		if (ids != layer_list_ids) {
+			layer_list_ids = ids;
+			layer_list->update_property();
+		}
+	}
 	amount->set_value_no_signal(a->get_amount());
+	feather->set_value_no_signal(a->get_feather());
+	respect->set_pressed_no_signal(a->get_respect_protect());
 	if (order->get_selected() != a->get_apply_order()) order->select(a->get_apply_order());
 	clip->set_pressed_no_signal(a->get_clip_to_outline());
 	// a lake's strokes: always on top of its basin, free to reach its shore; its outline is the shore, not what was painted
 	order->set_visible(!a->is_lake());
 	clip->set_visible(!a->is_lake());
+	feather->set_visible(!a->is_lake());
 	if (fit_button) fit_button->set_visible(!a->is_lake());
 	int64_t ns = 0, nst = 0; // strokes of removed layers (kept until the save, for undo) are not counted
 	for (const auto &st : a->get_parsed_strokes()) {
@@ -1162,6 +1201,20 @@ void SculptPanel::on_layer(int p_index) {
 }
 void SculptPanel::on_clip(bool p_on) {
 	if (!syncing) set_area_property("clip_to_outline", p_on, false);
+}
+
+void SculptPanel::on_feather(double p_value) {
+	if (!syncing) set_area_property("feather", p_value, true);
+}
+void SculptPanel::on_respect(bool p_on) {
+	if (!syncing) set_area_property("respect_protect", p_on, false);
+}
+void SculptPanel::on_layer_list(const StringName &p_property, const Variant &p_value, const StringName &, bool) {
+	set_area_property(p_property, p_value, false);
+	timer = 0.f; // the list is redrawn by the next sync(), not from within its own signal
+}
+void SculptPanel::on_layer_resource(const String &, const Ref<Resource> &p_resource) { // "Edit" in a layer's menu
+	if (p_resource.is_valid()) EditorInterface::get_singleton()->edit_resource(p_resource);
 }
 
 void SculptPanel::on_action(int p_action) {
