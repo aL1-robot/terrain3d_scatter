@@ -24,6 +24,39 @@ inline std::vector<float> pond_levels(const std::vector<float> &p_own, const std
 	return out;
 }
 
+// After pond_levels: no row stands higher than the one upstream of it. Where a low bank caps a pool, the water runs
+// shallower over the rise that dams it (at least p_film deep) instead of climbing onto it. p_held: rows whose level is
+// another water's (a lake's, the main river's backwater); they stay, and that water backs up, flat, into the rows
+// upstream whose bed lies under it.
+inline void downhill_levels(std::vector<float> &r_level, const std::vector<float> &p_bed, const std::vector<char> &p_held, float p_film) {
+	for (size_t i = 1; i < r_level.size() && i < p_bed.size(); i++)
+		if (i >= p_held.size() || !p_held[i]) r_level[i] = std::min(r_level[i], std::max(r_level[i - 1], p_bed[i] + p_film));
+	for (size_t i = std::min({ r_level.size(), p_bed.size(), p_held.size() }); i-- > 1;)
+		if (p_held[i])
+			for (size_t k = i; k-- > 0 && !p_held[k] && r_level[k] < r_level[i] && p_bed[k] < r_level[i];) r_level[k] = r_level[i];
+}
+
+// A branch upstream of its main river's water: rows 0 (the spring) .. p_end (the last one beside the main water), whose
+// level there is p_main. The main water backs up into the branch, flat, as far as the branch's bed lies under it
+// (r_held: those rows). A branch that arrives higher draws down toward it over its last p_reach metres.
+inline void backwater_levels(std::vector<float> &r_level, const std::vector<float> &p_bed, const std::vector<float> &p_along, int p_end, float p_main, float p_reach, float p_film, std::vector<char> &r_held) {
+	r_held.assign(r_level.size(), 0);
+	if (p_end < 0 || p_end >= (int)r_level.size()) return;
+	const float over = std::max(0.f, r_level[p_end] - p_main);
+	bool back = true;
+	for (int i = p_end; i >= 0; i--) {
+		const float t = std::min(1.f, (p_along[p_end] - p_along[i]) / std::max(0.01f, p_reach));
+		back = back && p_bed[i] < p_main;
+		if (t >= 1.f && !back) break;
+		float l = std::max(r_level[i] - over * (1.f - t * t * (3.f - 2.f * t)), p_bed[i] + p_film);
+		if (back && l <= p_main) {
+			l = p_main;
+			r_held[i] = 1;
+		}
+		r_level[i] = l;
+	}
+}
+
 struct FixedWaterParams {
 	float water_level = 1.f; // m: the depth above the bed (sets the jet's speed and the brink's drawdown)
 	float min_drop = 0.3f; // m: smaller drops stay plain rows (a ripple)

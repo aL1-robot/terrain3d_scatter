@@ -2034,8 +2034,27 @@ void TerrainPath::rebuild_surface_mesh() {
 	const std::vector<float> ws = widths_along(n);
 	const int segs = std::max(1, std::min(64, mesh_cross_segments));
 	const bool water = mesh_type == 2;
+	std::unordered_map<uint64_t, float> ground; // the terrain's vertices read so far
+	Object *terrain_object = ts ? ts->get_terrain_object() : nullptr;
+	const float ground_step = terrain_object ? std::max(0.01f, (float)(double)terrain_object->call("get_vertex_spacing")) : 1.f;
 	auto H = [&](float x, float z, float fb) {
-		const float h = ts ? ts->get_terrain_height(Vector3(x, 0.f, z)) : NAN;
+		if (!ts) return fb;
+		if (!water) {
+			const float h = ts->get_terrain_height(Vector3(x, 0.f, z));
+			return std::isfinite(h) ? h : fb;
+		}
+		// Water: the ground as it is drawn, blended between its vertices. Terrain3D's get_height gives the nearest one's
+		// height: a bed read that way is a staircase, and the water followed its steps. (Each vertex is asked for once.)
+		const float gx = std::floor(x / ground_step), gz = std::floor(z / ground_step), fx = x / ground_step - gx, fz = z / ground_step - gz;
+		float c[4];
+		for (int k = 0; k < 4; k++) {
+			const int vx = (int)gx + (k & 1), vz = (int)gz + (k >> 1);
+			const auto it = ground.try_emplace(((uint64_t)(uint32_t)vx << 32) | (uint32_t)vz, 0.f);
+			if (it.second) it.first->second = ts->get_terrain_height(Vector3((float)vx * ground_step, 0.f, (float)vz * ground_step));
+			c[k] = it.first->second;
+		}
+		float h = (c[0] + (c[1] - c[0]) * fx) + ((c[2] + (c[3] - c[2]) * fx) - (c[0] + (c[1] - c[0]) * fx)) * fz;
+		if (!std::isfinite(h)) h = ts->get_terrain_height(Vector3(x, 0.f, z)); // at a hole or the terrain's edge
 		return std::isfinite(h) ? h : fb;
 	};
 	std::unique_ptr<GroundDisplacement> disp;
@@ -2093,7 +2112,8 @@ void TerrainPath::rebuild_surface_mesh() {
 		sc::smooth_heights(dm, std::max(1, (int)std::lround(4.f / std::max(0.05f, mesh_spacing))));
 		for (int i = 0; i < n; i++) lvl[i] += dm[i];
 	}
-	std::vector<char> in_lake(n, 0);
+	std::vector<char> in_lake(n, 0); // rows at the level of the water they meet, whatever their banks
+	const float film = std::min(0.25f, std::max(0.05f, 0.3f * water_level)); // the least depth over a rise of the bed
 	if (water) { // lakes: never under their level in them, backed up before them, easing out of them
 		std::vector<int> order(n);
 		for (int i = 0; i < n; i++) order[i] = water_flow_direction == 1 ? n - 1 - i : i; // downstream
@@ -2115,11 +2135,11 @@ void TerrainPath::rebuild_surface_mesh() {
 		}
 	}
 	if (water && is_branch()) {
-		// A branch joins its main river without a simulation: near the junction its level eases into the main river's
-		// level there, and inside the main river's water it runs a few cm under the main surface (the main water,
-		// drawn over it and opaque where deep, hides it), so there is no edge, gap or step where they meet. Where its
-		// bed lies under the main level the main water backs up into it (backwater). As it is drawn it then comes up to
-		// the main surface and fades out over it (mesh_over_main).
+		// A branch joins its main river without a simulation: the main river's level backs up into it, flat, as far as its
+		// bed lies under that level; a branch that arrives higher draws down to it. Inside the main river's water it runs
+		// a few cm under the main surface (the main water, drawn over it and opaque where deep, hides it), so there is no
+		// edge, gap or step where they meet. As it is drawn it then comes up to the main surface and fades out over it
+		// (mesh_over_main).
 		PackedVector3Array pcl;
 		std::vector<float> phw;
 		parent_channel(pcl, phw);
@@ -2175,22 +2195,16 @@ void TerrainPath::rebuild_surface_mesh() {
 			if (on_main[e].ok) main_lvl = on_main[e].y;
 			else if (e + 1 < n && on_main[e + 1].ok) main_lvl = on_main[e + 1].y;
 			const float blend = std::max(6.f, 3.f * ws[e]);
-			const float own_e = lvl[e];
-			bool backwater = true;
-			for (int i = n - 1; i >= 0; i--) {
+			std::vector<char> held;
+			sc::backwater_levels(lvl, bed, along, e, main_lvl - tuck, blend, film, held);
+			for (int i = 0; i < n; i++) {
+				if (held[i]) in_lake[i] = 1;
 				if (i > e) { // inside the main water: just under it, a little deeper toward the middle
+					in_lake[i] = 1;
 					float d;
 					nearest(cl[i].x, cl[i].z, d);
 					lvl[i] = (on_main[i].ok ? on_main[i].y : main_lvl) - tuck - 0.045f * std::min(1.f, std::max(0.f, (reach - d) / 1.5f));
-					continue;
 				}
-				const float t = (along[e] - along[i]) / blend;
-				const float w = t >= 1.f ? 0.f : 1.f - t * t * (3.f - 2.f * t);
-				float l = lvl[i] + (main_lvl - tuck - own_e) * w;
-				backwater = backwater && bed[i] < main_lvl - tuck; // a bed below the main level: the main water reaches in
-				if (backwater) l = std::max(l, main_lvl - tuck);
-				lvl[i] = std::max(l, bed[i] + 0.03f); // never under its own bed (a branch higher up steps down to it)
-				if (w <= 0.f && !backwater) break;
 			}
 		}
 	}
@@ -2233,19 +2247,24 @@ void TerrainPath::rebuild_surface_mesh() {
 			const Vector3 c = point(u_of(sd_of(sd)));
 			return H(c.x, c.z, c.y - get_surface_offset());
 		};
-		std::vector<float> own(fn), fcap(fn), fal(fn);
+		std::vector<float> own(fn), fcap(fn), fal(fn), fbed(fn);
+		std::vector<char> fheld(fn, 0);
 		for (int k = 0; k < fn; k++) {
 			fal[k] = (float)k * fds;
 			const float u = u_of(sd_of(fal[k]));
 			const int i = std::min(n - 2, (int)u);
 			const float f = u - (float)i;
 			// over the bed, as much as the rows are (water depth, pools, displacement, a branch's join)
-			own[k] = bed_at(fal[k]) + (lvl[i] - bed[i]) + ((lvl[i + 1] - bed[i + 1]) - (lvl[i] - bed[i])) * f;
+			fbed[k] = bed_at(fal[k]);
+			fheld[k] = in_lake[i] && in_lake[i + 1];
+			own[k] = fheld[k] ? lvl[i] + (lvl[i + 1] - lvl[i]) * f : fbed[k] + (lvl[i] - bed[i]) + ((lvl[i + 1] - bed[i + 1]) - (lvl[i] - bed[i])) * f;
 			fcap[k] = cap[i] + (cap[i + 1] - cap[i]) * f;
 		}
 		sc::FixedWaterParams fp;
 		fp.water_level = water_level;
-		wrows = sc::fixed_water_rows(sc::pond_levels(own, fcap), fal, bed_at, fp);
+		std::vector<float> flv = sc::pond_levels(own, fcap);
+		sc::downhill_levels(flv, fbed, fheld, film);
+		wrows = sc::fixed_water_rows(flv, fal, bed_at, fp);
 		auto y_at = [&](float sd) { // the surface between its rows
 			const float uf = sd / fds;
 			const int m = (int)wrows.size();

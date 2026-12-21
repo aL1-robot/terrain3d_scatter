@@ -3942,6 +3942,39 @@ int main() {
 		const std::vector<float> capped = pond_levels(own, { 1e30f, 1e30f, 1.4f, 1e30f, 1e30f });
 		CHECK(pond[2] == 1.8f && pond[1] == 2.f && pond[0] == 3.f, "fixed water: a dip fills to its outlet, own levels above stay");
 		CHECK(capped[2] == 1.4f, "fixed water: a pond never rises over its lower bank");
+		{
+			std::vector<float> lv = { 2.f, 1.4f, 1.8f, 1.5f, 0.6f, 0.9f };
+			const std::vector<float> bed = { 1.5f, 1.f, 1.35f, 1.6f, 0.3f, 0.2f };
+			downhill_levels(lv, bed, {}, 0.1f);
+			CHECK(lv[0] == 2.f && lv[1] == 1.4f && std::fabs(lv[2] - 1.45f) < 1e-5f && lv[3] == 1.5f && lv[4] == 0.6f && lv[5] == 0.6f, "fixed water: below a pool held down by a low bank the water never stands higher, but keeps a film over a rise of its bed");
+			lv = { 3.f, 2.5f, 1.4f, 1.8f, 2.f, 2.f };
+			downhill_levels(lv, { 2.6f, 2.1f, 1.f, 1.f, 1.f, 1.f }, { 0, 0, 0, 0, 1, 1 }, 0.1f);
+			CHECK(lv == (std::vector<float>{ 3.f, 2.5f, 2.f, 2.f, 2.f, 2.f }), "fixed water: a lake's level stays, and backs up flat past a low bank upstream of it");
+			// A branch 1 m a row falling 0.2 m a row with 0.4 m of water, bumps of 0.1 m, into a main river at 1.0.
+			std::vector<float> br, bb, al;
+			for (int i = 0; i < 12; i++) {
+				al.push_back((float)i);
+				bb.push_back(2.4f - 0.2f * i + (i % 2 ? 0.1f : 0.f));
+				br.push_back(bb.back() + 0.4f);
+			}
+			std::vector<char> held;
+			const std::vector<float> was = br;
+			backwater_levels(br, bb, al, 11, 1.f, 5.f, 0.1f, held);
+			bool flat = true, kept = true;
+			for (int i = 0; i < 12; i++) {
+				if (held[i]) flat = flat && br[i] == 1.f;
+				else kept = kept && br[i] == was[i];
+			}
+			CHECK(flat && kept && held[11] && held[10] && !held[6], "branch: the main river backs up into it flat, and above that its own level is untouched");
+			br = was;
+			backwater_levels(br, bb, al, 11, 0.f, 5.f, 0.1f, held);
+			bool deep = true, only_down = true;
+			for (int i = 0; i < 12; i++) {
+				deep = deep && br[i] >= bb[i] + 0.0999f;
+				only_down = only_down && br[i] <= was[i] && !held[i];
+			}
+			CHECK(deep && only_down && br[11] < was[11] && br[5] == was[5], "branch: one that arrives higher draws down toward the main river, never under its bed");
+		}
 		auto run = [&](float spacing, auto bed, std::vector<FixedWaterRow> &r_rows, std::vector<float> &r_along) {
 			std::vector<float> lvl;
 			r_along.clear();
