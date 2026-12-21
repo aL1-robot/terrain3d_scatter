@@ -5,6 +5,13 @@ compatibility_minimum = 4.7
 ; running editor would leave behind (features half working). Updates take effect when Godot is restarted.
 reloadable = false
 
+[icons]
+TerrainScatter = "res://addons/terrain3d_scatter/icons/terrain_scatter.svg"
+TerrainArea = "res://addons/terrain3d_scatter/icons/terrain_area.svg"
+TerrainPath = "res://addons/terrain3d_scatter/icons/terrain_path.svg"
+TerrainCollider = "res://addons/terrain3d_scatter/icons/terrain_collider.svg"
+RiverSoundMarker = "res://addons/terrain3d_scatter/icons/river_sound_marker.svg"
+
 [libraries]
 linux.debug.x86_64 = "res://addons/terrain3d_scatter/bin/libterrain3d_scatter.linux.template_debug.x86_64.so"
 linux.release.x86_64 = "res://addons/terrain3d_scatter/bin/libterrain3d_scatter.linux.template_release.x86_64.so"
