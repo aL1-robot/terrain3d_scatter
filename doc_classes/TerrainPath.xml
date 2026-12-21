@@ -298,7 +298,7 @@
 			What was built from [member path_meshes]. Saved with the scene, not shown.
 		</member>
 		<member name="point_width_offsets" type="PackedFloat32Array" setter="set_point_width_offsets" getter="get_point_width_offsets" default="PackedFloat32Array()">
-			Width offset per curve point in metres (+ wider, - narrower), added to [member width] x [member width_curve] and blended smoothly between points. Edit it in the viewport (the round knob on the edge of the selected point, or Ctrl+wheel over a point) or the toolbar's Width field. Points without an entry use 0. Adding or deleting points in the viewport keeps it in step.
+			Width offset per curve point in metres (+ wider, - narrower), added to [member width] x [member width_curve] and blended smoothly between points. Edit it in the viewport (the round knob on the edge of the selected point, or Ctrl+wheel over a point) or with [b]Width[/b] in the Path tools panel (it is saved, but not listed in the inspector). Points without an entry use 0. Adding or deleting points in the viewport keeps it in step.
 		</member>
 		<member name="mesh_type" type="int" setter="set_mesh_type" getter="get_mesh_type" default="0">
 			[b]None[/b] (0): no mesh. [b]Road surface[/b] (1): a ribbon over the flat width (plus [member mesh_extra_width]), [member mesh_offset] above the ground. [b]Water surface[/b] (2): a flat water surface [member water_level] above the river bed, out to where the banks rise above it. Built from the final, carved terrain after every scatter run (and after undo / redo), so it always fits the trench and your sculpting. Saved with the scene; a running game needs no rebuild.
@@ -423,7 +423,7 @@
 			Multiplier on how softly the water fades in where it meets the ground.
 		</member>
 		<member name="point_depth_offsets" type="PackedFloat32Array" setter="set_point_depth_offsets" getter="get_point_depth_offsets" default="PackedFloat32Array()">
-			Extra depth per curve point in metres: + a deeper pool, - a shallow riffle. Added to [member depth] and blended between points; the water level stays the same, so a pool is deeper water. Edit it with [b]Depth ±[/b] in the Path tools panel.
+			Extra depth per curve point in metres: + a deeper pool, - a shallow riffle. Added to [member depth] and blended between points; the water level stays the same, so a pool is deeper water. Edit it with [b]Depth ±[/b] in the Path tools panel (it is saved, but not listed in the inspector).
 		</member>
 		<member name="point_handle_modes" type="PackedInt32Array" setter="set_point_handle_modes" getter="get_point_handle_modes" default="PackedInt32Array()">
 			Per curve point, how its two handles behave: 0 Auto (smooth, follows the neighbouring points), 1 Aligned, 2 Free, 3 Sharp. Set it with the [b]Handles[/b] list in the Path tools panel.

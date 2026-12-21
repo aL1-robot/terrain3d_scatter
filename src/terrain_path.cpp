@@ -4660,10 +4660,13 @@ void TerrainPath::_bind_methods() {
 	SP_BIND_RANGE(curl_2_amount, Variant::FLOAT, "0,30,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(curl_2_tiling, Variant::FLOAT, "1,500,0.5,or_greater,suffix:m")
 	ADD_GROUP("", "");
-	SP_BIND(point_width_offsets, Variant::PACKED_FLOAT32_ARRAY)
+	// One value per curve point: edited in Path tools and the viewport, saved but not listed in the inspector.
+	ClassDB::bind_method(D_METHOD("set_point_width_offsets", "value"), &TerrainPath::set_point_width_offsets);
+	ClassDB::bind_method(D_METHOD("get_point_width_offsets"), &TerrainPath::get_point_width_offsets);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_width_offsets", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_width_offsets", "get_point_width_offsets");
 	ClassDB::bind_method(D_METHOD("set_point_depth_offsets", "value"), &TerrainPath::set_point_depth_offsets);
 	ClassDB::bind_method(D_METHOD("get_point_depth_offsets"), &TerrainPath::get_point_depth_offsets);
-	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_depth_offsets"), "set_point_depth_offsets", "get_point_depth_offsets");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_depth_offsets", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_depth_offsets", "get_point_depth_offsets");
 	ClassDB::bind_method(D_METHOD("get_point_depth_offset", "index"), &TerrainPath::get_point_depth_offset);
 	ClassDB::bind_method(D_METHOD("set_point_depth_offset", "index", "offset"), &TerrainPath::set_point_depth_offset);
 	ClassDB::bind_method(D_METHOD("set_point_steps", "value"), &TerrainPath::set_point_steps);
