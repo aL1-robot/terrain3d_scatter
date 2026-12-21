@@ -1721,6 +1721,8 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.path_offset_random = std::max(0.f, L.path_offset_random);
 		p.path_jitter = std::min(1.f, std::max(0.f, L.path_jitter));
 		p.path_sides = L.path_sides;
+		p.path_start = std::max(0.f, L.path_start);
+		p.path_alternate = L.path_alternate;
 		p.path_facing = L.path_facing;
 		p.path_yaw_offset = (float)Math::deg_to_rad((double)L.path_yaw_offset_degrees);
 		// F1 / D2: the outline of each variant (mesh_ids order), when a mound or paint follows the object

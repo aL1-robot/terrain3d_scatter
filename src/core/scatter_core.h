@@ -556,10 +556,12 @@ struct LayerParams {
 	// path_offset metres beyond its edge (fences, tree rows, lamp posts) instead of the density grid. Sides: 0 both,
 	// 1 left, 2 right (of the path's direction, first point to last), 3 on the centre line. Facing: 0 random, 1 along
 	// the path (local +Z), 2 toward the path, 3 away from it; yaw_random spreads around it, path_yaw_offset turns it
-	// (radians). `along` is the path (null: an ordinary layer).
+	// (radians). path_start: metres to the first spot. path_alternate (sides 0): the right side's spots stand half way
+	// between the left's. `along` is the path (null: an ordinary layer).
 	std::shared_ptr<const PathDef> along;
-	float path_spacing = 4.f, path_offset = 0.5f, path_offset_random = 0.f, path_jitter = 0.f, path_yaw_offset = 0.f;
+	float path_spacing = 4.f, path_offset = 0.5f, path_offset_random = 0.f, path_jitter = 0.f, path_yaw_offset = 0.f, path_start = 0.f;
 	int path_sides = 0, path_facing = 1;
+	bool path_alternate = false;
 	bool along_paths() const { return (bool)along; }
 	// how far from the path's centre line a spot can stand (m)
 	float along_reach() const {
@@ -1275,6 +1277,8 @@ inline uint64_t hash_layer(const LayerParams &L) {
 		for (float v : { L.path_spacing, L.path_offset, L.path_offset_random, L.path_jitter, L.path_yaw_offset }) r.f(v);
 		r.i(L.path_sides);
 		r.i(L.path_facing);
+		if (L.path_start != 0.f) r.f(L.path_start), r.word(0x7374617274ull); // (only when used: other layers keep their key)
+		if (L.path_alternate && L.path_sides == 0) r.word(0x616c746e74ull);
 		r.vec(L.along->s); // the path's centre line (PathSample is plain floats)
 		r.word(L.along->seed);
 		if (L.along->loop) r.word(0x6c6f6f70ull);
@@ -1567,9 +1571,10 @@ private:
 		}
 	}
 
-	// 1.1: spots of a layer along its path (LayerParams::along) in [x0,x1) x [z0,z1). Spot k sits at k * spacing along the
-	// centre line (moved by jitter), on each chosen side, path_offset beyond the edge. A spot belongs to the segment its
-	// unjittered distance falls in, so every spot is visited once and neighbouring cells agree.
+	// 1.1: spots of a layer along its path (LayerParams::along) in [x0,x1) x [z0,z1). Spot k sits at start + k * spacing
+	// along the centre line (moved by jitter; the right side half a spacing on when they alternate), on each chosen side,
+	// path_offset beyond the edge. A spot belongs to the segment its unjittered distance falls in, so every spot is
+	// visited once and neighbouring cells agree.
 	// fn(x, z, hash, has_yaw, yaw).
 	template <typename F>
 	void for_each_path_spot(const LayerParams &L, float x0, float z0, float x1, float z1, F &&fn) {
@@ -1584,44 +1589,52 @@ private:
 		}
 		const float jit = std::min(1.f, std::max(0.f, L.path_jitter));
 		const float lat = L.along_reach() + 0.5f * jit * sp + 1.f; // furthest a spot can lie from its segment
-		const bool centre = L.path_sides == 3;
+		const bool centre = L.path_sides == 3, alternate = L.path_alternate && L.path_sides == 0;
+		const float start = std::max(0.f, L.path_start);
 		const uint64_t base = hash_i(L.seed, (int64_t)(P.seed >> 1), 0, 0xA1);
 		for (int i = 0; i + 1 < (int)P.s.size(); i++) {
 			const PathSample &a = P.s[i], &b = P.s[i + 1];
 			if (std::max(a.x, b.x) + lat < x0 || std::min(a.x, b.x) - lat >= x1 || std::max(a.z, b.z) + lat < z0 || std::min(a.z, b.z) - lat >= z1) continue;
 			const bool last = i + 2 == (int)P.arc.size();
 			const float sa = P.arc[i], sb = P.arc[i + 1];
-			for (long long k = (long long)std::ceil(sa / sp - 1e-6f);; k++) {
-				const float s0 = (float)k * sp;
-				if (last ? s0 > sb + 1e-4f : s0 >= sb) break;
-				if (once && k >= once) break;
-				const uint64_t hk = hash_i(base, k, 0);
-				float s = s0 + (u01(hk, 20) - 0.5f) * jit * sp;
-				if (once) s -= P.length() * std::floor(s / P.length());
-				s = std::min(P.length(), std::max(0.f, s));
-				float cx, cz, hw, dx, dz;
-				P.at_arc(s, cx, cz, hw, dx, dz);
-				const float nx = dz, nz = -dx; // left of the direction (Y up)
-				for (int side = 0; side < 2; side++) {
-					float sgn; // +1 left, -1 right, 0 on the centre line
-					if (centre) {
-						if (side) break;
-						sgn = 0.f;
-					} else if (L.path_sides == 1) {
-						if (side) break;
-						sgn = 1.f;
-					} else if (L.path_sides == 2) {
-						if (side) break;
-						sgn = -1.f;
-					} else sgn = side ? -1.f : 1.f;
-					const uint64_t h = hash_i(base, k, side + 1);
-					const float d = sgn == 0.f ? 0.f : hw + L.path_offset + L.path_offset_random * (u01(h, 21) * 2.f - 1.f);
-					const float x = cx + nx * sgn * d, z = cz + nz * sgn * d;
-					if (x < x0 || x >= x1 || z < z0 || z >= z1) continue;
-					float fx = dx, fz = dz; // the way local +Z should point
-					if (L.path_facing == 2 && sgn != 0.f) { fx = -nx * sgn; fz = -nz * sgn; }
-					else if (L.path_facing == 3 && sgn != 0.f) { fx = nx * sgn; fz = nz * sgn; }
-					fn(x, z, h, L.path_facing != 0, std::atan2(-fx, fz) + L.path_yaw_offset); // yaw 0 = local +Z along world +Z (finalize)
+			for (int row = 0; row < (alternate ? 2 : 1); row++) { // alternating: the left side's spots, then the right's
+				float shift = start + (row ? 0.5f * sp : 0.f);
+				if (once) shift = std::fmod(shift, sp); // (evenly all the way round: a whole spacing further is the same)
+				// (moved spots: from one too early, s0 itself says which segment has it, as rounding may differ)
+				for (long long k = std::max(0ll, shift > 0.f ? (long long)std::floor((sa - shift) / sp) - 1 : (long long)std::ceil(sa / sp - 1e-6f));; k++) {
+					const float s0 = shift + (float)k * sp;
+					if (shift > 0.f && s0 < sa) continue;
+					if (last ? s0 > sb + 1e-4f : s0 >= sb) break;
+					if (once && k >= once) break;
+					const uint64_t hk = hash_i(base, k, 0);
+					float s = s0 + (u01(hk, 20) - 0.5f) * jit * sp;
+					if (once) s -= P.length() * std::floor(s / P.length());
+					s = std::min(P.length(), std::max(0.f, s));
+					float cx, cz, hw, dx, dz;
+					P.at_arc(s, cx, cz, hw, dx, dz);
+					const float nx = dz, nz = -dx; // left of the direction (Y up)
+					for (int side = 0; side < 2; side++) {
+						if (alternate && side != row) continue;
+						float sgn; // +1 left, -1 right, 0 on the centre line
+						if (centre) {
+							if (side) break;
+							sgn = 0.f;
+						} else if (L.path_sides == 1) {
+							if (side) break;
+							sgn = 1.f;
+						} else if (L.path_sides == 2) {
+							if (side) break;
+							sgn = -1.f;
+						} else sgn = side ? -1.f : 1.f;
+						const uint64_t h = hash_i(base, k, side + 1);
+						const float d = sgn == 0.f ? 0.f : hw + L.path_offset + L.path_offset_random * (u01(h, 21) * 2.f - 1.f);
+						const float x = cx + nx * sgn * d, z = cz + nz * sgn * d;
+						if (x < x0 || x >= x1 || z < z0 || z >= z1) continue;
+						float fx = dx, fz = dz; // the way local +Z should point
+						if (L.path_facing == 2 && sgn != 0.f) { fx = -nx * sgn; fz = -nz * sgn; }
+						else if (L.path_facing == 3 && sgn != 0.f) { fx = nx * sgn; fz = nz * sgn; }
+						fn(x, z, h, L.path_facing != 0, std::atan2(-fx, fz) + L.path_yaw_offset); // yaw 0 = local +Z along world +Z (finalize)
+					}
 				}
 			}
 		}

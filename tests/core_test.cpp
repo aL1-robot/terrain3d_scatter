@@ -1348,6 +1348,48 @@ int main() {
 			bool kept_ok = !kept.empty();
 			for (auto &in : kept) if (std::fabs(in.gx - 100.f) - 2.f < 6.f) kept_ok = false;
 			CHECK(kept_ok, "1.1 along a path: another path's Keep away rule for the layer applies");
+			{ // path_start and path_alternate
+				auto row = [](const std::vector<Instance> &v, bool leftside) {
+					std::vector<float> o;
+					for (auto &in : v) if ((in.gz < 128.f) == leftside) o.push_back(in.gx);
+					std::sort(o.begin(), o.end());
+					return o;
+				};
+				auto spaced = [](const std::vector<float> &v, float first, size_t n) {
+					bool ok = v.size() == n;
+					for (size_t i = 0; i < v.size(); i++) ok = ok && std::fabs(v[i] - (first + 4.f * i)) < 2e-3f;
+					return ok;
+				};
+				std::vector<Instance> st, al, far_;
+				LayerParams Q = A; Q.path_start = 1.5f;
+				run_along(Q, f2, st); // cells x 32..192
+				CHECK(spaced(row(st, true), 33.5f, 40) && spaced(row(st, false), 33.5f, 40), "path start: the whole row moves by it, each spot once across cells");
+				Q.path_start = 90.f; run_along(Q, f2, far_);
+				CHECK(!far_.empty() && row(far_, true)[0] == 90.f, "path start: nothing before the first one");
+				Q.path_start = 0.f; Q.path_alternate = true; run_along(Q, f2, al);
+				CHECK(spaced(row(al, true), 32.f, 40) && spaced(row(al, false), 34.f, 40), "path alternate: the left side as before, the right side half way between");
+				LayerParams one = Q, off = A; one.path_sides = off.path_sides = 1;
+				LayerParams moved_ = A; moved_.path_start = 1.f;
+				CHECK(hash_layer(Q) != hash_layer(A) && hash_layer(moved_) != hash_layer(A) && hash_layer(one) == hash_layer(off), "path start / alternate: in the layer's key when they do something");
+				// a closed ring round x 112, z 128
+				PathDef ring = *A.along;
+				PathSample proto = ring.s[0];
+				ring.s.clear();
+				for (int i = 0; i <= 256; i++) { PathSample q = proto; const float t_ = 6.2831853f * (i % 256) / 256.f; q.x = 112.f + 20.f * std::cos(t_); q.z = 128.f + 20.f * std::sin(t_); ring.s.push_back(q); }
+				ring.loop = true; ring.update_arc();
+				LayerParams R = A; R.along = std::make_shared<PathDef>(ring); R.path_start = 9.f; R.path_alternate = true;
+				std::vector<Instance> rr;
+				PathField none;
+				run_along(R, none, rr);
+				const int once = (int)std::lround(ring.length() / 4.f);
+				std::vector<float> in_, out_;
+				for (auto &q : rr) (std::hypot(q.gx - 112.f, q.gz - 128.f) < 20.f ? in_ : out_).push_back(std::atan2(q.gz - 128.f, q.gx - 112.f));
+				std::sort(in_.begin(), in_.end()); std::sort(out_.begin(), out_.end());
+				bool even = (int)in_.size() == once && (int)out_.size() == once;
+				for (auto *v : { &in_, &out_ }) for (size_t i = 1; i < v->size(); i++) even = even && std::fabs((*v)[i] - (*v)[i - 1] - 6.2831853f / once) < 5e-3f;
+				if (even) even = std::fabs(std::fabs(std::remainder(in_[0] - out_[0], 6.2831853f / once)) - 3.1415927f / once) < 5e-3f;
+				CHECK(even, "path start / alternate: evenly all the way round a closed path, none lost or doubled at its seam");
+			}
 			// jitter and offset_random move the spots, but stay within their limits
 			LayerParams J = A; J.path_jitter = 0.5f; J.path_offset_random = 0.4f;
 			std::vector<Instance> jit;

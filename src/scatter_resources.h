@@ -499,12 +499,14 @@ public:
 	int get_path_rule() const { return path_rule; }
 	SC_PROP(float, path_distance, 3.f)
 	// 1.1 Along path (only for a layer in a TerrainPath's profile): spacing along the centre line, distance beyond the edge (+ random), jitter along the path (share
-	// of the spacing), sides (0 Both, 1 Left, 2 Right, 3 Centre line), facing (0 Random, 1 Along, 2 Toward, 3 Away)
+	// of the spacing), start (metres to the first one), alternate (Both sides: the right side half a spacing further), sides (0 Both, 1 Left, 2 Right, 3 Centre line), facing (0 Random, 1 Along, 2 Toward, 3 Away)
 	SC_PROP(float, path_spacing, 4.f)
+	SC_PROP(float, path_start, 0.f)
 	SC_PROP(float, path_offset, 0.5f)
 	SC_PROP(float, path_offset_random, 0.f)
 	SC_PROP(float, path_jitter, 0.f)
 	SC_PROP(int, path_sides, 0)
+	SC_PROP(bool, path_alternate, false)
 	SC_PROP(int, path_facing, 1)
 	SC_PROP(float, path_yaw_offset_degrees, 0.f)
 

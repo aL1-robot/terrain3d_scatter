@@ -296,6 +296,9 @@ std::vector<ScatterWarning> scatter_layer_warnings(const ScatterLayer *p_layer, 
 		if (p_layer->get_path_facing() != 0 && p_layer->get_yaw_random() >= 0.99f) {
 			w.push_back({ "path_facing", "yaw_random is 1, so the rotation is fully random and path_facing has no effect. Lower yaw_random (0 = exactly as path_facing, 0.05 = about 9 degrees either way)." });
 		}
+		if (p_layer->get_path_alternate() && p_layer->get_path_sides() != 0) {
+			w.push_back({ "path_alternate", "path_alternate only works with path_sides set to Both sides. For a layer on one side use path_start: half of path_spacing puts it between the other side's." });
+		}
 		if (p_layer->get_min_spacing() > 0.f && p_layer->get_min_spacing() > p_layer->get_path_spacing()) {
 			w.push_back({ "min_spacing", "min_spacing is larger than path_spacing, so some of the spots along the path are dropped. Lower min_spacing to keep every spot." });
 		}

@@ -158,6 +158,9 @@
 		<member name="path_rule" type="int" setter="set_path_rule" getter="get_path_rule" default="0">
 			What this layer does near [TerrainPath]s. [b]Avoid paths[/b] (0): nothing on the path, thinner and smaller toward it (see the path's clearance, edge_density, edge_scale). [b]Ignore paths[/b] (1). [b]Only on paths[/b] (2): only on the flat part (pebbles on a river bed). [b]Near paths[/b] (3): only within [member path_distance] of the path's edge, densest close to it (reeds along a river). A path can set its own rule for this layer, with its own range and falloff ([member TerrainPath.layer_rules]); it then overrides this one for that path.
 		</member>
+		<member name="path_alternate" type="bool" setter="set_path_alternate" getter="get_path_alternate" default="false">
+			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): with [member path_sides] on Both sides, the instances on the right stand half way between those on the left instead of opposite them (street lights).
+		</member>
 		<member name="path_distance" type="float" setter="set_path_distance" getter="get_path_distance" default="3.0">
 			Near paths only: metres from the edge of the path's flat part.
 		</member>
@@ -178,6 +181,9 @@
 		</member>
 		<member name="path_spacing" type="float" setter="set_path_spacing" getter="get_path_spacing" default="4.0">
 			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): metres between instances, measured along the path's centre line. In tight bends the instances on the inner side stand a little closer and those on the outer side a little further apart.
+		</member>
+		<member name="path_start" type="float" setter="set_path_start" getter="get_path_start" default="0.0">
+			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): metres along the path from its first point to the first instance; the others follow at [member path_spacing]. Half of the spacing puts one layer's instances between those of another. On a closed path it moves all of them round.
 		</member>
 		<member name="path_yaw_offset_degrees" type="float" setter="set_path_yaw_offset_degrees" getter="get_path_yaw_offset_degrees" default="0.0">
 			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): extra turn added to [member path_facing], for models whose front is not their +Z axis (90 for a fence panel modelled along X).

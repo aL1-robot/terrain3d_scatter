@@ -644,10 +644,12 @@ void ScatterLayer::_bind_methods() {
 
 	ADD_GROUP("Along path", ""); // 1.1: used when the layer is in a TerrainPath's profile
 	SC_BIND_RANGE(ScatterLayer, path_spacing, Variant::FLOAT, "0.1,100,0.1,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, path_start, Variant::FLOAT, "0,100,0.1,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, path_offset, Variant::FLOAT, "-20,50,0.05,or_less,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, path_offset_random, Variant::FLOAT, "0,20,0.05,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, path_jitter, Variant::FLOAT, "0,1,0.01")
 	SC_BIND_ENUM(ScatterLayer, path_sides, "Both sides,Left,Right,Centre line")
+	SC_BIND(ScatterLayer, path_alternate, Variant::BOOL)
 	SC_BIND_ENUM(ScatterLayer, path_facing, "Random,Along the path,Toward the path,Away from the path")
 	SC_BIND_RANGE(ScatterLayer, path_yaw_offset_degrees, Variant::FLOAT, "-180,180,1,suffix:deg")
 
