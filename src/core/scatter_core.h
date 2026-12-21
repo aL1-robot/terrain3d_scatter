@@ -1145,61 +1145,64 @@ inline void hash_mask(Hasher &r, const Mask *m) {
 	r.word(m->content_hash);
 }
 
+// Everything one path carves, paints and asks of the layers (built: PathField::build).
+inline void hash_path(Hasher &r, const PathDef &d) {
+	r.vec(d.s); // PathSample is plain floats
+	r.i(d.carve);
+	r.i(d.river);
+	r.f(d.depth);
+	r.vec(d.bank);
+	r.f(d.bank_slope);
+	r.f(d.slope_reach);
+	if (d.wall_reach > 0.f) { // laid-back walls (0.9.0): only paths they change get a new key
+		r.f(d.wall_reach);
+		r.f(d.wall_m);
+		r.f(d.wall_t0);
+	}
+	r.f(d.step_reach);
+	r.bytes(d.center_tex, sizeof(d.center_tex));
+	r.i(d.n_center);
+	r.bytes(d.shoulder_tex, sizeof(d.shoulder_tex));
+	r.i(d.n_shoulder);
+	r.bytes(d.side_tex, sizeof(d.side_tex));
+	r.i(d.n_side);
+	r.f(d.side_strength);
+	r.f(d.side_slope);
+	r.f(d.side_width);
+	r.f(d.side_noise);
+	r.f(d.side_noise_scale);
+	r.f(d.side_height);
+	r.f(d.paint_strength);
+	r.f(d.shoulder_strength);
+	r.f(d.center_falloff);
+	r.f(d.edge_noise);
+	r.f(d.noise_scale);
+	r.f(d.blend_noise);
+	r.f(d.mix_scale);
+	r.f(d.clearance);
+	r.f(d.edge_density);
+	r.f(d.edge_scale);
+	r.f(d.wetness);
+	r.f(d.wet_reach);
+	r.word(d.seed);
+	if (d.loop) r.word(0x6c6f6f70ull);
+	r.word(d.layer_rules.size());
+	for (const PathLayerRule &lr : d.layer_rules) {
+		r.word(lr.layer.size());
+		r.bytes(lr.layer.data(), lr.layer.size());
+		r.i(lr.mode);
+		r.f(lr.range);
+		r.f(lr.falloff);
+	}
+}
+
 inline void hash_paths(Hasher &r, const PathField *p_paths) {
 	if (!p_paths) {
 		r.word(0x7061746830ull);
 		return;
 	}
 	r.word(p_paths->paths.size());
-	for (const PathDef &d : p_paths->paths) {
-		r.vec(d.s); // PathSample is plain floats
-		r.i(d.carve);
-		r.i(d.river);
-		r.f(d.depth);
-		r.vec(d.bank);
-		r.f(d.bank_slope);
-		r.f(d.slope_reach);
-		if (d.wall_reach > 0.f) { // laid-back walls (0.9.0): only paths they change get a new key
-			r.f(d.wall_reach);
-			r.f(d.wall_m);
-			r.f(d.wall_t0);
-		}
-		r.f(d.step_reach);
-		r.bytes(d.center_tex, sizeof(d.center_tex));
-		r.i(d.n_center);
-		r.bytes(d.shoulder_tex, sizeof(d.shoulder_tex));
-		r.i(d.n_shoulder);
-		r.bytes(d.side_tex, sizeof(d.side_tex));
-		r.i(d.n_side);
-		r.f(d.side_strength);
-		r.f(d.side_slope);
-		r.f(d.side_width);
-		r.f(d.side_noise);
-		r.f(d.side_noise_scale);
-		r.f(d.side_height);
-		r.f(d.paint_strength);
-		r.f(d.shoulder_strength);
-		r.f(d.center_falloff);
-		r.f(d.edge_noise);
-		r.f(d.noise_scale);
-		r.f(d.blend_noise);
-		r.f(d.mix_scale);
-		r.f(d.clearance);
-		r.f(d.edge_density);
-		r.f(d.edge_scale);
-		r.f(d.wetness);
-		r.f(d.wet_reach);
-		r.word(d.seed);
-		if (d.loop) r.word(0x6c6f6f70ull);
-		r.word(d.layer_rules.size());
-		for (const PathLayerRule &lr : d.layer_rules) {
-			r.word(lr.layer.size());
-			r.bytes(lr.layer.data(), lr.layer.size());
-			r.i(lr.mode);
-			r.f(lr.range);
-			r.f(lr.falloff);
-		}
-	}
+	for (const PathDef &d : p_paths->paths) hash_path(r, d);
 }
 
 // What a region's maps hold, never 0. The hole bit alone (see sample, region_at) is all a layer without a texture filter

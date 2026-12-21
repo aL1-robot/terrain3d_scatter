@@ -40,6 +40,9 @@ bool scatter_core_rule(const ScatterTextureOverride *p_rule, sc::TextureRule &r_
 // Runs p_fn(0) .. p_fn(p_n - 1) on Godot's worker threads and waits for them. Also from a worker task.
 void scatter_parallel(int p_n, const std::function<void(int)> &p_fn);
 
+// A hash of every saved property of an object, its sub-resources included (meshes, textures and scenes: which one).
+uint64_t settings_fingerprint(const Object *p_object, int p_depth, const std::function<bool(const String &)> &p_skip = nullptr);
+
 class TerrainScatter : public Node3D {
 	GDCLASS(TerrainScatter, Node3D);
 
@@ -94,8 +97,9 @@ private:
 			std::vector<float> blend;
 			std::vector<int> base; // Phase 4: the base texture the path sets under its paint (-1 = the pixel keeps its own)
 			bool painted = false;
+			bool moved = false; // delta is not all 0
 		};
-		std::map<std::pair<int, int>, PathCell> path_cells;
+		std::map<std::pair<int, int>, std::shared_ptr<const PathCell>> path_cells;
 		// E1: what this node's sculpt areas change, per cell
 		struct SculptCell {
 			std::vector<float> delta;
@@ -340,7 +344,7 @@ private:
 	String delta_loaded_path;
 	bool delta_dirty = false;
 	bool delta_unsaved_warned = false;
-	std::map<std::pair<int, int>, std::vector<float>> height_diffs; // region -> pending height changes (region_size^2)
+	std::map<std::pair<int, int>, std::map<std::pair<int, int>, std::vector<float>>> height_diffs; // region -> its cells' pending height changes
 	std::set<std::pair<int, int>> delta_changed_cells; // cells whose delta or paint changed since the last flush (stack cascade)
 	// D2: paint, kept like the delta: what this node painted and what was there before (scatter_terrain_paint_<uid>.dat)
 	sc::PaintStore paint;
@@ -581,6 +585,7 @@ private:
 	std::vector<std::shared_ptr<const sc::Mask>> collect_protect_masks(Object *p_terrain, std::vector<std::shared_ptr<const sc::Mask>> *r_all = nullptr, std::vector<Snapshot::LayerMask> *r_some = nullptr, std::vector<std::shared_ptr<const sc::Mask>> *r_ground = nullptr) const;
 	// D5: a protect area changed: every other node on the terrain redoes those cells.
 	void dirty_other_nodes(const std::set<std::pair<int, int>> &p_cells, const char *p_reason);
+	uint64_t reconciled = 0; // what reconcile_ground last looked at
 	std::set<std::pair<int, int>> cells_of(const AABB &p_area) const;
 
 	uint64_t run_start_usec = 0;
@@ -599,6 +604,13 @@ private:
 	std::shared_ptr<Snapshot> build_snapshot(bool p_with_terrain, bool p_async = false);
 	// D3: path fields for the layers, and this node's path carve / paint carved into the snapshot's heights
 	void build_paths(Snapshot &r_snap, const std::vector<TerrainPath *> &p_own);
+	// What the paths and lakes made of each cell in the last snapshot, and what that was worked out from: a cell whose
+	// paths, lakes and starting ground are the same is taken over.
+	struct PathCellKept {
+		uint64_t key = 0;
+		std::shared_ptr<const Snapshot::PathCell> cell; // null = nothing changes there
+	};
+	std::map<std::pair<int, int>, PathCellKept> path_cells_kept;
 	float find_lake_level(TerrainArea *p_lake, const std::function<float(float, float)> &p_ground, const std::function<float(const TerrainPath *, float, float)> &p_river);
 	void collect_lakes(Snapshot &r_snap, const sc::PathField *p_own, const std::map<const TerrainPath *, size_t> &p_index);
 	void on_lake_level_changed(Object *p_lake);
@@ -607,6 +619,10 @@ private:
 public:
 	std::vector<TerrainArea *> find_volumes() const; // areas only (no paths)
 	std::vector<TerrainPath *> find_paths() const; // D3, in scene-tree order
+	// Goes up whenever a node or a brush changes the terrain's maps: what was read from them may be out of date.
+	static uint64_t ground_revision;
+	// A hash of the terrain's height and control maps in the cells within p_reach of a line.
+	uint64_t ground_print(const PackedVector3Array &p_line, float p_reach) const;
 private:
 	void connect_volumes();
 	void on_volume_changed(Object *p_volume);
@@ -704,8 +720,18 @@ private:
 	};
 	bool settings_known = false;
 	std::map<uint64_t, SettingsLayer> settings_layers;
-	std::map<uint64_t, uint64_t> settings_profiles;
-	bool settings_change_is_stream_only();
+	struct SettingsProfile {
+		uint64_t fp = 0; // its seed and which layers it has
+		bool ground = false; // a layer shapes or paints the ground, so it can reach past its areas
+	};
+	std::map<uint64_t, SettingsProfile> settings_profiles;
+	// What the last change of a setting asks for: nothing (the same value again, or a profile no area uses), only the
+	// streamed layers, the areas and paths whose profile changed, or everything (not known what it was before).
+	enum class SettingsScope { NOTHING, STREAM_ONLY, PROFILES, ALL };
+	std::set<uint64_t> settings_changed; // PROFILES: which ones
+	SettingsScope settings_change_scope();
+	bool settings_stream_only(const std::vector<Ref<ScatterLayer>> &p_mine, const std::map<uint64_t, SettingsLayer> &p_before) const;
+	void mark_profiles_dirty();
 	std::vector<std::pair<int, int>> nearest_first(const std::set<std::pair<int, int>> &p_cells) const;
 	int64_t skipped_same_cells = 0;
 	std::shared_ptr<Snapshot> last_batch_snap; // S2: reused by the next batch while nothing new was queued
@@ -751,7 +777,7 @@ public:
 	void refresh_all_warnings();
 	PackedStringArray _get_configuration_warnings() const override;
 
-	void set_terrain_path(const NodePath &p) { terrain_path = p; record_loaded = false; connect_terrain(); refresh_warnings(); }
+	void set_terrain_path(const NodePath &p) { terrain_path = p; record_loaded = false; forget_data_paths(); connect_terrain(); refresh_warnings(); }
 	NodePath get_terrain_path() const { return terrain_path; }
 	// P2: the folder of this node's own files (scatter record, terrain changes, ground paint and colour, the paint
 	// areas' strokes). Empty = the Terrain3D data directory, where they always were. Changing it moves the files.
@@ -769,6 +795,12 @@ public:
 	String data_file(const char *p_sub, const String &p_name) const; // in its subfolder, or where an older one still is
 	String terrain_file_name(const char *p_kind) const; // scatter_terrain_<kind>_<id>.dat
 	void move_legacy_files();
+	// The per-cell code asks for the stored changes tens of thousands of times a run, and each file's place takes a look
+	// at the disk: it is looked up once per frame. forget_data_paths: the files moved or the node has a new id.
+	enum { FILE_RECORD, FILE_DELTA, FILE_PAINT, FILE_COLOR, FILE_KINDS };
+	uint64_t file_checked[FILE_KINDS] = {}; // process frame + 1
+	bool file_checked_now(int p_kind);
+	void forget_data_paths() { for (uint64_t &f : file_checked) f = 0; }
 	bool strokes_missing_warned = false;
 	// Phase 4 A1: legacy. Profiles live on the TerrainAreas; a profile set here (old scene, script) is moved onto the
 	// Scatter areas without one as soon as the node is in the tree, then this is empty again.

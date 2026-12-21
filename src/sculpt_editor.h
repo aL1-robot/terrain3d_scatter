@@ -124,6 +124,7 @@ private:
 	std::vector<Button *> tools, brushes;
 	PackedStringArray brush_names;
 	std::vector<Ref<Texture2D>> thumbs;
+	void load_thumbs();
 	Button *paint_button = nullptr, *edit_button = nullptr, *pick_button = nullptr, *pick_a = nullptr, *pick_b = nullptr;
 	TextureRect *preview = nullptr;
 	Label *preview_name = nullptr, *info = nullptr;

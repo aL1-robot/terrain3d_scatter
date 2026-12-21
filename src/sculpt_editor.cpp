@@ -763,24 +763,11 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	bgroup.instantiate();
 	brush_names = SculptBrushes::list();
 	for (int i = 0; i < brush_names.size(); i++) {
-		const std::shared_ptr<const sc::Brush> br = SculptBrushes::get(brush_names[i]);
-		const int S = 84;
-		PackedByteArray px;
-		px.resize(S * S * 2);
-		uint8_t *w = px.ptrw();
-		for (int y = 0; y < S; y++)
-			for (int x = 0; x < S; x++) {
-				w[(y * S + x) * 2] = 255;
-				w[(y * S + x) * 2 + 1] = (uint8_t)std::lround(br->sample((x + 0.5f) / S, (y + 0.5f) / S) * 255.f);
-			}
-		const Ref<ImageTexture> tex = ImageTexture::create_from_image(Image::create_from_data(S, S, false, Image::FORMAT_LA8, px));
-		thumbs.push_back(tex);
 		Button *b = memnew(Button);
 		b->set_toggle_mode(true);
 		b->set_button_group(bgroup);
 		b->set_custom_minimum_size(Vector2(34, 34));
-		b->set_button_icon(tex);
-		b->set_expand_icon(true);
+		b->set_expand_icon(true); // (its picture: load_thumbs)
 		const bool own = !SculptBrushes::path_of(brush_names[i]).begins_with(SculptBrushes::BRUSH_DIR);
 		b->set_tooltip_text(brush_names[i].get_basename() + (own ? " (your folder)" : ""));
 		b->connect("pressed", callable_mp(this, &SculptPanel::on_brush).bind(i));
@@ -929,6 +916,27 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	sync();
 }
 
+// The brushes' pictures, when the panel is first opened: reading them takes 0.1 s, and selecting an area shouldn't.
+void SculptPanel::load_thumbs() {
+	if (!thumbs.empty()) return;
+	for (int i = 0; i < brush_names.size(); i++) {
+		const std::shared_ptr<const sc::Brush> br = SculptBrushes::get(brush_names[i]);
+		const int S = 84;
+		PackedByteArray px;
+		px.resize(S * S * 2);
+		uint8_t *w = px.ptrw();
+		for (int y = 0; y < S; y++)
+			for (int x = 0; x < S; x++) {
+				w[(y * S + x) * 2] = 255;
+				w[(y * S + x) * 2 + 1] = (uint8_t)std::lround(br->sample((x + 0.5f) / S, (y + 0.5f) / S) * 255.f);
+			}
+		const Ref<ImageTexture> tex = ImageTexture::create_from_image(Image::create_from_data(S, S, false, Image::FORMAT_LA8, px));
+		thumbs.push_back(tex);
+		brushes[i]->set_button_icon(tex);
+	}
+	on_brush_hover(-1);
+}
+
 void SculptPanel::_notification(int p_what) {
 	if (p_what != NOTIFICATION_PROCESS) return;
 	timer -= (float)get_process_delta_time();
@@ -946,6 +954,7 @@ void SculptPanel::sync() {
 	const bool on = e->get_paint_mode_setting();
 	const String title = String::utf8(e->panel_open ? "▾  " : "▸  ") + "Paint tools" + (on && !e->panel_open ? " (painting, Esc in the viewport stops)" : "");
 	if (header->get_text() != title) header->set_text(title);
+	if (e->panel_open) load_thumbs();
 	box->set_visible(e->panel_open);
 	if (!e->panel_open) {
 		syncing = false;

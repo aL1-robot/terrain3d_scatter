@@ -1228,8 +1228,9 @@ void TerrainPath::update_waterfalls() {
 		const float vs = std::max(0.01f, (float)(double)t3d->call("get_vertex_spacing"));
 		auto cache = std::make_shared<std::unordered_map<int64_t, float>>();
 		const String sig = water_displacement > 0.f ? GroundDisplacement::signature(t3d, water_displacement) : String();
-		if (sig != fall_disp_sig) { // (the ground as drawn: as the water mesh)
-			fall_disp_sig = sig;
+		const String sig_now = sig.is_empty() ? sig : sig + String("#") + String::num_uint64(GroundDisplacement::textures_epoch());
+		if (sig_now != fall_disp_sig) { // (the ground as drawn: as the water mesh)
+			fall_disp_sig = sig_now;
 			fall_disp.reset(sig.is_empty() ? nullptr : make_displacement().release());
 		}
 		std::shared_ptr<GroundDisplacement> disp = fall_disp;
@@ -1990,8 +1991,60 @@ Ref<Material> TerrainPath::surface_material() {
 	return default_material[mesh_type];
 }
 
+uint64_t TerrainPath::mesh_inputs() const {
+	sc::Hasher h;
+	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
+	// its own settings; not what is made from them, and what only the scatter, the sounds or the walls read
+	h.word(settings_fingerprint(this, 0, [](const String &n) {
+		static const std::set<String> skip = { "script", "surface_mesh", "path_mesh_data", "path_meshes", "profile", "strokes", "baked_bounds" };
+		return skip.count(n) || n.ends_with("material") || n.begins_with("sound_") || n.begins_with("metadata/");
+	}));
+	h.word((uint64_t)Variant(get_global_transform()).hash());
+	h.word(is_visible_in_tree());
+	h.word(sim_job != nullptr);
+	Object *t = ts ? ts->get_terrain_object() : nullptr;
+	if (!t) return h.h | 1u;
+	const String disp = mesh_type == 2 ? GroundDisplacement::signature(t, water_displacement) : String();
+	if (!disp.is_empty()) {
+		h.word((uint64_t)disp.hash());
+		h.word(GroundDisplacement::textures_epoch());
+	}
+	// the ground along it, as far as the mesh, the bank report and the waterfalls look
+	const PackedVector3Array cl = get_centerline(4.f);
+	float reach = 0.f;
+	for (float w : widths_along(std::max((int64_t)2, cl.size()))) reach = std::max(reach, 0.5f * w);
+	reach += shoulder_width + std::max(0.f, get_slope_reach()) + mesh_extra_width + 10.f;
+	h.word(ts->ground_print(cl, reach));
+	for (TerrainArea *l : lakes_near()) {
+		h.word(l->get_instance_id());
+		h.f(l->get_lake_water_level());
+		if (const auto s = l->get_lake_shape()) {
+			h.vec(s->px);
+			h.vec(s->pz);
+			h.f(s->margin);
+		}
+	}
+	if (TerrainPath *main = get_parent_river()) { // (built before its branches)
+		h.word(main->mesh_built_from);
+		h.word(main->water_drawn.is_valid() ? (uint64_t)main->water_drawn->get_instance_id() : 0);
+	}
+	return h.h | 1u;
+}
+
+void TerrainPath::update_surface_mesh() {
+	if (!is_inside_tree() || (mesh_type == 0 && surface_mesh.is_null())) return;
+	if (!sim_stale && mesh_built_from != 0 && mesh_built == surface_mesh.is_valid() && mesh_built_from == mesh_inputs()) return;
+	rebuild_surface_mesh();
+}
+
 void TerrainPath::rebuild_surface_mesh() {
 	if (!is_inside_tree()) return;
+	build_surface_mesh();
+	mesh_built_from = preview_build ? 0 : mesh_inputs();
+	mesh_built = surface_mesh.is_valid();
+}
+
+void TerrainPath::build_surface_mesh() {
 	ensure_mesh_node();
 	if (sim_active && mesh_type == 2 && get_enabled() && surface_mesh.is_valid()) {
 		// P4: the simulated water stays; if what it was made for changed, it is flagged (and re-run if asked)

@@ -5235,6 +5235,76 @@ int main() {
 		CHECK(!none.any, "branch: water that doesn't reach the main river is left alone");
 	}
 
+	{ // what lets the plugin redo only the cells an edit touched
+		PathField f;
+		for (int i = 0; i < 3; i++) {
+			PathDef d;
+			for (int k = 0; k <= 20; k++) {
+				PathSample q;
+				q.x = 100.f * i + 10.f * k;
+				q.z = 40.f * i;
+				d.s.push_back(q);
+			}
+			f.paths.push_back(d);
+		}
+		f.build();
+		bool all = true;
+		size_t least = 99, most = 0;
+		std::vector<PathHit> hits;
+		std::vector<int> in;
+		for (int cz = -2; cz < 5; cz++)
+			for (int cx = -2; cx < 15; cx++) {
+				const float x0 = cx * 32.f, z0 = cz * 32.f;
+				f.paths_in(x0, z0, x0 + 32.f, z0 + 32.f, in);
+				all = all && std::is_sorted(in.begin(), in.end()) && std::adjacent_find(in.begin(), in.end()) == in.end();
+				least = std::min(least, in.size());
+				most = std::max(most, in.size());
+				for (int z = 0; z <= 32; z++)
+					for (int x = 0; x <= 32; x++) {
+						f.query(x0 + x, z0 + z, hits, true);
+						for (const PathHit &h : hits) all = all && std::binary_search(in.begin(), in.end(), h.path);
+					}
+			}
+		CHECK(all && least == 0 && most >= 2, "paths_in: names every path a point of the rectangle can meet, each once, and none far away");
+
+		auto key = [](const PathDef &d) { Hasher h; hash_path(h, d); return h.h; };
+		const uint64_t was = key(f.paths[0]);
+		PathDef moved = f.paths[0], wide = f.paths[0], ruled = f.paths[0], tex = f.paths[0];
+		moved.s[3].y += 0.01f;
+		wide.s[3].hw += 0.01f;
+		tex.center_tex[0] = 2;
+		PathLayerRule rule;
+		rule.layer = "Trees";
+		ruled.layer_rules.push_back(rule);
+		CHECK(key(PathDef(f.paths[0])) == was && key(moved) != was && key(wide) != was && key(tex) != was && key(ruled) != was, "hash_path: the same path keeps its key, a changed one gets another");
+
+		auto shape = std::make_shared<LakeShape>();
+		shape->build({ 0.f, 40.f, 40.f, 0.f }, { 0.f, 0.f, 40.f, 40.f }, 1.f, 20.f);
+		LakeDef L;
+		L.shape = shape;
+		auto lkey = [](const LakeDef &d) { Hasher h; hash_lake(h, d); return h.h; };
+		const uint64_t lwas = lkey(L);
+		bool differs = true;
+		for (int i = 0; i < 9; i++) {
+			LakeDef m = L;
+			if (i == 0) m.level += 0.01f;
+			if (i == 1) m.depth += 0.01f;
+			if (i == 2) m.shore += 0.01f;
+			if (i == 3) m.bank += 0.01f;
+			if (i == 4) m.wetness = 0.5f;
+			if (i == 5) m.bed_texture = 3;
+			if (i == 6) m.texture_blend = 1.f;
+			if (i == 7) m.natural = 0.5f;
+			if (i == 8) m.seed = 7;
+			differs = differs && lkey(m) != lwas;
+		}
+		auto other = std::make_shared<LakeShape>();
+		other->build({ 0.f, 41.f, 40.f, 0.f }, { 0.f, 0.f, 40.f, 40.f }, 1.f, 20.f);
+		LakeDef m = L;
+		m.shape = other;
+		CHECK(lkey(LakeDef(L)) == lwas && differs && lkey(m) != lwas, "hash_lake: the same lake keeps its key, every changed setting gives another");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

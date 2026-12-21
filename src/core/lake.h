@@ -282,6 +282,27 @@ struct LakeDef {
 	}
 };
 
+// Everything the ground, the paint and the wetness of a lake come from (H: sc::Hasher).
+template <typename H>
+void hash_lake(H &r, const LakeDef &d) {
+	r.f(d.level);
+	r.f(d.depth);
+	r.f(d.shore);
+	r.f(d.bank);
+	r.f(d.wetness);
+	r.i(d.bed_texture);
+	r.f(d.texture_blend);
+	r.f(d.natural);
+	r.word(d.seed);
+	if (d.shape) { // built from its outline, step and margin
+		r.vec(d.shape->px);
+		r.vec(d.shape->pz);
+		r.f(d.shape->cell);
+		r.f(d.shape->margin);
+	}
+	if (d.shore_field) r.vec(*d.shore_field);
+}
+
 // Where a river's centre line crosses the outline.
 struct LakeMouth {
 	int sample = 0; // the first sample on the other side

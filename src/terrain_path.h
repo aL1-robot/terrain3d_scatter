@@ -351,6 +351,10 @@ private:
 	uint64_t built_beside = 0; // the main river's mesh surface_mesh was built to meet
 	float join_gap = 0.f; // m its own surface lies under the main one where they meet
 	float built_gap = 0.f; // ... when surface_mesh was built
+	uint64_t mesh_built_from = 0; // mesh_inputs of the last rebuild_surface_mesh (0 = none, or a preview)
+	bool mesh_built = false; // ... and whether it made a mesh
+	uint64_t mesh_inputs() const;
+	void build_surface_mesh();
 	int join_wait = 0; // changes of the main water not yet followed
 	std::shared_ptr<const WaterGeometry> get_water_geometry();
 	Ref<ArrayMesh> mesh_over_main(const Ref<ArrayMesh> &p_mesh);
@@ -649,6 +653,9 @@ public:
 	// Builds the surface mesh from the terrain as it is now (call after the carve is written). Clears it for mesh_type
 	// None or a disabled path. TerrainScatter calls it at the end of every run and after undo / redo.
 	void rebuild_surface_mesh();
+	// The same when something it is built from has changed since the last time: the path, the ground along it, the lakes
+	// and the main river it meets, the terrain's displacement.
+	void update_surface_mesh();
 
 	// P4 river simulation: runs on a worker thread; the mesh is replaced when it finishes. False (with a warning) when
 	// it can't start. Sets mesh_type to Water surface if it isn't.
@@ -757,6 +764,7 @@ public:
 
 	// P6 bank check (rivers with a water mesh). Recomputed when the water is rebuilt or simulated.
 	void compute_bank_report();
+	uint32_t get_bank_version() const { return bank_version; }
 	bool has_bank_report() const { return !bank.empty(); }
 	// Freeboard: how far the water stays below the lower bank (negative = it spills), the smallest near curve point
 	// p_index (half way to its neighbours). r_side: 0 left, 1 right. False without a report.

@@ -124,6 +124,13 @@ private:
 	Transform3D drag_before_xform;
 	Vector3 drag_origin; // the node's global origin after re-centring
 	Vector3 drag_start_hit;
+	// the outline and its inner lines on the ground, as last drawn: a moving camera needs no new heights
+	struct Draped {
+		uint64_t key = 0, usec = 0;
+		std::vector<Vector3> outline;
+		std::vector<std::vector<Vector3>> inner;
+	};
+	Draped draped;
 	std::vector<Vector3> drag_start_world; // world positions of all points when the drag started
 	std::vector<Vector3> drag_start_in, drag_start_out; // local handles
 	Vector2 drag_start_offset; // E1: the strokes' offset when the drag started

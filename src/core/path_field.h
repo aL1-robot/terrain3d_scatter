@@ -531,6 +531,20 @@ struct PathField {
 		std::sort(r_out.begin(), r_out.end(), [](const PathHit &l, const PathHit &r) { return l.path < r.path; });
 	}
 
+	// The paths query can return for a point in the rectangle, in path order.
+	void paths_in(float x0, float z0, float x1, float z1, std::vector<int> &r_out) const {
+		r_out.clear();
+		for (int bz = (int)std::floor(z0 / bucket); bz <= (int)std::floor(z1 / bucket); bz++)
+			for (int bx = (int)std::floor(x0 / bucket); bx <= (int)std::floor(x1 / bucket); bx++) {
+				const auto it = grid.find(key(bx, bz));
+				if (it == grid.end()) continue;
+				for (const auto &ps : it->second)
+					if (r_out.empty() || r_out.back() != ps.first) r_out.push_back(ps.first);
+			}
+		std::sort(r_out.begin(), r_out.end());
+		r_out.erase(std::unique(r_out.begin(), r_out.end()), r_out.end());
+	}
+
 	// N4: metres from (x, z) to the nearest river's channel edge (negative inside it), looking up to about p_max away.
 	// 1e30 when no river is that close.
 	float river_edge_distance(float x, float z, float p_max) const {

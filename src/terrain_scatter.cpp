@@ -10,6 +10,8 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <tuple>
 #include <map>
 #include <string>
 
@@ -206,7 +208,7 @@ void TerrainScatter::_ready() {
 	update_rules_baked_state();
 	track_volumes();
 	track_owned_ids(); // baseline: what this scene already owns
-	settings_change_is_stream_only(); // S2: baseline fingerprints of the layers
+	settings_change_scope(); // S2: baseline fingerprints of the layers
 	volumes_initialized = true;
 	refresh_all_warnings();
 	if (scatter_on_ready && !Engine::get_singleton()->is_editor_hint()) {
@@ -294,6 +296,7 @@ void TerrainScatter::set_profile(const Ref<ScatterProfile> &p) {
 	profile = p; // Phase 4 A1: legacy, moved onto the areas as soon as the node is in the tree
 	if (is_inside_tree()) {
 		migrate_legacy_profile();
+		settings_known = false;
 		on_settings_changed();
 	}
 }
@@ -302,6 +305,7 @@ void TerrainScatter::set_whole_terrain_without_volumes(bool v) {
 	whole_terrain_without_volumes = v;
 	if (is_inside_tree() && v) {
 		migrate_legacy_profile();
+		settings_known = false;
 		on_settings_changed();
 	}
 }
@@ -868,6 +872,7 @@ void TerrainScatter::ensure_uid() {
 	if (!scatter_uid.is_empty() && !clash) return;
 	const uint64_t a = Time::get_singleton()->get_ticks_usec() ^ ((uint64_t)UtilityFunctions::randi() << 20) ^ (uint64_t)get_instance_id();
 	scatter_uid = String::num_uint64(sc::splitmix64(a), 16).lpad(16, "0");
+	forget_data_paths();
 }
 
 // The scene file this node is stored in (the scene that owns it; "" while that scene was never saved).
@@ -916,6 +921,7 @@ void TerrainScatter::become_copy(const String &p_original) {
 	};
 	const String rec = get_record_path(), dl = get_delta_path(), pt = get_paint_path(), cl = get_color_path(), ru = get_rules_path();
 	scatter_uid = new_id(1);
+	forget_data_paths();
 	copy_file(rec, get_record_path());
 	copy_file(dl, get_delta_path());
 	copy_file(pt, get_paint_path());
@@ -1116,13 +1122,40 @@ void TerrainScatter::on_settings_changed() {
 	resync_watchers();
 	if (!is_read_only()) data_version = wanted_data_version(); // a texture override mask added or removed
 	refresh_warnings();
-	if (settings_change_is_stream_only()) { // S2: only streamed layers (and streamed ones that follow them) changed
+	const SettingsScope scope = settings_change_scope();
+	if (scope == SettingsScope::STREAM_ONLY) { // S2: only streamed layers (and streamed ones that follow them) changed
 		if (debug_log) UtilityFunctions::print("TerrainScatter: only streamed layers changed; the stored layers are left as they are.");
 		return;
 	}
-	if (auto_update) track_owned_ids(); // with auto_update off nothing re-scatters, so nothing could be cleared yet
-	if (!auto_update) return;
-	mark_dirty_all("settings changed");
+	if (!auto_update || !get_data(get_terrain())) { // nothing re-scatters, so nothing could be cleared yet
+		settings_known = false; // the next change that does re-scatter catches up on this one
+		return;
+	}
+	track_owned_ids();
+	if (scope == SettingsScope::ALL) mark_dirty_all("settings changed");
+	else if (scope == SettingsScope::PROFILES) mark_profiles_dirty();
+	else if (debug_log) UtilityFunctions::print("TerrainScatter: no setting that places anything changed; nothing is re-scattered.");
+}
+
+// A layer only places things in the areas and along the paths that use its profile (rules point at layers of the same
+// profile, or at earlier nodes: cascade_dirty), so only those are redone, as far as their mounds and paint reach.
+void TerrainScatter::mark_profiles_dirty() {
+	std::set<std::pair<int, int>> cells;
+	for (TerrainArea *v : find_shapes()) {
+		if (!v->is_scatter() && !v->is_patch() && !v->is_path()) continue;
+		const Ref<ScatterProfile> p = v->get_profile().is_valid() ? v->get_profile() : profile;
+		if (p.is_null() || !settings_changed.count(p->get_instance_id())) continue;
+		for (const AABB &b : { v->get_bounds(), v->get_baked_bounds() }) {
+			if (b.size == Vector3()) continue;
+			const std::set<std::pair<int, int>> c = cells_of(b.grow(ground_reach));
+			cells.insert(c.begin(), c.end());
+		}
+		v->set_baked_bounds(v->get_bounds());
+	}
+	if (!rules_active())
+		for (const auto &kv : paint.rule_cells) cells.insert(kv.first); // (as mark_dirty_all)
+	note_change();
+	mark_cells_dirty(cells, "settings changed");
 }
 
 // ------------------------------------------------------------------ B3: pause and low-density preview
@@ -1401,7 +1434,7 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 		Ref<ScatterProfile> vp = v->get_profile();
 		if (vp.is_valid() && watched_ids.find(vp->get_instance_id()) == watched_ids.end()) {
 			on_settings_changed();
-			return;
+			if (settings_changed.count(vp->get_instance_id()) || !settings_known) return; // that redoes it
 		}
 	}
 	// a path's layer rules: a layer that starts or stops growing only near / on paths changes everywhere
@@ -2219,7 +2252,10 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 		r_snap.scatter_paths = field;
 		for (auto &vs : r_snap.volumes) vs->scene.paths = field;
 	}
-	if (own->paths.empty() && lakes.empty()) return;
+	if (own->paths.empty() && lakes.empty()) {
+		path_cells_kept.clear();
+		return;
+	}
 	for (const sc::PathDef &d : own->paths)
 		if (d.wetness > 0.f) r_snap.wet_paths = own; // river wetness: worked out per cell on the final ground (run_job)
 	// cells under this node's paths: their carve and paint, computed on the starting terrain, then carved into the copy
@@ -2247,9 +2283,80 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 	std::vector<sc::PathHit> tmp;
 	sc::TerrainView::Cursor cur;
 	const bool sides = own->any_side(); // Phase 4: the slope of the carved ground is only needed for side textures
+	// A cell's key: the paths that reach it, the lakes, the protect areas and the ground it starts from. With side textures
+	// the pixels around the cell count too: the ground of all the cells around it, and the carve of those done before it.
+	r_snap.hash_regions();
+	std::vector<uint64_t> path_hash;
+	for (const sc::PathDef &d : own->paths) {
+		sc::Hasher h;
+		sc::hash_path(h, d);
+		path_hash.push_back(h.h);
+	}
+	sc::Hasher common;
+	common.f(vs);
+	common.i(r_snap.region_size);
+	common.i(sides);
+	for (const sc::LakeDef &L : lakes) sc::hash_lake(common, L);
+	common.word(r_snap.protect.size());
+	for (const auto &m : r_snap.protect) sc::hash_mask(common, m.get());
+	std::map<std::pair<int, int>, uint64_t> ground_hash; // per region, before anything is carved
+	auto ground_at = [&](int cx, int cz) {
+		const std::pair<int, int> r(sc::TerrainView::floor_div(cx, per), sc::TerrainView::floor_div(cz, per));
+		const auto it = ground_hash.find(r);
+		if (it != ground_hash.end()) return it->second;
+		const auto g = r_snap.terrain.regions.find(sc::TerrainView::key(r.first, r.second));
+		return ground_hash[r] = g == r_snap.terrain.regions.end() ? 0 : sc::splitmix64(g->second.height_hash ^ sc::splitmix64(g->second.hole_hash));
+	};
+	std::map<std::pair<int, int>, uint64_t> cell_key; // without the cells around it
+	std::vector<int> reach_it;
+	for (const auto &c : cells) {
+		sc::Hasher h;
+		h.word(common.h);
+		h.word(ground_at(c.first, c.second));
+		own->paths_in(c.first * cs - vs, c.second * cs - vs, (c.first + 1) * cs + vs, (c.second + 1) * cs + vs, reach_it);
+		for (int p : reach_it) h.word(path_hash[p]);
+		cell_key[c] = h.h;
+	}
+	auto key_of = [&](const std::pair<int, int> &c) {
+		if (!sides) return cell_key.at(c);
+		sc::Hasher h;
+		h.word(cell_key.at(c));
+		for (int dx = -1; dx <= 1; dx++)
+			for (int dz = -1; dz <= 1; dz++) {
+				h.word(ground_at(c.first + dx, c.second + dz));
+				if (dx < 0 || (dx == 0 && dz < 0)) { // done before this one
+					const auto it = cell_key.find({ c.first + dx, c.second + dz });
+					h.word(it == cell_key.end() ? 0 : it->second);
+				}
+			}
+		return h.h;
+	};
+	std::map<std::pair<int, int>, PathCellKept> kept;
+	// carves a finished cell into the snapshot's copy (pixel by pixel of this cell only)
+	auto use = [&](const std::pair<int, int> &c, int rx, int rz, const std::shared_ptr<const Snapshot::PathCell> &pc) {
+		if (!pc) return;
+		if (float *h = pc->moved ? r_snap.height_rw(rx, rz) : nullptr) {
+			cur = sc::TerrainView::Cursor();
+			const int ox = (c.first - rx * per) * n, oz = (c.second - rz * per) * n;
+			for (int j = 0; j < n; j++)
+				for (int i = 0; i < n; i++) {
+					float &v = h[(size_t)(oz + j) * r_snap.region_size + ox + i];
+					if (!std::isnan(v)) v += pc->delta[j * n + i];
+				}
+		}
+		r_snap.path_cells[c] = pc;
+	};
 	for (const auto &c : cells) {
 		const int rx = sc::TerrainView::floor_div(c.first, per), rz = sc::TerrainView::floor_div(c.second, per);
 		if (!r_snap.terrain.regions.count(sc::TerrainView::key(rx, rz))) continue; // no region here
+		PathCellKept &keep_it = kept[c];
+		keep_it.key = key_of(c);
+		const auto was = path_cells_kept.find(c);
+		if (was != path_cells_kept.end() && was->second.key == keep_it.key) {
+			keep_it.cell = was->second.cell;
+			use(c, rx, rz, keep_it.cell);
+			continue;
+		}
 		Snapshot::PathCell pc;
 		pc.delta.assign(sc::DeltaStore::PIXELS, 0.f);
 		pc.tex.assign(sc::DeltaStore::PIXELS, -1);
@@ -2318,17 +2425,11 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 				any = any || pc.delta[k] != 0.f || pc.tex[k] >= 0;
 			}
 		if (!any) continue;
-		// carve into the snapshot's copy (pixel by pixel of this cell only)
-		float *h = moved ? r_snap.height_rw(rx, rz) : nullptr;
-		if (moved) cur = sc::TerrainView::Cursor();
-		const int ox = (c.first - rx * per) * n, oz = (c.second - rz * per) * n;
-		for (int j = 0; h && j < n; j++)
-			for (int i = 0; i < n; i++) {
-				float &v = h[(size_t)(oz + j) * r_snap.region_size + ox + i];
-				if (!std::isnan(v)) v += pc.delta[j * n + i];
-			}
-		r_snap.path_cells[c] = std::move(pc);
+		pc.moved = moved;
+		keep_it.cell = std::make_shared<const Snapshot::PathCell>(std::move(pc));
+		use(c, rx, rz, keep_it.cell);
 	}
+	path_cells_kept.swap(kept);
 }
 
 // The changes to take off Terrain3D's maps to get this node's starting ground: its own and the later nodes' (F1, D2).
@@ -2650,11 +2751,10 @@ void TerrainScatter::assign_cache_keys(Snapshot &r_snap) {
 }
 
 // S2: which settings changed since the last call, by a fingerprint of every saved property of each layer (rules, curves
-// and other sub-resources included). True when every changed layer is streamed, is still streamed with the same meshes,
-// and every layer that depends on one of them through its rules is a streamed layer of this node too: the stored layers
-// can't change, so only the stream is redone. Anything else (a stored layer, a profile, layers added or removed, a
-// layer switched to or from streaming, a later node pointing at it, or no difference found at all) is a full change.
-static uint64_t settings_fingerprint(const Object *p_object, int p_depth) {
+// and other sub-resources included). STREAM_ONLY when every changed layer is streamed, is still streamed with the same
+// meshes, and every layer that depends on one of them through its rules is a streamed layer of this node too: the stored
+// layers can't change, so only the stream is redone. Otherwise the areas and paths that use a changed profile are redone.
+uint64_t settings_fingerprint(const Object *p_object, int p_depth, const std::function<bool(const String &)> &p_skip) {
 	sc::Hasher h;
 	h.str(std::string(p_object->get_class().utf8().get_data()));
 	const TypedArray<Dictionary> props = p_object->get_property_list();
@@ -2678,52 +2778,76 @@ static uint64_t settings_fingerprint(const Object *p_object, int p_depth) {
 		const int usage = p["usage"];
 		const String name = p["name"];
 		if (!(usage & PROPERTY_USAGE_STORAGE) && name != "isolate") continue;
-		if (name == "resource_path" || name == "resource_name" || name == "resource_local_to_scene" || name == "collision") continue;
+		if (name == "resource_path" || name == "resource_name" || name == "resource_local_to_scene" || name == "collision" || (p_skip && p_skip(name))) continue;
 		h.str(std::string(name.utf8().get_data()));
 		add(p_object->get(name));
 	}
 	return h.h;
 }
 
-bool TerrainScatter::settings_change_is_stream_only() {
-	using LayerState = SettingsLayer;
-	std::map<uint64_t, LayerState> layers_now;
-	std::map<uint64_t, uint64_t> profiles_now;
+TerrainScatter::SettingsScope TerrainScatter::settings_change_scope() {
+	std::map<uint64_t, SettingsLayer> layers_now;
+	std::map<uint64_t, SettingsProfile> profiles_now;
+	std::map<uint64_t, std::vector<uint64_t>> layers_of;
 	std::vector<Ref<ScatterLayer>> mine;
 	auto take = [&](const Ref<ScatterProfile> &p_prof) {
 		if (p_prof.is_null() || profiles_now.count(p_prof->get_instance_id())) return;
 		sc::Hasher ph;
+		SettingsProfile &sp = profiles_now[p_prof->get_instance_id()];
 		ph.i(p_prof->get_global_seed());
 		const Array ls = p_prof->get_layers();
 		for (int i = 0; i < ls.size(); i++) {
 			Ref<ScatterLayer> l = ls[i];
 			ph.word(l.is_valid() ? l->get_instance_id() : 0);
-			if (l.is_null() || layers_now.count(l->get_instance_id())) continue;
-			LayerState st;
+			if (l.is_null()) continue;
+			layers_of[p_prof->get_instance_id()].push_back(l->get_instance_id());
+			sp.ground = sp.ground || l->get_terrain_influence().is_valid() || l->get_ground_paint().is_valid();
+			if (layers_now.count(l->get_instance_id())) continue;
+			SettingsLayer st;
 			st.fp = settings_fingerprint(l.ptr(), 0);
 			st.stream = l->get_stream_near_camera() && l->get_enabled();
 			st.mesh_ids = l->get_mesh_ids();
 			layers_now[l->get_instance_id()] = st;
 			mine.push_back(l);
 		}
-		profiles_now[p_prof->get_instance_id()] = ph.h;
+		sp.fp = ph.h;
 	};
 	take(profile);
 	for (TerrainArea *v : find_shapes()) take(v->get_profile());
 	const bool known = settings_known;
-	const std::map<uint64_t, LayerState> layers_before = std::move(settings_layers);
-	const std::map<uint64_t, uint64_t> profiles_before = std::move(settings_profiles);
+	const std::map<uint64_t, SettingsLayer> layers_before = std::move(settings_layers);
+	const std::map<uint64_t, SettingsProfile> profiles_before = std::move(settings_profiles);
 	settings_known = true;
 	settings_profiles = profiles_now;
-	settings_layers.clear();
 	settings_layers = layers_now;
-	if (!known || profiles_before != profiles_now || layers_before.size() != layers_now.size()) return false;
+	settings_changed.clear();
+	if (!known) return SettingsScope::ALL;
 
+	bool same_layers = true; // the profiles hold the same layers, so only settings of layers differ
+	for (const auto &kv : profiles_now) {
+		const auto was = profiles_before.find(kv.first);
+		bool changed = was == profiles_before.end() || was->second.fp != kv.second.fp;
+		if (changed) same_layers = false;
+		for (uint64_t id : layers_of[kv.first]) {
+			const auto l = layers_before.find(id);
+			if (l == layers_before.end()) same_layers = false;
+			changed = changed || l == layers_before.end() || l->second.fp != layers_now[id].fp;
+		}
+		if (!changed) continue;
+		settings_changed.insert(kv.first);
+		// how far its mounds and paint reached isn't known before the first snapshot
+		if (last_dirty_margin < 0.f && was != profiles_before.end() && was->second.ground) return SettingsScope::ALL;
+	}
+	if (settings_changed.empty()) return SettingsScope::NOTHING;
+	return same_layers && settings_stream_only(mine, layers_before) ? SettingsScope::STREAM_ONLY : SettingsScope::PROFILES;
+}
+
+bool TerrainScatter::settings_stream_only(const std::vector<Ref<ScatterLayer>> &p_mine, const std::map<uint64_t, SettingsLayer> &p_before) const {
 	std::set<String> changed; // layer names
-	for (const Ref<ScatterLayer> &l : mine) {
-		const LayerState &now = layers_now[l->get_instance_id()];
-		auto it = layers_before.find(l->get_instance_id());
-		if (it == layers_before.end()) return false;
+	for (const Ref<ScatterLayer> &l : p_mine) {
+		const SettingsLayer &now = settings_layers.at(l->get_instance_id());
+		auto it = p_before.find(l->get_instance_id());
+		if (it == p_before.end()) return false;
 		if (it->second.fp == now.fp) continue;
 		if (!now.stream || !it->second.stream || it->second.mesh_ids != now.mesh_ids) return false;
 		changed.insert(l->get_layer_name());
@@ -2733,11 +2857,11 @@ bool TerrainScatter::settings_change_is_stream_only() {
 	// layers whose rules point at a changed one change too: they must be streamed layers of this node
 	for (bool grew = true; grew;) {
 		grew = false;
-		for (const Ref<ScatterLayer> &l : mine) {
+		for (const Ref<ScatterLayer> &l : p_mine) {
 			if (changed.count(l->get_layer_name())) continue;
 			for (const Ref<ScatterRule> &r : l->get_rules()) {
 				if (!changed.count(last_slice(r->get_layer_name()))) continue;
-				if (!layers_now[l->get_instance_id()].stream) return false;
+				if (!settings_layers.at(l->get_instance_id()).stream) return false;
 				changed.insert(l->get_layer_name());
 				grew = true;
 				break;
@@ -2775,7 +2899,27 @@ std::vector<std::pair<int, int>> TerrainScatter::nearest_first(const std::set<st
 		const float dx = (c.first + 0.5f) * cs - p.x, dz = (c.second + 0.5f) * cs - p.z;
 		return dx * dx + dz * dz;
 	};
-	std::stable_sort(out.begin(), out.end(), [&](const auto &a, const auto &b) { return d2(a) < d2(b); });
+	// Region by region, the nearest first: writing into a region's maps costs the whole region (its textures go to the
+	// GPU again), however few of its cells changed, so its cells are done together.
+	const int per = std::max(1, (int)(int64_t)terrain->call("get_region_size") / T3D_CELL);
+	auto region_of = [&](const std::pair<int, int> &c) { return std::make_pair(sc::TerrainView::floor_div(c.first, per), sc::TerrainView::floor_div(c.second, per)); };
+	std::map<std::pair<int, int>, float> nearest;
+	for (const auto &c : out) {
+		const auto it = nearest.emplace(region_of(c), d2(c)).first;
+		it->second = std::min(it->second, d2(c));
+	}
+	struct Item {
+		float region, cell;
+		std::pair<int, int> loc, c;
+	};
+	std::vector<Item> items;
+	items.reserve(out.size());
+	for (const auto &c : out) {
+		const auto r = region_of(c);
+		items.push_back({ nearest[r], d2(c), r, c });
+	}
+	std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return std::tie(a.region, a.loc, a.cell, a.c) < std::tie(b.region, b.loc, b.cell, b.c); });
+	for (size_t i = 0; i < items.size(); i++) out[i] = items[i].c;
 	return out;
 }
 
@@ -3257,6 +3401,7 @@ void TerrainScatter::clear_area(const AABB &p_area) {
 }
 
 void TerrainScatter::on_maps_edited(const AABB &p_area) {
+	ground_revision++;
 	if (live.installed) { // live texture overrides: sculpting or painting by hand
 		Object *t = get_terrain();
 		if (t) {
@@ -3288,13 +3433,7 @@ void TerrainScatter::on_maps_edited(const AABB &p_area) {
 		const bool z = b.position.z <= p_area.position.z + p_area.size.z && p_area.position.z <= b.position.z + b.size.z;
 		if (x && z && pth->get_height_mode() == 0) mark_cells_dirty(cells_of(b), "terrain sculpted under a path");
 	}
-	for (TerrainArea *v : find_sculpts()) { // E1: Height, Smooth and Slope strokes are worked out again on the new ground
-		const AABB b = v->get_bounds();
-		const bool x = b.position.x <= p_area.position.x + p_area.size.x && p_area.position.x <= b.position.x + b.size.x;
-		const bool z = b.position.z <= p_area.position.z + p_area.size.z && p_area.position.z <= b.position.z + b.size.z;
-		if (b.size != Vector3() && x && z) mark_cells_dirty(cells_of(b), "terrain sculpted under a sculpt area");
-	}
-	mark_dependents(p_area);
+	mark_dependents(p_area); // E1: Height, Smooth and Slope strokes that meet the change are worked out again on the new ground
 	if (rules_active()) { // texture overrides follow the new ground (slopes and hollows look a little way around)
 		Object *terrain = get_terrain();
 		const float vs = terrain ? (float)(double)terrain->call("get_vertex_spacing") : 1.f;
@@ -3339,7 +3478,7 @@ void TerrainScatter::run_job(int p_index) {
 	}
 	out.parts.resize(b->snap->volumes.size());
 	auto pit = b->snap->path_cells.find({ out.cx, out.cz });
-	const Snapshot::PathCell *pathc = pit == b->snap->path_cells.end() ? nullptr : &pit->second;
+	const Snapshot::PathCell *pathc = pit == b->snap->path_cells.end() ? nullptr : pit->second.get();
 	const Snapshot::SculptCell *sculptc = b->snap->sculpt_cell({ out.cx, out.cz }); // E1
 	const bool ground = b->snap->any_influence || b->snap->any_paint || b->snap->own_paths || b->snap->own_sculpt;
 	std::unique_ptr<sc::CellGround> cg;
@@ -3673,7 +3812,7 @@ void TerrainScatter::flush_touched(Object *p_terrain) {
 
 void TerrainScatter::finish_run() {
 	for (TerrainPath *p : find_paths()) { // E1: road / water meshes follow the terrain that was just written
-		if (p->get_mesh_type() != 0 || p->get_surface_mesh().is_valid()) p->rebuild_surface_mesh();
+		p->update_surface_mesh();
 		if (p->has_path_meshes()) p->rebuild_path_meshes();
 	}
 	for (TerrainArea *v : TerrainArea::lakes())
@@ -3720,7 +3859,7 @@ void TerrainScatter::_process(double p_delta) {
 		volume_scan_timer = 1.f;
 		connect_volumes(); // pick up volumes added later
 		track_volumes(); // refresh footprints, notice removed / returned volumes
-		refresh_all_warnings();
+		if (Engine::get_singleton()->is_editor_hint()) refresh_all_warnings(); // (nobody sees them in a game)
 		// texture overrides start from the material's autoshader: a change shows live and waits for Bake like a rule edit
 		if (!texture_overrides.is_empty() || !baked_texture_overrides.is_empty()) update_rules_baked_state();
 	}
@@ -3930,6 +4069,7 @@ void TerrainScatter::move_legacy_files() {
 	if (paint_loaded && !paint_loaded_path.is_empty() && paint_loaded_path.get_file() == pt.get_file()) paint_loaded_path = pt;
 	const String cl = move(get_color_path(), SUB_TERRAIN);
 	if (color_loaded && !color_loaded_path.is_empty() && color_loaded_path.get_file() == cl.get_file()) color_loaded_path = cl;
+	forget_data_paths();
 	for (TerrainArea *v : find_volumes())
 		if (!Object::cast_to<TerrainPath>(v)) move(get_strokes_path(v->get_area_uid()), SUB_STROKES);
 	// (path meshes: the scene refers to their file, so each path writes its mesh to the subfolder itself when saved)
@@ -3968,6 +4108,7 @@ void TerrainScatter::set_data_directory(const String &p) {
 		files(before);
 	}
 	data_directory = nd;
+	forget_data_paths();
 	refresh_warnings(); // the "no data directory" warning
 	if (!move) return;
 	std::vector<String> after;
@@ -3993,7 +4134,16 @@ String TerrainScatter::get_record_path() const {
 	return data_file(SUB_RECORDS, String("scatter_record_") + scatter_uid + ".txt"); // D7: stable id, survives renames
 }
 
+// True when this kind of file was already looked up in this frame (and marks it as looked up).
+bool TerrainScatter::file_checked_now(int p_kind) {
+	const uint64_t frame = Engine::get_singleton()->get_process_frames() + 1;
+	if (file_checked[p_kind] == frame) return true;
+	file_checked[p_kind] = frame;
+	return false;
+}
+
 void TerrainScatter::load_record() {
+	if (record_loaded && file_checked_now(FILE_RECORD)) return;
 	const String path = get_record_path();
 	if (record_loaded && path == record_loaded_path) return;
 	record = sc::WriteRecord();
@@ -4257,7 +4407,7 @@ void TerrainScatter::_apply_undo_snapshot(int64_t p_id, bool p_use_after) {
 	save_paint();
 	save_color();
 	for (TerrainPath *p : find_paths()) { // E1: the meshes follow the restored terrain
-		if (p->get_mesh_type() != 0 || p->get_surface_mesh().is_valid()) p->rebuild_surface_mesh();
+		p->update_surface_mesh();
 		if (p->has_path_meshes()) p->rebuild_path_meshes();
 	}
 	request_viewport_redraw();
@@ -4334,6 +4484,14 @@ void TerrainScatter::reconcile_ground() {
 		if (b.size != Vector3()) areas.push_back(b.grow(ground_reach + cs));
 	}
 	if (everywhere) return;
+	sc::Hasher seen; // (asked for every second: nothing to do while the shapes and the changes are the same)
+	seen.word(ground_revision);
+	seen.word(delta.cells.size());
+	seen.word(paint.cells.size());
+	seen.word(color.cells.size());
+	for (const AABB &a : areas) seen.bytes(&a, sizeof(a));
+	if (reconciled == (seen.h | 1u)) return;
+	reconciled = seen.h | 1u;
 	auto covered = [&](const std::pair<int, int> &c) {
 		const float x0 = c.first * cs, z0 = c.second * cs, x1 = x0 + cs, z1 = z0 + cs;
 		for (const AABB &a : areas) {
@@ -4450,6 +4608,7 @@ String TerrainScatter::get_delta_path() const {
 }
 
 void TerrainScatter::load_delta() {
+	if (delta_loaded && file_checked_now(FILE_DELTA)) return;
 	const String path = get_delta_path();
 	if (delta_loaded && (path == delta_loaded_path || path.is_empty())) return;
 	if (delta_loaded && delta_dirty && delta_loaded_path.is_empty() && !path.is_empty()) { // kept in memory until now
@@ -4523,11 +4682,10 @@ void TerrainScatter::write_delta_cell(int p_cx, int p_cz, const float *p_new, in
 	}
 	const int per = p_region_size / n;
 	const int rx = sc::TerrainView::floor_div(p_cx, per), rz = sc::TerrainView::floor_div(p_cz, per);
-	const int px0 = (p_cx - rx * per) * n, pz0 = (p_cz - rz * per) * n;
-	std::vector<float> &buf = height_diffs[{ rx, rz }];
-	if (buf.empty()) buf.assign((size_t)p_region_size * p_region_size, 0.f);
-	for (int j = 0; j < n; j++)
-		for (int i = 0; i < n; i++) buf[(size_t)(pz0 + j) * p_region_size + px0 + i] += diff[j * n + i];
+	std::vector<float> &buf = height_diffs[{ rx, rz }][cell];
+	if (buf.empty()) buf.assign(diff, diff + sc::DeltaStore::PIXELS);
+	else
+		for (int k = 0; k < sc::DeltaStore::PIXELS; k++) buf[k] += diff[k];
 	delta.put(p_cx, p_cz, p_new);
 	delta_dirty = true;
 	delta_changed_cells.insert(cell);
@@ -4561,22 +4719,33 @@ void TerrainScatter::flush_heights(Object *p_terrain, bool p_live) {
 		if (region.is_null()) continue;
 		Ref<Image> hm = region->call("get_height_map");
 		if (hm.is_null() || hm->get_format() != Image::FORMAT_RF || hm->get_width() != rs || hm->get_height() != rs) continue;
-		PackedByteArray bytes = hm->get_data();
-		float *h = reinterpret_cast<float *>(bytes.ptrw());
-		const std::vector<float> &d = kv.second;
-		for (size_t i = 0; i < (size_t)rs * rs; i++) {
-			if (d[i] != 0.f && !std::isnan(h[i])) h[i] += d[i];
+		float *h = reinterpret_cast<float *>(hm->ptrw()); // in place (a buffer someone still holds is copied first)
+		const int n = sc::DeltaStore::N, per = rs / n;
+		for (const auto &c : kv.second) {
+			float *row = h + (size_t)(c.first.second - loc.y * per) * n * rs + (c.first.first - loc.x * per) * n;
+			const float *d = c.second.data();
+			for (int j = 0; j < n; j++, row += rs, d += n)
+				for (int i = 0; i < n; i++)
+					if (d[i] != 0.f && !std::isnan(row[i])) row[i] += d[i];
 		}
-		hm->set_data(rs, rs, hm->has_mipmaps(), Image::FORMAT_RF, bytes);
 		region->call("set_edited", true);
 		region->call("set_modified", true);
-		if (!p_live) region->call("calc_height_range");
+		if (!p_live) { // Terrain3DRegion::calc_height_range, without a call per pixel
+			float lo = std::numeric_limits<float>::max(), hi = -std::numeric_limits<float>::max();
+			for (size_t i = 0; i < (size_t)rs * rs; i++) {
+				if (h[i] < lo) lo = h[i];
+				if (h[i] > hi) hi = h[i];
+			}
+			const Vector2 range(lo, hi);
+			if ((Vector2)region->call("get_height_range") != range) region->call("set_height_range", range);
+		}
 		else sculpt_live_regions.insert(kv.first);
 		edited.push_back(region);
 		locs.push_back(loc);
 	}
 	height_diffs.clear();
 	if (!edited.empty()) {
+		ground_revision++;
 		data->call("update_maps", 0 /* TYPE_HEIGHT */, false, false);
 		for (const Ref<Resource> &r : edited) r->call("set_edited", false);
 		if (p_live) return; // E1: the height range and the collision follow when the stroke ends
@@ -4633,6 +4802,7 @@ String TerrainScatter::get_paint_path() const {
 }
 
 void TerrainScatter::load_paint() {
+	if (paint_loaded && file_checked_now(FILE_PAINT)) return;
 	const String path = get_paint_path();
 	if (paint_loaded && (path == paint_loaded_path || path.is_empty())) return;
 	if (paint_loaded && paint_dirty && paint_loaded_path.is_empty() && !path.is_empty()) {
@@ -5089,11 +5259,11 @@ void TerrainScatter::flush_controls(Object *p_terrain) {
 		if (region.is_null()) continue;
 		Ref<Image> cm = region->call("get_control_map");
 		if (cm.is_null() || cm->get_format() != Image::FORMAT_RF || cm->get_width() != rs || cm->get_height() != rs) continue;
-		PackedByteArray bytes = cm->get_data();
-		uint32_t *c = reinterpret_cast<uint32_t *>(bytes.ptrw());
+		const PackedByteArray bytes = cm->get_data(); // (shared; the image gets its own only when something changes)
+		const uint32_t *c = reinterpret_cast<const uint32_t *>(bytes.ptr());
+		uint32_t *cw = nullptr;
 		PackedByteArray hbytes; // current heights (with this node's changes), only when an autoshaded pixel is painted
 		const float *hh = nullptr;
-		bool changed = false;
 		bool holes = false; // E1: a hole was cut or closed: the collision follows
 		for (const PaintJob &j : kv.second) {
 			const int ox = (j.cx - loc.x * per) * n, oz = (j.cz - loc.y * per) * n;
@@ -5149,12 +5319,11 @@ void TerrainScatter::flush_controls(Object *p_terrain) {
 			for (int k = 0; k < sc::PaintStore::PIXELS && !holes; k++) holes = ((was[k] ^ cur[k]) & sc::sctl::HOLE) != 0;
 			paint_dirty = true;
 			if (!ch) continue;
-			for (int y = 0; y < n; y++) memcpy(c + (size_t)(oz + y) * rs + ox, cur + y * n, 4 * n);
-			changed = true;
+			if (!cw) c = cw = reinterpret_cast<uint32_t *>(cm->ptrw());
+			for (int y = 0; y < n; y++) memcpy(cw + (size_t)(oz + y) * rs + ox, cur + y * n, 4 * n);
 			delta_changed_cells.insert(cell);
 		}
-		if (!changed) continue;
-		cm->set_data(rs, rs, cm->has_mipmaps(), Image::FORMAT_RF, bytes);
+		if (!cw) continue;
 		region->call("set_edited", true);
 		region->call("set_modified", true);
 		edited.push_back(region);
@@ -5162,6 +5331,7 @@ void TerrainScatter::flush_controls(Object *p_terrain) {
 	}
 	paint_jobs.clear();
 	if (!edited.empty()) {
+		ground_revision++;
 		data->call("update_maps", 1 /* TYPE_CONTROL */, false, false);
 		std::set<std::pair<int, int>> locs;
 		for (const Ref<Resource> &r : edited) {
@@ -5210,21 +5380,20 @@ void TerrainScatter::write_control_cells(Object *p_terrain, const std::map<std::
 		if (region.is_null()) continue;
 		Ref<Image> cm = region->call(p_color ? "get_color_map" : "get_control_map");
 		if (cm.is_null() || cm->get_format() != (p_color ? Image::FORMAT_RGBA8 : Image::FORMAT_RF) || cm->get_width() != rs) continue;
-		PackedByteArray bytes = cm->get_data();
-		uint32_t *c = reinterpret_cast<uint32_t *>(bytes.ptrw());
+		uint32_t *c = reinterpret_cast<uint32_t *>(cm->ptrw());
 		for (const auto &e : kv.second) {
 			if (!e.second || e.second->size() != (size_t)sc::PaintStore::PIXELS) continue;
 			const int ox = (e.first.first - kv.first.first * per) * n, oz = (e.first.second - kv.first.second * per) * n;
 			for (int y = 0; y < n; y++) memcpy(c + (size_t)(oz + y) * rs + ox, e.second->data() + y * n, 4 * n);
 			delta_changed_cells.insert(e.first);
 		}
-		cm->set_data(rs, rs, cm->has_mipmaps(), p_color ? Image::FORMAT_RGBA8 : Image::FORMAT_RF, bytes);
 		if (p_color && cm->has_mipmaps()) cm->generate_mipmaps();
 		region->call("set_edited", true);
 		region->call("set_modified", true);
 		edited.push_back(region);
 	}
 	if (!edited.empty()) {
+		ground_revision++;
 		data->call("update_maps", p_color ? 2 : 1, false, false);
 		for (const Ref<Resource> &r : edited) r->call("set_edited", false);
 	}
@@ -5273,6 +5442,56 @@ std::vector<std::shared_ptr<const sc::Mask>> TerrainScatter::collect_protect_mas
 	return out;
 }
 
+uint64_t TerrainScatter::ground_revision = 0;
+uint64_t TerrainScatter::ground_print(const PackedVector3Array &p_line, float p_reach) const {
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	if (!data || p_line.is_empty()) return 0;
+	const int rs = (int)(int64_t)terrain->call("get_region_size"), n = T3D_CELL, per = rs / n;
+	const float cs = n * (float)(double)terrain->call("get_vertex_spacing");
+	std::set<std::pair<int, int>> cells;
+	for (int i = 0; i < p_line.size(); i++) {
+		const Vector3 a = p_line[std::max(0, i - 1)], b = p_line[i];
+		const int x0 = (int)std::floor((std::min(a.x, b.x) - p_reach) / cs), x1 = (int)std::floor((std::max(a.x, b.x) + p_reach) / cs);
+		const int z0 = (int)std::floor((std::min(a.z, b.z) - p_reach) / cs), z1 = (int)std::floor((std::max(a.z, b.z) + p_reach) / cs);
+		for (int x = x0; x <= x1; x++)
+			for (int z = z0; z <= z1; z++) cells.insert({ x, z });
+	}
+	struct Maps {
+		PackedByteArray h, c; // (shared with the images: nothing is copied)
+	};
+	std::map<std::pair<int, int>, Maps> regions;
+	const int64_t need = (int64_t)rs * rs * 4;
+	sc::Hasher r;
+	r.f(cs);
+	const AutoShade as = get_autoshade(terrain); // (which texture lies where the control map leaves it to the terrain)
+	r.i(as.on);
+	r.f(as.slope);
+	r.f(as.reduction);
+	r.i(as.base);
+	r.i(as.over);
+	for (const auto &c : cells) {
+		const std::pair<int, int> loc(sc::TerrainView::floor_div(c.first, per), sc::TerrainView::floor_div(c.second, per));
+		auto it = regions.find(loc);
+		if (it == regions.end()) {
+			it = regions.emplace(loc, Maps()).first;
+			const Ref<Resource> region = data->call("get_region", Vector2i(loc.first, loc.second));
+			const Ref<Image> hm = region.is_valid() ? region->call("get_height_map") : Variant(), cm = region.is_valid() ? region->call("get_control_map") : Variant();
+			if (hm.is_valid()) it->second.h = hm->get_data();
+			if (cm.is_valid()) it->second.c = cm->get_data();
+		}
+		r.i(c.first);
+		r.i(c.second);
+		for (const PackedByteArray *m : { &it->second.h, &it->second.c }) {
+			r.word(m->size() >= need);
+			if (m->size() < need) continue;
+			const uint8_t *p = m->ptr() + ((int64_t)(c.second - loc.second * per) * n * rs + (c.first - loc.first * per) * n) * 4;
+			for (int j = 0; j < n; j++) r.bytes(p + (int64_t)j * rs * 4, n * 4);
+		}
+	}
+	return r.h;
+}
+
 std::set<std::pair<int, int>> TerrainScatter::cells_of(const AABB &p_area) const {
 	std::set<std::pair<int, int>> out;
 	Object *terrain = get_terrain();
@@ -5294,6 +5513,7 @@ void TerrainScatter::dirty_other_nodes(const std::set<std::pair<int, int>> &p_ce
 void TerrainScatter::set_terrain_changes(bool v) {
 	if (v == terrain_changes) return;
 	terrain_changes = v;
+	settings_known = false; // everything
 	on_settings_changed(); // re-scatter: switching off takes the changes back out, switching on puts them in
 }
 

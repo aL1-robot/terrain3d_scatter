@@ -283,7 +283,7 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(SculptDesc &r_desc, c
 			return std::isnan(v) ? p_else : v;
 		};
 		for (const auto &kv : p_snap.path_cells) {
-			const Snapshot::PathCell &pc = kv.second;
+			const Snapshot::PathCell &pc = *kv.second;
 			const int ox = kv.first.first * N - rect.x0, oz = kv.first.second * N - rect.z0;
 			if (!pc.painted || ox + N <= 0 || oz + N <= 0 || ox >= f.w || oz >= f.h) continue;
 			const Snapshot::SculptCell *sce = p_snap.sculpt_cell(kv.first);
@@ -1099,6 +1099,7 @@ String TerrainScatter::get_color_path() const {
 }
 
 void TerrainScatter::load_color() {
+	if (color_loaded && file_checked_now(FILE_COLOR)) return;
 	const String path = get_color_path();
 	if (color_loaded && (path == color_loaded_path || path.is_empty())) return;
 	if (color_loaded && color_dirty && color_loaded_path.is_empty() && !path.is_empty()) {
@@ -1189,9 +1190,9 @@ void TerrainScatter::flush_colors(Object *p_terrain) {
 		if (region.is_null()) continue;
 		Ref<Image> cm = region->call("get_color_map");
 		if (cm.is_null() || cm->get_format() != Image::FORMAT_RGBA8 || cm->get_width() != rs || cm->get_height() != rs) continue;
-		PackedByteArray bytes = cm->get_data();
-		uint32_t *c = reinterpret_cast<uint32_t *>(bytes.ptrw());
-		bool changed = false;
+		const PackedByteArray bytes = cm->get_data(); // (shared; the image gets its own only when something changes)
+		const uint32_t *c = reinterpret_cast<const uint32_t *>(bytes.ptr());
+		uint32_t *cw = nullptr;
 		for (const ColorJob &j : kv.second) {
 			const int ox = (j.cx - kv.first.first * per) * n, oz = (j.cz - kv.first.second * per) * n;
 			uint32_t cur[sc::PaintStore::PIXELS];
@@ -1208,11 +1209,10 @@ void TerrainScatter::flush_colors(Object *p_terrain) {
 			const bool ch = color.apply_values(j.cx, j.cz, cur, j.on.empty() ? nullptr : j.on.data(), j.val.empty() ? nullptr : j.val.data(), j.touch.empty() ? nullptr : j.touch.data(), j.wet.empty() ? nullptr : j.wet.data());
 			color_dirty = true;
 			if (!ch) continue;
-			for (int y = 0; y < n; y++) memcpy(c + (size_t)(oz + y) * rs + ox, cur + y * n, 4 * n);
-			changed = true;
+			if (!cw) c = cw = reinterpret_cast<uint32_t *>(cm->ptrw());
+			for (int y = 0; y < n; y++) memcpy(cw + (size_t)(oz + y) * rs + ox, cur + y * n, 4 * n);
 		}
-		if (!changed) continue;
-		cm->set_data(rs, rs, cm->has_mipmaps(), Image::FORMAT_RGBA8, bytes);
+		if (!cw) continue;
 		if (cm->has_mipmaps()) cm->generate_mipmaps();
 		region->call("set_edited", true);
 		region->call("set_modified", true);
@@ -1220,6 +1220,7 @@ void TerrainScatter::flush_colors(Object *p_terrain) {
 	}
 	color_jobs.clear();
 	if (!edited.empty()) {
+		ground_revision++;
 		data->call("update_maps", 2 /* TYPE_COLOR */, false, false);
 		for (const Ref<Resource> &r : edited) r->call("set_edited", false);
 	}

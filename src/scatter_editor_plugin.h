@@ -72,6 +72,7 @@ private:
 	std::map<uint64_t, Rect2> overlay_cancel_rects; // A2: Cancel button of the viewport overlay, per editor camera
 	std::map<uint64_t, std::vector<std::pair<Rect2, uint64_t>>> sim_cancel_rects; // the same for river simulations: rect, path
 	bool overlay_busy = false;
+	uint64_t overlay_drawn = 0; // what the selected area looked like when its outline was last drawn
 	// One progress panel (status, bar, Cancel) at p_y, centred. r_cancel: its Cancel button; null = none drawn.
 	void draw_progress_panel(Control *p_overlay, float p_y, const String &p_text, float p_fraction, Rect2 *r_cancel) const;
 	void draw_progress_overlay(Control *p_overlay, Camera3D *p_camera);

@@ -1281,7 +1281,20 @@ void ScatterEditorPlugin::_process(double p_delta) {
 	const bool busy = t && t->is_busy();
 	if (edited_volume_id != 0) {
 		refresh_outline_toolbar();
-		update_overlays(); // picks up inspector edits (falloff, negative, profile density) and undo/redo
+		// inspector edits (falloff, mode, width), undo / redo and new ground under the outline; the editor draws the whole
+		// view again for this, so only when something changed
+		uint64_t now = 0;
+		if (const TerrainArea *v = outline ? outline->get_volume() : nullptr) {
+			sc::Hasher h;
+			h.word(settings_fingerprint(v, 0, [](const String &n) { return n == "strokes" || n == "profile" || n == "path_meshes" || n == "path_mesh_data" || n.ends_with("material"); }));
+			h.word((uint64_t)Variant(v->is_inside_tree() ? v->get_global_transform() : v->get_transform()).hash());
+			h.word(TerrainScatter::ground_revision);
+			h.word(v->get_instance_id());
+			if (const TerrainPath *p = Object::cast_to<TerrainPath>(v)) h.word(p->get_bank_version());
+			now = h.h;
+		}
+		if (busy || busy != overlay_busy || now != overlay_drawn) update_overlays();
+		overlay_drawn = now;
 	} else if (busy || busy != overlay_busy) {
 		update_overlays(); // A2: progress overlay (and remove it once when the run ends)
 	}

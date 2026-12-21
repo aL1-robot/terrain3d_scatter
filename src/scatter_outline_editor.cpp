@@ -1839,15 +1839,36 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 			}
 		}
 	} else if (pts.size() >= 3) {
-		const std::vector<sc::P2> samples = sc::resample_closed(pts, 1.f, 1500);
-		std::vector<Vector3> world;
-		world.reserve(samples.size());
-		bool all_front = true;
-		for (const sc::P2 &s : samples) {
-			const Vector3 w(s.x, draped_y(s.x, s.z, fallback_y), s.z);
-			world.push_back(w);
-			if (p_camera->is_position_behind(w)) all_front = false;
+		// where edge_falloff (scatter) or feather (protect, D5) begins
+		const float inset = v->is_scatter() || v->is_patch() ? v->get_edge_falloff() : (v->is_protect() || (v->is_sculpt() && v->get_clip_to_outline()) ? v->get_feather() : 0.f);
+		sc::Hasher key;
+		key.word(v->get_instance_id());
+		key.word(TerrainScatter::ground_revision);
+		key.bytes(poly.ptr(), (size_t)poly.size() * sizeof(Vector2));
+		key.f(inset);
+		key.f(v->get_surface_offset());
+		key.f(fallback_y);
+		const uint64_t now = Time::get_singleton()->get_ticks_usec();
+		if (draped.key != key.h || now - draped.usec > 2000000) { // (now and then anyway: the terrain can be changed by others)
+			draped = Draped();
+			draped.key = key.h;
+			draped.usec = now;
+			for (const sc::P2 &s : sc::resample_closed(pts, 1.f, 1500)) draped.outline.emplace_back(s.x, draped_y(s.x, s.z, fallback_y), s.z);
+			if (inset > 0.f) {
+				const TypedArray<PackedVector2Array> inner = Geometry2D::get_singleton()->offset_polygon(poly, -inset, Geometry2D::JOIN_ROUND);
+				for (int k = 0; k < inner.size(); k++) {
+					const PackedVector2Array ring = inner[k];
+					std::vector<sc::P2> rp;
+					for (int i = 0; i < ring.size(); i++) rp.emplace_back(ring[i].x, ring[i].y);
+					std::vector<Vector3> rw;
+					for (const sc::P2 &s : sc::resample_closed(rp, 1.f, 1000)) rw.emplace_back(s.x, draped_y(s.x, s.z, fallback_y), s.z);
+					draped.inner.push_back(std::move(rw));
+				}
+			}
 		}
+		const std::vector<Vector3> &world = draped.outline;
+		bool all_front = true;
+		for (const Vector3 &w : world) all_front = all_front && !p_camera->is_position_behind(w);
 
 		// soft fill (only when the whole outline is in front of the camera and projects to a valid polygon)
 		if (all_front) {
@@ -1860,19 +1881,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 		}
 		pen.closed_line(world, base, 3.f, true);
 
-		// where edge_falloff (scatter) or feather (protect, D5) begins
-		const float inset = v->is_scatter() || v->is_patch() ? v->get_edge_falloff() : (v->is_protect() || (v->is_sculpt() && v->get_clip_to_outline()) ? v->get_feather() : 0.f);
-		if (inset > 0.f) {
-			TypedArray<PackedVector2Array> inner = Geometry2D::get_singleton()->offset_polygon(poly, -inset, Geometry2D::JOIN_ROUND);
-			for (int k = 0; k < inner.size(); k++) {
-				const PackedVector2Array ring = inner[k];
-				std::vector<sc::P2> rp;
-				for (int i = 0; i < ring.size(); i++) rp.emplace_back(ring[i].x, ring[i].y);
-				std::vector<Vector3> rw;
-				for (const sc::P2 &s : sc::resample_closed(rp, 1.f, 1000)) rw.emplace_back(s.x, draped_y(s.x, s.z, fallback_y), s.z);
-				pen.closed_line(rw, Color(base.r, base.g, base.b, 0.55f), 1.5f, false);
-			}
-		}
+		for (const std::vector<Vector3> &rw : draped.inner) pen.closed_line(rw, Color(base.r, base.g, base.b, 0.55f), 1.5f, false);
 	}
 
 	if (!p_handles) return; // E1

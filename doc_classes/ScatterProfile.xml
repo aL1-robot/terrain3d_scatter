@@ -4,7 +4,7 @@
 		A set of scatter layers with a shared random seed.
 	</brief_description>
 	<description>
-		Assign to [member TerrainScatter.profile] or [member TerrainArea.profile]. Editing any value in the profile, its layers or their avoid rules re-scatters automatically.
+		Assign to [member TerrainScatter.profile] or [member TerrainArea.profile]. Editing any value in the profile, its layers or their avoid rules re-scatters the areas and paths that use it, automatically.
 	</description>
 	<tutorials>
 	</tutorials>
