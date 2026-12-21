@@ -68,6 +68,38 @@ protected:
 	void _validate_property(PropertyInfo &p_property) const;
 };
 
+// Where along the path a mesh is wanted (ScatterPathMesh.stretches): a guard rail at a drop, on the outside of the bends.
+class ScatterPathStretch : public Resource {
+	GDCLASS(ScatterPathStretch, Resource);
+
+public:
+	enum Where {
+		WHERE_POINTS = 0, // from one of the path's points to another
+		WHERE_DROP = 1, // where the ground beside the path falls away
+		WHERE_BEND = 2, // on the outside of its bends
+	};
+	int where = WHERE_POINTS;
+	void set_where(int v) { where = v; emit_changed(); notify_property_list_changed(); }
+	int get_where() const { return where; }
+	SC_PROP(int, side, 0) // 0 Both sides, 1 Left, 2 Right (not for a mesh on the centre line)
+	SC_PROP(int, from_point, 1) // the path's points, counted from 1
+	SC_PROP(int, to_point, 2)
+	SC_PROP(float, start_shift, 0.f) // m further along the path
+	SC_PROP(float, end_shift, 0.f)
+	SC_PROP(float, drop_height, 2.f) // m
+	SC_PROP(float, drop_distance, 8.f) // m from the path's edge
+	SC_PROP(float, bend_radius, 60.f) // m
+	SC_PROP(float, extend, 4.f) // m before and after
+
+	ScatterPathStretch();
+	void update_label();
+
+protected:
+	String auto_label;
+	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
+};
+
 // One mesh repeated along a TerrainPath and bent to follow it (TerrainPath.path_meshes): a wall, a kerb, a rail.
 class ScatterPathMesh : public Resource {
 	GDCLASS(ScatterPathMesh, Resource);
@@ -90,7 +122,12 @@ public:
 	int sides = 3; // 0 Both sides, 1 Left, 2 Right, 3 Centre line (as ScatterLayer.path_sides)
 	void set_sides(int v) { sides = v; emit_changed(); notify_property_list_changed(); }
 	int get_sides() const { return sides; }
-	SC_PROP(float, offset, 0.5f) // m from the edge of the path's flat part
+	SC_PROP(int, offset_from, 0) // 0 the edge of the path's flat part, 1 its centre line
+	SC_PROP(float, offset, 0.5f) // m from there
+	Array stretches; // ScatterPathStretch; empty = all along the path
+	void set_stretches(const Array &v);
+	Array get_stretches() const { return stretches; }
+	bool has_stretches() const;
 	int crossings = 1; // where a road or river crosses: 0 Run on, 1 Leave an opening
 	void set_crossings(int v) { crossings = v; emit_changed(); notify_property_list_changed(); }
 	int get_crossings() const { return crossings; }
@@ -125,6 +162,7 @@ protected:
 	int shown_state = 0; // which settings the pieces hide
 	void on_mesh_changed() { if (slot.changed()) emit_changed(); }
 	void on_piece_changed();
+	void on_stretch_changed() { emit_changed(); }
 	void update_shown();
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;

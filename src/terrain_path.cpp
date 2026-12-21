@@ -260,6 +260,7 @@ Array TerrainPath::get_curve_data() const {
 		for (int i = 0; i < n; i++) v.set(i, get_point_step_value(i, w));
 		a.push_back(v);
 	}
+	a.push_back(get_stretch_points()); // 21: not one per point
 	return a;
 }
 
@@ -560,6 +561,7 @@ void TerrainPath::set_curve_data(const Array &p_data) {
 	}
 	for (int w = STEP_VALUE_THROW; w < STEP_VALUE_COUNT; w++) // 12-20: a Waterfall point's sheet (older data: fewer)
 		if (p_data.size() > 12 + w - STEP_VALUE_THROW) step_values(w) = p_data[12 + w - STEP_VALUE_THROW];
+	if (p_data.size() > CURVE_DATA_STRETCHES) set_stretch_points(p_data[CURVE_DATA_STRETCHES]);
 	Array d = p_data;
 	if (p_data.size() >= 3) {
 		// P2: Auto points follow their neighbours, so dragging one point bends the curve smoothly around it

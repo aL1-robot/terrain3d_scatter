@@ -1290,7 +1290,10 @@ void ScatterEditorPlugin::_process(double p_delta) {
 			h.word((uint64_t)Variant(v->is_inside_tree() ? v->get_global_transform() : v->get_transform()).hash());
 			h.word(TerrainScatter::ground_revision);
 			h.word(v->get_instance_id());
-			if (const TerrainPath *p = Object::cast_to<TerrainPath>(v)) h.word(p->get_bank_version());
+			if (const TerrainPath *p = Object::cast_to<TerrainPath>(v)) {
+				h.word(p->get_bank_version());
+				h.word(p->get_stretch_points().is_empty());
+			}
 			now = h.h;
 		}
 		if (busy || busy != overlay_busy || now != overlay_drawn) update_overlays();

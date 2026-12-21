@@ -1094,6 +1094,10 @@ Array ScatterOutlineEditor::with_point(const Array &p_before, int p_at, const Ve
 		after.push_back(stp);
 	}
 	for (int e = 7; e < p_before.size(); e++) { // a Fall's height and pool: automatic
+		if (e == TerrainPath::CURVE_DATA_STRETCHES) {
+			after.push_back(TerrainPath::moved_stretch_points(p_before[e], p_at, true));
+			continue;
+		}
 		PackedFloat32Array a = p_before[e];
 		const int old = a.size();
 		a.resize(n);
@@ -1216,6 +1220,10 @@ void ScatterOutlineEditor::delete_point(int p_index) {
 		after.push_back(stp);
 	}
 	for (int e = 7; e < before.size(); e++) { // and a Fall's height and pool
+		if (e == TerrainPath::CURVE_DATA_STRETCHES) {
+			after.push_back(TerrainPath::moved_stretch_points(before[e], p_index, false));
+			continue;
+		}
 		PackedFloat32Array a = before[e];
 		if (p_index < a.size()) a.remove_at(p_index);
 		after.push_back(a);
@@ -1939,6 +1947,16 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 		p_overlay->draw_string_outline(font, p_pos, p_text, p_align, p_width, fsize, 4, Color(0, 0, 0, 0.8f));
 		p_overlay->draw_string(font, p_pos, p_text, p_align, p_width, fsize, p_col);
 	};
+
+	// the points' numbers, when a stretch of a mesh along the path names them
+	if (TerrainPath *np = Object::cast_to<TerrainPath>(v)) {
+		if (!np->get_stretch_points().is_empty()) {
+			for (int i = 0; i < c->get_point_count(); i++) {
+				Vector2 s;
+				if (to_screen(p_camera, xf.xform(c->get_point_position(i)), s)) text(s + Vector2(-24.f, 5.f), String::num_int64(i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1.f, 0.95f, 0.6f));
+			}
+		}
+	}
 
 	// P6: where a river starts and ends
 	if (TerrainPath *dp = Object::cast_to<TerrainPath>(v)) {

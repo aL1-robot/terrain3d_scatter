@@ -59,7 +59,12 @@
 			Size of the mesh.
 		</member>
 		<member name="offset" type="float" setter="set_offset" getter="get_offset" default="0.5">
-			Metres from the edge of the path's flat part to the mesh's origin. Negative values move it onto the path. Not used on the centre line.
+			Metres to the mesh's origin, from the edge of the path's flat part or from its centre line ([member offset_from]). From the edge, negative values move it onto the path. Not used when [member sides] is Centre line.
+		</member>
+		<member name="offset_from" type="int" setter="set_offset_from" getter="get_offset_from" default="0">
+			Where [member offset] is measured from.
+			[b]Path edge[/b] (0): the edge of the path's flat part ([member TerrainPath.width]). The mesh moves along when the path is made wider or narrower.
+			[b]Centre line[/b] (1): the middle of the path. The mesh stays at that distance, whatever the path's width.
 		</member>
 		<member name="piece_length" type="float" setter="set_piece_length" getter="get_piece_length" default="0.0">
 			How long one piece is along the path, in metres: the mesh is stretched or squeezed to it. 0 = the mesh's own length.
@@ -73,6 +78,9 @@
 		</member>
 		<member name="smoothing" type="float" setter="set_smoothing" getter="get_smoothing" default="1.0">
 			Follow the ground: metres along the path over which the ground's height is averaged. More = a calmer line over bumps, which then may stick out of the ground or hang over a dip. 0 = every bump.
+		</member>
+		<member name="stretches" type="ScatterPathStretch[]" setter="set_stretches" getter="get_stretches" default="[]">
+			Only on these parts of the path, one [ScatterPathStretch] each: between two of its points, where the ground drops, on the outside of bends. Several add up; where they overlap or touch, the row runs on. Every part gets its own start and end (the Start, End or Between piece from [member pieces]). Empty = all along the path.
 		</member>
 		<member name="stretch_to_fit" type="bool" setter="set_stretch_to_fit" getter="get_stretch_to_fit" default="true">
 			On: the pieces are made slightly longer or shorter, all the same, so that they end exactly where the path ends. Off: they keep their length, and what is left at the end of the path stays empty.

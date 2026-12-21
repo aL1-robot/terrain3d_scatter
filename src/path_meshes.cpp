@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <unordered_map>
 
 #include <godot_cpp/classes/array_mesh.hpp>
@@ -203,6 +204,28 @@ void ScatterPathPiece::_validate_property(PropertyInfo &p_property) const {
 	if (p_property.name == StringName("repeat") && role != ROLE_MIDDLE) p_property.usage = PROPERTY_USAGE_STORAGE;
 }
 
+// ---- a stretch
+ScatterPathStretch::ScatterPathStretch() {
+	scatter_label_watch(this, callable_mp(this, &ScatterPathStretch::update_label));
+	update_label();
+}
+
+void ScatterPathStretch::update_label() {
+	String n;
+	if (where == WHERE_DROP) n = String("Drops over ") + String::num(drop_height, 1) + " m";
+	else if (where == WHERE_BEND) n = String("Outside of bends under ") + String::num(bend_radius, 0) + " m";
+	else n = String("Point ") + String::num_int64(from_point) + " to " + String::num_int64(to_point);
+	if (side == 1 || side == 2) n += side == 1 ? ", left" : ", right";
+	scatter_label_set(this, auto_label, n);
+}
+
+void ScatterPathStretch::_validate_property(PropertyInfo &p_property) const {
+	scatter_label_validate(this, auto_label, p_property);
+	const String n = p_property.name;
+	const bool points = n == "from_point" || n == "to_point" || n == "start_shift" || n == "end_shift";
+	if ((points && where != WHERE_POINTS) || (n == "extend" && where == WHERE_POINTS) || (n.begins_with("drop_") && where != WHERE_DROP) || (n.begins_with("bend_") && where != WHERE_BEND)) p_property.usage = PROPERTY_USAGE_STORAGE;
+}
+
 // ---- the rule
 ScatterPathMesh::ScatterPathMesh() {
 	scatter_label_watch(this, callable_mp(this, &ScatterPathMesh::update_label));
@@ -235,6 +258,26 @@ void ScatterPathMesh::set_pieces(const Array &v) {
 	on_piece_changed();
 }
 
+void ScatterPathMesh::set_stretches(const Array &v) {
+	const Callable cb = callable_mp(this, &ScatterPathMesh::on_stretch_changed);
+	for (int i = 0; i < stretches.size(); i++) {
+		const Ref<ScatterPathStretch> s = stretches[i];
+		if (s.is_valid() && s->is_connected("changed", cb)) s->disconnect("changed", cb);
+	}
+	stretches = v;
+	for (int i = 0; i < stretches.size(); i++) {
+		const Ref<ScatterPathStretch> s = stretches[i];
+		if (s.is_valid() && !s->is_connected("changed", cb)) s->connect("changed", cb);
+	}
+	emit_changed();
+}
+
+bool ScatterPathMesh::has_stretches() const {
+	for (int i = 0; i < stretches.size(); i++)
+		if (Ref<ScatterPathStretch>(stretches[i]).is_valid()) return true;
+	return false; // (an entry just added is empty until it is made)
+}
+
 void ScatterPathMesh::on_piece_changed() {
 	update_shown();
 	emit_changed();
@@ -265,7 +308,7 @@ std::vector<Ref<Material>> ScatterPathMesh::source_materials(int p_source) const
 void ScatterPathMesh::_validate_property(PropertyInfo &p_property) const {
 	scatter_label_validate(this, auto_label, p_property);
 	const StringName n = p_property.name; // settings without an effect are hidden (they stay in the file)
-	if (n == StringName("offset") && sides == 3) p_property.usage = PROPERTY_USAGE_STORAGE;
+	if ((n == StringName("offset") || n == StringName("offset_from")) && sides == 3) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("crossing_margin") && crossings != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("smoothing") && ground_mode != GROUND_FOLLOW) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if ((n == StringName("mesh") || n == StringName("piece_length") || n == StringName("length_axis")) && (shown_state & 1)) p_property.usage = PROPERTY_USAGE_STORAGE; // the Middle pieces take its place
@@ -288,12 +331,27 @@ void ScatterPathPiece::_bind_methods() {
 	PM_BIND_IN(ScatterPathPiece, fit, PropertyInfo(Variant::INT, "fit", PROPERTY_HINT_ENUM, "Automatic,Bend with the path,Keep its shape"))
 }
 
+void ScatterPathStretch::_bind_methods() {
+	PM_BIND_IN(ScatterPathStretch, where, PropertyInfo(Variant::INT, "where", PROPERTY_HINT_ENUM, "Between two points,Where the ground drops,Outside of bends"))
+	PM_BIND_IN(ScatterPathStretch, side, PropertyInfo(Variant::INT, "side", PROPERTY_HINT_ENUM, "Both sides,Left,Right"))
+	PM_BIND_IN(ScatterPathStretch, from_point, PropertyInfo(Variant::INT, "from_point", PROPERTY_HINT_RANGE, "1,50,1,or_greater"))
+	PM_BIND_IN(ScatterPathStretch, to_point, PropertyInfo(Variant::INT, "to_point", PROPERTY_HINT_RANGE, "1,50,1,or_greater"))
+	PM_BIND_IN(ScatterPathStretch, start_shift, PropertyInfo(Variant::FLOAT, "start_shift", PROPERTY_HINT_RANGE, "-50,50,0.1,or_less,or_greater,suffix:m"))
+	PM_BIND_IN(ScatterPathStretch, end_shift, PropertyInfo(Variant::FLOAT, "end_shift", PROPERTY_HINT_RANGE, "-50,50,0.1,or_less,or_greater,suffix:m"))
+	PM_BIND_IN(ScatterPathStretch, drop_height, PropertyInfo(Variant::FLOAT, "drop_height", PROPERTY_HINT_RANGE, "0.1,20,0.1,or_greater,suffix:m"))
+	PM_BIND_IN(ScatterPathStretch, drop_distance, PropertyInfo(Variant::FLOAT, "drop_distance", PROPERTY_HINT_RANGE, "1,50,0.5,or_greater,suffix:m"))
+	PM_BIND_IN(ScatterPathStretch, bend_radius, PropertyInfo(Variant::FLOAT, "bend_radius", PROPERTY_HINT_RANGE, "5,300,1,or_greater,suffix:m"))
+	PM_BIND_IN(ScatterPathStretch, extend, PropertyInfo(Variant::FLOAT, "extend", PROPERTY_HINT_RANGE, "0,50,0.5,or_greater,suffix:m"))
+}
+
 void ScatterPathMesh::_bind_methods() {
 	PM_BIND(enabled, PropertyInfo(Variant::BOOL, "enabled"))
 	PM_BIND(mesh, PropertyInfo(Variant::OBJECT, "mesh", PROPERTY_HINT_RESOURCE_TYPE, "Mesh,PackedScene"))
 	PM_BIND(material, PropertyInfo(Variant::OBJECT, "material", PROPERTY_HINT_RESOURCE_TYPE, "BaseMaterial3D,ShaderMaterial"))
 	PM_BIND(sides, PropertyInfo(Variant::INT, "sides", PROPERTY_HINT_ENUM, "Centre line:3,Both sides:0,Left:1,Right:2"))
+	PM_BIND(offset_from, PropertyInfo(Variant::INT, "offset_from", PROPERTY_HINT_ENUM, "Path edge,Centre line"))
 	PM_BIND(offset, PropertyInfo(Variant::FLOAT, "offset", PROPERTY_HINT_RANGE, "-20,50,0.01,or_less,or_greater,suffix:m"))
+	PM_BIND(stretches, PropertyInfo(Variant::ARRAY, "stretches", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPathStretch"))
 	PM_BIND(crossings, PropertyInfo(Variant::INT, "crossings", PROPERTY_HINT_ENUM, "Run on,Leave an opening"))
 	PM_BIND(crossing_margin, PropertyInfo(Variant::FLOAT, "crossing_margin", PROPERTY_HINT_RANGE, "-5,10,0.05,or_less,or_greater,suffix:m"))
 	PM_BIND(height_offset, PropertyInfo(Variant::FLOAT, "height_offset", PROPERTY_HINT_RANGE, "-5,5,0.01,or_less,or_greater,suffix:m"))
@@ -350,6 +408,111 @@ bool TerrainPath::shows_edges() const {
 		centred = true;
 	}
 	return !centred;
+}
+
+// ---- the points stretches name: kept on the same points when one is added or deleted
+PackedInt32Array TerrainPath::get_stretch_points() const {
+	PackedInt32Array o;
+	for (int i = 0; i < path_meshes.size(); i++) {
+		const Ref<ScatterPathMesh> r = path_meshes[i];
+		if (r.is_null()) continue;
+		const Array st = r->get_stretches();
+		for (int k = 0; k < st.size(); k++) {
+			const Ref<ScatterPathStretch> s = st[k];
+			if (s.is_null() || s->get_where() != ScatterPathStretch::WHERE_POINTS) continue;
+			o.push_back(s->get_from_point());
+			o.push_back(s->get_to_point());
+		}
+	}
+	return o;
+}
+
+void TerrainPath::set_stretch_points(const PackedInt32Array &v) {
+	if (v == get_stretch_points() || v.size() != get_stretch_points().size()) return; // (other stretches by now)
+	int at = 0;
+	for (int i = 0; i < path_meshes.size(); i++) {
+		const Ref<ScatterPathMesh> r = path_meshes[i];
+		if (r.is_null()) continue;
+		const Array st = r->get_stretches();
+		for (int k = 0; k < st.size(); k++) {
+			const Ref<ScatterPathStretch> s = st[k];
+			if (s.is_null() || s->get_where() != ScatterPathStretch::WHERE_POINTS) continue;
+			if (s->get_from_point() != v[at]) s->set_from_point(v[at]);
+			if (s->get_to_point() != v[at + 1]) s->set_to_point(v[at + 1]);
+			at += 2;
+		}
+	}
+}
+
+PackedInt32Array TerrainPath::moved_stretch_points(PackedInt32Array p_points, int p_index, bool p_added) {
+	const int at = p_index + 1; // (they count from 1)
+	for (int i = 0; i < p_points.size(); i++) {
+		const int q = p_points[i];
+		if (p_added) p_points.set(i, q >= at ? q + 1 : q);
+		else if (q > at || (q == at && (i & 1))) p_points.set(i, std::max(1, q - 1)); // its end goes back to the point before, its start on to the next
+	}
+	return p_points;
+}
+
+// The stretches of the path (metres along p_line, its centre line) where p_r wants its mesh. p_side: 1 the left, 2 the
+// right, 3 the centre line.
+static std::vector<sc::bent::Span> stretch_spans(const ScatterPathMesh &p_r, int p_side, const std::vector<sc::bent::Pt> &p_line, const std::vector<float> &p_widths, const std::vector<float> &p_points, float p_length, bool p_loop, const std::function<float(double, double)> &p_ground) {
+	using namespace sc::bent;
+	std::vector<sc::bent::Span> o;
+	const int n = (int)p_line.size();
+	const std::vector<double> s = arc(p_line);
+	const Array st = p_r.get_stretches();
+	for (int k = 0; k < st.size(); k++) {
+		const Ref<ScatterPathStretch> q = st[k];
+		if (q.is_null() || (p_side != 3 && q->get_side() != 0 && q->get_side() != p_side)) continue;
+		if (q->get_where() == ScatterPathStretch::WHERE_POINTS) {
+			const int last = (int)p_points.size() - (p_loop ? 2 : 1); // (a closed path's list ends with its first point again)
+			if (last < 0) continue;
+			auto at = [&](int p_point) {
+				const double f = p_length > 0.f ? p_points[(size_t)std::min(last, std::max(0, p_point - 1))] / p_length * (n - 1) : 0.0;
+				const int i = std::min(n - 2, std::max(0, (int)f));
+				return s[i] + (s[i + 1] - s[i]) * (f - i);
+			};
+			double a = at(q->get_from_point()), b = at(q->get_to_point());
+			if (b < a) {
+				if (p_loop) b += s.back(); // on round, past the first point
+				else std::swap(a, b);
+			}
+			o.push_back({ a + q->get_start_shift(), b + q->get_end_shift() });
+			continue;
+		}
+		std::vector<uint8_t> on((size_t)n, 0);
+		if (q->get_where() == ScatterPathStretch::WHERE_BEND) {
+			const std::vector<int> out = bend_outsides(p_line, q->get_bend_radius(), p_loop);
+			for (int i = 0; i < n; i++) on[i] = out[i] != 0 && (p_side == 3 || out[i] == (p_side == 1 ? 1 : -1));
+		} else {
+			const double reach = std::max(1.f, q->get_drop_distance());
+			for (int i = 0; i < n; i++) {
+				const Pt &a = p_line[(size_t)std::max(0, i - 1)], &b = p_line[(size_t)std::min(n - 1, i + 1)], &c = p_line[(size_t)i];
+				const double l = std::max(1e-9, std::hypot(b.x - a.x, b.z - a.z)), lx = (b.z - a.z) / l, lz = -(b.x - a.x) / l; // to the left
+				const float here = p_ground(c.x, c.z);
+				if (!std::isfinite(here)) continue;
+				for (int side = 1; side <= 2 && !on[i]; side++) {
+					if (p_side != 3 && side != p_side) continue;
+					const double sg = side == 1 ? 1.0 : -1.0;
+					for (double d = std::min(1.0, reach); d <= reach + 1e-6 && !on[i]; d += 1.0) {
+						const double far = 0.5 * p_widths[(size_t)i] + d;
+						const float g = p_ground(c.x + lx * sg * far, c.z + lz * sg * far);
+						on[i] = std::isfinite(g) && here - g >= q->get_drop_height();
+					}
+				}
+			}
+		}
+		const double more = std::max(0.f, q->get_extend());
+		for (int i = 0; i < n; i++) {
+			if (!on[i]) continue;
+			int e = i;
+			while (e + 1 < n && on[e + 1]) e++;
+			o.push_back({ s[i] - more, s[e] + more });
+			i = e;
+		}
+	}
+	return o;
 }
 
 bool TerrainPath::opens_at_crossings() const {
@@ -695,7 +858,13 @@ void TerrainPath::rebuild_path_meshes() {
 			const float lift = height_mode == 0 ? get_surface_offset() : 0.f; // a draped line floats this far above the ground
 			for (int q = 0; q < n; q++) {
 				c[q] = { cl[q].x, cl[q].z, (float)cl[q].y - lift };
-				if (sides != 3) d[q] = (left ? 1.f : -1.f) * (0.5f * ws[q] + r->get_offset());
+				if (sides != 3) d[q] = (left ? 1.f : -1.f) * ((r->get_offset_from() == 1 ? 0.f : 0.5f * ws[q]) + r->get_offset());
+			}
+			const bool some = r->has_stretches();
+			if (some) {
+				const Ref<Curve3D> cu = get_curve();
+				const std::vector<float> on = stretch_margin(arc(c), stretch_spans(*r.ptr(), sides == 3 ? 3 : left ? 1 : 2, c, ws, point_distances(), cu.is_valid() ? (float)cu->get_baked_length() : 0.f, loop, ground), loop);
+				for (int q = 0; q < n; q++) c[q].on = on[q];
 			}
 			if (loop) seam_on_straight(c, d, 2.0);
 			if (corners) sharpen_corners(c, d, Math::deg_to_rad(std::max(5.f, r->get_corner_angle())), 0.75);
@@ -735,6 +904,11 @@ void TerrainPath::rebuild_path_meshes() {
 					return q.y - ground(q.x, q.z) > 2.f;
 				}), gaps.end());
 			}
+			if (some) {
+				const std::vector<Gap> off = off_gaps(line, loop);
+				gaps.insert(gaps.end(), off.begin(), off.end());
+				merge_gaps(gaps, arc(line).back(), loop, 0.3); // (a row shorter than that is left out)
+			}
 			h.add((int32_t)i);
 			h.add((int32_t)r->get_ground_mode());
 			if (plain) h.add((int32_t)(*sources)[0].along_z);
@@ -762,6 +936,7 @@ void TerrainPath::rebuild_path_meshes() {
 			for (const Gap &g : gaps) {
 				h.add((float)g.from);
 				h.add((float)g.to);
+				if (!g.gate) h.add((int32_t)-3);
 			}
 			strips.push_back({ i, r.ptr(), sources.get(), reversed, std::move(line), std::move(gaps) });
 		}
@@ -815,16 +990,16 @@ void TerrainPath::rebuild_path_meshes() {
 		std::vector<Gap> gaps = S.gaps; // in the direction of the layout
 		const double measured = arc(S.line).back();
 		if (turned) {
-			for (Gap &g : gaps) g = { measured - g.to, measured - g.from };
+			for (Gap &g : gaps) g = { measured - g.to, measured - g.from, g.gate };
 			for (Gap &g : gaps)
-				if (g.from < 0.0 && loop) g = { g.from + measured, g.to + measured };
+				if (g.from < 0.0 && loop) g = { g.from + measured, g.to + measured, g.gate };
 			std::sort(gaps.begin(), gaps.end(), [](const Gap &a, const Gap &b) { return a.from < b.from; });
 		}
 		fit_gaps(gaps, set.gate, measured, loop);
 		if (loop) { // it begins where a piece or an opening does
 			const double at = loop_start(gaps, corners_of(S.line, arc(S.line)), set);
 			if (at != 0.0) turn_line(S.line, turned ? measured - at : at);
-			for (Gap &g : gaps) g = { g.from - at, g.to - at };
+			for (Gap &g : gaps) g = { g.from - at, g.to - at, g.gate };
 		}
 		auto strip = std::make_shared<PathMeshJob::Strip>();
 		strip->rule = S.rule;
@@ -832,7 +1007,7 @@ void TerrainPath::rebuild_path_meshes() {
 		const Line &line = strip->line;
 		const double total = line.length();
 		if (!(total > 0.0)) continue;
-		for (Gap &g : gaps) g = { g.from * total / measured, g.to * total / measured }; // (the reduced line is a hair shorter)
+		for (Gap &g : gaps) g = { g.from * total / measured, g.to * total / measured, g.gate }; // (the reduced line is a hair shorter)
 		std::vector<Placed> row = layout_open(total, corners_of(line.p, line.s), gaps, set, stretch, loop);
 		if (turned) {
 			for (Placed &q : row) q.from = total - q.from - q.length;

@@ -4979,6 +4979,68 @@ int main() {
 		row = layout_open(40.0, {}, { { 0.0, w } }, S, true, true);
 		CHECK(row[0].role == 5 && row[1].role == 2 && row.back().role == 3 && contiguous(row) && std::fabs(row.back().from + row.back().length - 40.0) < 1e-6, "crossings: a closed fence starts and ends at its gate");
 	}
+	{ // meshes only on some stretches of the path
+		using namespace sc::bent;
+		auto on_line = [](std::vector<Pt> l, const std::vector<Span> &sp, bool loop, float off) {
+			const std::vector<float> on = stretch_margin(arc(l), sp, loop);
+			for (size_t i = 0; i < l.size(); i++) l[i].on = on[i];
+			return densify(offset_line(l, std::vector<float>(l.size(), off)), 0.25);
+		};
+		const std::vector<Pt> road = densify({ { 0, 0, 0.f }, { 40, 0, 0.f } }, 0.5);
+		std::vector<Pt> l = on_line(road, { { 10.2, 20.7 }, { 18.0, 25.3 } }, false, 4.f);
+		std::vector<Gap> g = off_gaps(l, false);
+		CHECK(g.size() == 2 && std::fabs(g[0].from) < 1e-6 && std::fabs(g[0].to - 10.2) < 1e-3 && std::fabs(g[1].from - 25.3) < 1e-3 && std::fabs(g[1].to - 40.0) < 1e-6 && !g[0].gate && !g[1].gate, "stretches: two that overlap are one, exactly from and to where they say, also on an offset line");
+		Set S;
+		S.middle = { { 0, 2.0, true } };
+		S.start = { 1, 0.5, false };
+		S.end = { 2, 0.5, false };
+		S.gate = { 3, 0.0, true };
+		std::vector<Placed> row = layout_open(40.0, {}, g, S, true, false);
+		CHECK(row.size() > 3 && row.front().role == 2 && std::fabs(row.front().from - 10.2) < 1e-3 && row.back().role == 3 && std::fabs(row.back().from + row.back().length - 25.3) < 1e-3, "stretches: each has its own start and end, and no gate stands between them");
+		CHECK(off_gaps(on_line(road, { { -3.0, 50.0 } }, false, 4.f), false).empty() && off_gaps(on_line(road, {}, false, 4.f), false).size() == 1, "stretches: the whole path leaves no opening, none leaves nothing");
+		// a road that crosses where the rail isn't wanted, and one inside the stretch
+		std::vector<Gap> x = g;
+		x.push_back({ 8.0, 12.0 });
+		x.push_back({ 15.0, 17.0 });
+		merge_gaps(x, 40.0, false, 0.3);
+		CHECK(x.size() == 3 && !x[0].gate && std::fabs(x[0].to - 12.0) < 1e-6 && x[1].gate && !x[2].gate, "stretches: only a crossing inside one gets a gate");
+		// closed: past the first point
+		std::vector<Pt> ring;
+		for (int i = 0; i <= 200; i++) ring.push_back({ 20.0 * std::cos(i * 0.031415926535), 20.0 * std::sin(i * 0.031415926535), 0.f });
+		ring.back() = ring[0];
+		const double len = arc(ring).back();
+		l = on_line(ring, { { len - 10.0, len + 10.0 } }, true, 0.f);
+		g = off_gaps(l, true);
+		CHECK(g.size() == 1 && std::fabs(g[0].from - 10.0) < 0.02 && std::fabs(g[0].to - (len - 10.0)) < 0.02, "stretches: on a closed path one runs on past the first point");
+		std::vector<float> d(ring.size(), 0.f);
+		for (size_t i = 0; i < ring.size(); i++) ring[i].on = 1.f;
+		std::vector<Pt> r2 = ring;
+		{
+			const std::vector<float> on = stretch_margin(arc(ring), { { len - 10.0, len + 10.0 } }, true);
+			for (size_t i = 0; i < ring.size(); i++) r2[i].on = on[i];
+			seam_on_straight(r2, d, 2.0);
+			g = off_gaps(densify(r2, 0.25), true);
+			CHECK(g.size() == 1 && std::fabs(g[0].to - g[0].from - (len - 20.0)) < 0.05, "stretches: they stay in place when a closed line starts elsewhere");
+		}
+		// bends: straight, a left turn of 20 m radius (toward -z), straight, a wide right one
+		std::vector<Pt> way;
+		double px = 0.0, pz = 0.0, a = 0.0;
+		for (int i = 0; i < 400; i++) {
+			way.push_back({ px, pz, 0.f });
+			if (i >= 80 && i < 140) a -= 0.5 / 20.0;
+			if (i >= 240 && i < 320) a += 0.5 / 200.0;
+			px += 0.5 * std::cos(a);
+			pz += 0.5 * std::sin(a);
+		}
+		std::vector<int> out = bend_outsides(way, 60.0, false);
+		bool right = true;
+		for (int i = 0; i < 400; i++) right = right && (i >= 88 && i < 132 ? out[i] == -1 : i < 74 || i > 146 ? out[i] == 0 : true);
+		CHECK(right, "bends: the outside of a left turn is its right side; a wide turn is none");
+		out = bend_outsides(way, 400.0, false);
+		CHECK(out[280] == 1 && out[110] == -1, "bends: a larger radius takes the wide one too");
+		out = bend_outsides(ring, 60.0, true);
+		CHECK(std::all_of(out.begin(), out.end(), [](int v) { return v == 1; }), "bends: all the way round a closed ring, across its seam");
+	}
 	{ // a closed road (PathDef::loop)
 		std::vector<float> hill;
 		for (int i = 0; i <= 100; i++) hill.push_back((float)std::sin((i % 100) * 0.0628318f) + ((i % 100) == 0 ? 3.f : 0.f));

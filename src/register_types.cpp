@@ -63,6 +63,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(TerrainArea);
 	GDREGISTER_CLASS(ScatterPathRule);
 	GDREGISTER_CLASS(ScatterPathPiece);
+	GDREGISTER_CLASS(ScatterPathStretch);
 	GDREGISTER_CLASS(ScatterPathMesh);
 	GDREGISTER_CLASS(ScatterPathMeshData);
 	GDREGISTER_CLASS(TerrainPath);

@@ -676,6 +676,11 @@ public:
 	bool shows_edges() const; // the editor draws the lines of the path's width
 	// Crossings (ScatterPathMesh.crossings): a road or river makes openings in the meshes of the paths it crosses
 	bool makes_openings() const { return get_enabled() && (changes_ground() || mesh_type != 0 || path_mode == 1); }
+	// ScatterPathMesh.stretches between two points: the points they name, start and end in turn. Part of the curve data, so
+	// they stay on their points when one is added or deleted, and undo puts them back.
+	PackedInt32Array get_stretch_points() const;
+	void set_stretch_points(const PackedInt32Array &v);
+	static PackedInt32Array moved_stretch_points(PackedInt32Array p_points, int p_index, bool p_added);
 	bool opens_at_crossings() const;
 	bool has_path_meshes() const { return !path_meshes.is_empty() || path_mesh_data.is_valid(); }
 	Dictionary get_path_mesh_stats() const { return path_mesh_stats; }
@@ -783,6 +788,7 @@ public:
 	Callable get_btn_rebuild_mesh() const { return Callable(const_cast<TerrainPath *>(this), "rebuild_surface_mesh"); }
 
 	Array get_curve_data() const override;
+	static constexpr int CURVE_DATA_STRETCHES = 21; // get_stretch_points (0-20: one value per point)
 	// Also recomputes the tangents of Auto points from their neighbours (5th entry: handle modes).
 	void set_curve_data(const Array &p_data) override;
 	void on_shape_reset() override;

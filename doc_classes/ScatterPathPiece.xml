@@ -32,11 +32,11 @@
 			Where the piece goes. Of every role but Middle the first one in the list is used.
 			[b]Middle[/b] (0): fills the path. Several take turns, in the order of the list, beginning again after every corner. They replace [member ScatterPathMesh.mesh].
 			[b]Between[/b] (1): one between every two Middle pieces, and one at the start, the end and the corners when these have no piece of their own (posts, pillars).
-			[b]Start[/b] (2): at the path's first point.
-			[b]End[/b] (3): at the path's last point.
+			[b]Start[/b] (2): at the path's first point, and where each of the mesh's [member ScatterPathMesh.stretches] starts.
+			[b]End[/b] (3): at the path's last point, and where each stretch ends.
 			[b]Corner[/b] (4): centred on every corner, facing half way between both directions (a corner post, pillar or tower). What counts as a corner: [member ScatterPathMesh.corner_angle].
 			[b]Gate[/b] (5): in every opening a road or river makes ([member ScatterPathMesh.crossings]). For a gate every few panels, whatever crosses, use a Middle piece.
-			On a closed path ([member TerrainPath.closed_loop]) Start and End are only used at openings.
+			On a closed path ([member TerrainPath.closed_loop]) Start and End are only used at openings and stretches.
 		</member>
 	</members>
 </class>
