@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -29,6 +30,7 @@ struct LakeShape {
 	float x0 = 0.f, z0 = 0.f, cell = 1.f, margin = 0.f, deepest = 0.f;
 	int nx = 0, nz = 0;
 	std::vector<float> sd;
+	std::vector<float> ox, oz; // per vertex: the nearest point of the outline
 
 	bool valid() const { return nx > 1 && nz > 1; }
 	float exact(float x, float z, const std::vector<int> *p_edges = nullptr, float *r_ox = nullptr, float *r_oz = nullptr) const {
@@ -54,6 +56,8 @@ struct LakeShape {
 		px = p_x;
 		pz = p_z;
 		sd.clear();
+		ox.clear();
+		oz.clear();
 		nx = nz = 0;
 		deepest = 0.f;
 		const int n = (int)px.size();
@@ -68,6 +72,8 @@ struct LakeShape {
 		nx = (int)std::ceil((*bx.second + margin - x0) / cell) + 2;
 		nz = (int)std::ceil((*bz.second + margin - z0) / cell) + 2;
 		sd.assign((size_t)nx * nz, -margin);
+		ox.assign((size_t)nx * nz, NAN);
+		oz.assign((size_t)nx * nz, NAN);
 		const int T = 16;
 		const float half = 0.5f * T * cell * 1.41421356f;
 		std::vector<float> xs;
@@ -101,8 +107,9 @@ struct LakeShape {
 				if (e.empty()) continue;
 				const float x = x0 + i * cell;
 				const bool in = (std::upper_bound(xs.begin(), xs.end(), x) - xs.begin()) & 1;
-				const float d = exact(x, z, &e);
-				sd[(size_t)j * nx + i] = in ? d : -std::min(d, margin);
+				const size_t q = (size_t)j * nx + i;
+				const float d = exact(x, z, &e, &ox[q], &oz[q]);
+				sd[q] = in ? d : -std::min(d, margin);
 				if (in) deepest = std::max(deepest, d);
 			}
 		}
@@ -113,6 +120,15 @@ struct LakeShape {
 		for (int k = 0, q = n - 1; k < n; q = k++)
 			if ((pz[k] <= z) != (pz[q] <= z) && x < px[k] + (z - pz[k]) / (pz[q] - pz[k]) * (px[q] - px[k])) in = !in;
 		return in;
+	}
+	// a per-vertex field blended between vertices (p_else outside the grid)
+	float sample(const std::vector<float> &p_field, float x, float z, float p_else) const {
+		const float fx = (x - x0) / cell, fz = (z - z0) / cell;
+		if (!valid() || fx < 0.f || fz < 0.f || fx > nx - 1 || fz > nz - 1) return p_else;
+		const int i = std::min(nx - 2, (int)fx), j = std::min(nz - 2, (int)fz);
+		const float u = fx - i, v = fz - j;
+		const float *a = &p_field[(size_t)j * nx + i], *b = a + nx;
+		return (a[0] * (1.f - u) + a[1] * u) * (1.f - v) + (b[0] * (1.f - u) + b[1] * u) * v;
 	}
 	float at(float x, float z) const {
 		if (!valid()) return -1e30f;
@@ -134,26 +150,116 @@ struct LakeDef {
 	float wetness = 0.f;
 	int bed_texture = -1;
 	float texture_blend = 0.f; // m outside the outline over which the bed's texture fades into the ground
+	// 0: a plain bowl with a flat floor. 1: shaped like a lake's: the land's slope goes on under the water (steep shores drop
+	// steeply, flat ones give a wide shallow edge), a shallow shelf, a drop-off, a floor that deepens toward the middle,
+	// deeper and shallower parts, small bumps.
+	float natural = 0.f;
+	uint64_t seed = 0;
+	std::shared_ptr<const std::vector<float>> shore_field; // per vertex of the shape: m from the shore to the full depth (prepare)
 	static constexpr float RIM = 0.15f; // m: the shore at the outline lies this far above the water
 	float shore_width() const { return std::max(0.5f, std::min(shore, 0.8f * shape->deepest)); } // a small lake still gets its depth
-	// The ground at p_sd metres inside the outline. Only ever dug: a hollow deeper than the basin, and the channel of a river
-	// that runs in or out, stay as they are.
-	float ground(float p_sd, float p_h) const {
+	// The width to full depth at each vertex from the land around the shore (p_ground: the terrain, NAN where there is none).
+	// Hollister et al. 2011: a lake's depth follows the slope of the land around it.
+	void prepare(const std::function<float(float, float)> &p_ground) {
+		shore_field.reset();
+		if (natural <= 0.f || depth <= 0.f || !shape || !shape->valid()) return;
+		const LakeShape &S = *shape;
+		const size_t n = S.sd.size();
+		std::vector<float> slope(n, NAN);
+		std::vector<float> on_shore;
+		for (size_t q = 0; q < n; q++) {
+			if (S.sd[q] <= -2.f * S.cell || !std::isfinite(S.ox[q])) continue;
+			const float x = S.x0 + (float)(q % S.nx) * S.cell, z = S.z0 + (float)(q / S.nx) * S.cell;
+			float dx = S.ox[q] - x, dz = S.oz[q] - z;
+			if (S.sd[q] < 0.f) {
+				dx = -dx;
+				dz = -dz;
+			}
+			const float l = std::sqrt(dx * dx + dz * dz);
+			if (l < 0.25f * S.cell) continue; // on the outline: no direction (its neighbours fill it in)
+			dx /= l;
+			dz /= l;
+			const float a = p_ground(S.ox[q] + dx * 2.f, S.oz[q] + dz * 2.f), b = p_ground(S.ox[q] + dx * 12.f, S.oz[q] + dz * 12.f);
+			if (!std::isfinite(a) || !std::isfinite(b)) continue;
+			slope[q] = std::max(0.02f, (b - a) / 10.f); // land that falls away (an outlet) reads as flat
+			if (std::fabs(S.sd[q]) < 1.5f * S.cell) on_shore.push_back(slope[q]);
+		}
+		if (on_shore.empty()) return;
+		std::nth_element(on_shore.begin(), on_shore.begin() + on_shore.size() / 2, on_shore.end());
+		const float ref = on_shore[on_shore.size() / 2]; // the typical shore keeps lake_shore_width
+		auto field = std::make_shared<std::vector<float>>(n);
+		std::vector<float> &w = *field;
+		const float base = shore_width(), most = std::max(base, 0.8f * S.deepest);
+		for (size_t q = 0; q < n; q++) {
+			const float s = std::isfinite(slope[q]) ? slope[q] : ref;
+			const float bend = std::isfinite(S.ox[q]) ? value_noise(seed ^ 0x5B0Eull, S.ox[q] / 22.f, S.oz[q] / 22.f) : 0.5f; // coves and points
+			w[q] = std::min(most, base * std::min(2.2f, std::max(0.45f, std::sqrt(ref / s))) * (0.7f + 0.6f * bend));
+		}
+		// smooth it: the nearest shore jumps across the middle of the lake and around corners
+		const int r = std::max(1, (int)std::lround(4.f / S.cell));
+		std::vector<float> t(n);
+		for (int pass = 0; pass < 3; pass++) {
+			for (int j = 0; j < S.nz; j++) {
+				float sum = 0.f;
+				int c = 0;
+				for (int i = -r; i < S.nx + r; i++) {
+					if (i + r < S.nx) { sum += w[(size_t)j * S.nx + i + r]; c++; }
+					if (i - r - 1 >= 0) { sum -= w[(size_t)j * S.nx + i - r - 1]; c--; }
+					if (i >= 0 && i < S.nx) t[(size_t)j * S.nx + i] = sum / (float)c;
+				}
+			}
+			for (int i = 0; i < S.nx; i++) {
+				float sum = 0.f;
+				int c = 0;
+				for (int j = -r; j < S.nz + r; j++) {
+					if (j + r < S.nz) { sum += t[(size_t)(j + r) * S.nx + i]; c++; }
+					if (j - r - 1 >= 0) { sum -= t[(size_t)(j - r - 1) * S.nx + i]; c--; }
+					if (j >= 0 && j < S.nz) w[(size_t)j * S.nx + i] = sum / (float)c;
+				}
+			}
+		}
+		shore_field = field;
+	}
+	// how far down the basin is at p_sd metres inside (0 at the outline .. 1 at full depth), before the bumps
+	float profile(float p_sd, float x, float z) const {
+		const float plain = lake_ease(p_sd / shore_width());
+		if (natural <= 0.f) return plain;
+		float w = shore_width();
+		if (shore_field) w = shape->sample(*shore_field, x, z, w);
+		const float t = p_sd / std::max(0.5f, w);
+		// a shallow shelf, the drop-off, and a floor that goes on down toward the deepest point
+		const float shelf = 0.22f * lake_ease(t / 0.35f) + 0.63f * lake_ease((t - 0.25f) / 0.75f);
+		const float floor = std::max(0.f, std::min(1.f, (p_sd - w) / std::max(1.f, shape->deepest - w)));
+		const float shaped = shelf + 0.15f * floor * (2.f - floor);
+		return plain + (shaped - plain) * std::min(1.f, natural);
+	}
+	// The ground at p_sd metres inside the outline (at x, z). Only ever dug: a hollow deeper than the basin, and the channel
+	// of a river that runs in or out, stay as they are.
+	float ground(float p_sd, float p_h, float x = 0.f, float z = 0.f) const {
 		if (depth <= 0.f) return p_h;
 		const float top = level + RIM;
-		if (p_sd >= 0.f) return std::min(p_h, top - (depth + RIM) * lake_ease(p_sd / shore_width()));
+		if (p_sd >= 0.f) {
+			float d = depth, bumps = 0.f;
+			if (natural > 0.f) {
+				const float big = std::max(15.f, 0.8f * shape->deepest); // deeper and shallower parts
+				d *= 1.f + std::min(1.f, natural) * 0.35f * (2.f * value_noise(seed ^ 0xDE9Eull, x / big, z / big) - 1.f);
+				bumps = std::min(1.f, natural) * 0.3f * (value_noise(seed ^ 0xB0B5ull, x / 5.f, z / 5.f) + 0.5f * value_noise(seed ^ 0xB0B6ull, x / 2.f, z / 2.f) - 0.75f);
+			}
+			const float p = profile(p_sd, x, z);
+			return std::min(p_h, top - (d + RIM) * p + bumps * p);
+		}
 		if (p_h <= top || bank <= 0.f || -p_sd >= bank) return p_h;
 		return top + (p_h - top) * lake_ease(-p_sd / bank);
 	}
 	// The same with a river's channel (p_carve: what the path adds to p_h, < 0 where it digs): the channel comes down with
 	// the bank around it, as deep under it as before, and ends in the basin. Left at its own height it would be shallower the
 	// nearer the lake, and its water would run over its sides there. Never dug deeper than the lake.
-	float ground(float p_sd, float p_h, float p_carve) const {
+	float ground_channel(float p_sd, float p_h, float p_carve, float x = 0.f, float z = 0.f) const {
 		const float own = p_h + p_carve;
-		if (p_carve >= 0.f || depth <= 0.f) return ground(p_sd, own);
+		if (p_carve >= 0.f || depth <= 0.f) return ground(p_sd, own, x, z);
 		const float w = p_sd <= 0.f ? 1.f : 1.f - lake_ease(p_sd / shore_width());
-		const float with = std::max(ground(p_sd, p_h) + p_carve * w, level - depth);
-		return std::min(ground(p_sd, own), with);
+		const float with = std::max(ground(p_sd, p_h, x, z) + p_carve * w, level - depth * (natural > 0.f ? 1.35f : 1.f));
+		return std::min(ground(p_sd, own, x, z), with);
 	}
 	// how far outside the outline it changes the ground
 	float outer() const { return std::max(bank, bed_texture >= 0 ? texture_blend : 0.f); }

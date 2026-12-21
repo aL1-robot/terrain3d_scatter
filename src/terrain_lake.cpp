@@ -65,6 +65,9 @@ bool TerrainArea::make_lake_def(sc::LakeDef &r_def) {
 	r_def.wetness = lake_shore_wetness;
 	r_def.bed_texture = lake_bed_texture;
 	r_def.texture_blend = lake_texture_blend;
+	r_def.natural = lake_natural_shape;
+	const CharString uid = get_area_uid().utf8();
+	r_def.seed = sc::sculpt_hash(uid.get_data(), (size_t)uid.length(), 0x1A4Eull);
 	return true;
 }
 
@@ -116,6 +119,49 @@ void TerrainArea::free_lake_mesh() {
 		if (RenderingServer *rs = RenderingServer::get_singleton()) rs->free_rid(lake_instance);
 	lake_instance = RID();
 	lake_mesh.unref();
+}
+
+// Clear water as deep as a lake's is not colourless: water itself takes red within metres, green over tens, blue last
+// (Pope & Fry 1997), and the little it scatters back is blue. A river's Clear stream (no tint) is right in a stream a
+// few decimetres deep; over a lake's metres the bed would show through as if there were no water.
+static void clear_lake_look(Vector3 &r_absorption, Vector3 &r_scatter, float &r_turbidity) {
+	r_absorption = Vector3(0.3f, 0.06f, 0.035f);
+	const Color lin = Color(0.03f, 0.09f, 0.12f).srgb_to_linear();
+	r_scatter = Vector3(lin.r, lin.g, lin.b);
+	r_turbidity = 0.15f;
+}
+
+// In the editor an empty Material slot gets the lake's own copy of its river's water material (the addon's without a
+// river), with the river's colour and refraction written into it, so it looks as before and every parameter can be
+// edited right there, for this lake only (as a river's empty slot does). Saved with the scene.
+void TerrainArea::fill_lake_material() {
+	if (lake_material.is_valid() || !Engine::get_singleton()->is_editor_hint() || !is_inside_tree()) return;
+	TerrainPath *like = nullptr;
+	for (TerrainPath *p : lake_rivers()) {
+		const std::shared_ptr<const sc::LakeShape> s = get_lake_shape();
+		if (s && !p->mouths_in(*s).empty()) {
+			like = p;
+			break;
+		}
+	}
+	const Ref<Material> from = lake_surface_material(like);
+	if (from.is_null()) return;
+	Ref<Material> m = from->duplicate(); // (the shader stays shared: its updates apply)
+	Ref<ShaderMaterial> sm = m;
+	if (like && sm.is_valid() && sm->get_shader().is_valid()) {
+		Vector3 absorb, scatter;
+		float turbidity;
+		like->water_look(absorb, scatter, turbidity);
+		if (like->get_water_preset() == 1) clear_lake_look(absorb, scatter, turbidity);
+		if (absorb.x >= 0.f) { // a preset or the river's own colour: into the copy (the material's own otherwise)
+			sm->set_shader_parameter("absorption", absorb);
+			sm->set_shader_parameter("scatter_color", Color(scatter.x, scatter.y, scatter.z).linear_to_srgb());
+			sm->set_shader_parameter("turbidity", turbidity);
+		}
+		sm->set_shader_parameter("refraction", like->get_water_refraction());
+	}
+	lake_material = m;
+	notify_property_list_changed();
 }
 
 Ref<Material> TerrainArea::lake_surface_material(TerrainPath *p_river) const {
@@ -220,13 +266,15 @@ void TerrainArea::rebuild_lake_mesh() {
 		auto set = [&](const char *p_name, const Variant &p_value) { rs->instance_geometry_set_shader_parameter(lake_instance, p_name, p_value); };
 		Vector3 absorb(-1, -1, -1), scatter(-1, -1, -1);
 		float turbidity = -1.f;
-		if (lake_water > 0) TerrainPath::preset_look(lake_water, absorb, scatter, turbidity);
-		else if (like) like->water_look(absorb, scatter, turbidity);
+		const bool own = lake_material.is_valid() && lake_water == 0; // the colour and refraction of the lake's material
+		if (lake_water == 1) clear_lake_look(absorb, scatter, turbidity);
+		else if (lake_water >= 2 && lake_water <= 5) TerrainPath::preset_look(lake_water, absorb, scatter, turbidity);
+		else if (like && !own) like->water_look(absorb, scatter, turbidity);
 		set("river_absorption", absorb);
 		set("river_scatter", scatter);
 		set("river_turbidity", turbidity);
 		set("wave_strength_mult", lake_wave_strength);
-		set("river_ior", like ? like->get_water_refraction() : 1.333f);
+		set("river_ior", own ? -1.f : (like ? like->get_water_refraction() : 1.333f));
 		set("reflectivity_mult", like ? like->get_water_reflectivity() : 1.f);
 		set("caustics_mult", like ? like->get_water_caustics() : 1.f);
 		set("shore_mult", like ? like->get_water_shore_softness() : 1.f);
@@ -260,6 +308,11 @@ void TerrainArea::lake_notification(int p_what) {
 
 void TerrainArea::refresh_lake() {
 	if (!is_inside_tree() || !is_lake()) return;
+	fill_lake_material();
+	if (lake_bed_version < 1 && Engine::get_singleton()->is_editor_hint()) { // saved before the natural shape: dug again once
+		lake_bed_version = 1;
+		notify_changed();
+	}
 	rebuild_lake_mesh();
 	refresh_lake_rivers();
 }
@@ -337,7 +390,10 @@ void TerrainScatter::collect_lakes(Snapshot &r_snap, const sc::PathField *p_own,
 		});
 		if (v->put_lake_level(y) && had) callable_mp(this, &TerrainScatter::on_lake_level_changed).call_deferred(v); // its shore is elsewhere now: all of it is redone
 		sc::LakeDef d;
-		if (v->has_lake_level() && v->make_lake_def(d)) r_snap.lakes.push_back(d);
+		if (v->has_lake_level() && v->make_lake_def(d)) {
+			d.prepare(ground);
+			r_snap.lakes.push_back(d);
+		}
 	}
 }
 

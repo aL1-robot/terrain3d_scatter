@@ -292,6 +292,9 @@
 		<member name="wind_strength" type="float" setter="set_wind_strength" getter="get_wind_strength" default="1.0">
 			Scatter and Patch. How strong the wind is in this area: multiplies [member ScatterLayer.wind_amount] and [member ScatterLayer.wind_flutter] of its layers. 0 = still, 1 = a breeze, 2 to 3 = a storm. All wind settings of the area change the running wind at once (the wind table), without re-scattering.
 		</member>
+		<member name="lake_natural_shape" type="float" setter="set_lake_natural_shape" getter="get_lake_natural_shape" default="1.0">
+			0 to 1: how much the basin is shaped like a real lake's instead of a plain bowl with a flat floor. The land's slope goes on under the water (steep shores drop steeply, flat ones give a wide shallow edge), with a shallow shelf, a drop-off, a floor that deepens toward the middle, deeper and shallower parts and small bumps. [member lake_depth] and [member lake_shore_width] stay the averages. To shape the bed by hand, add a Paint area over the lake with [member apply_order] After paths and use its brushes.
+		</member>
 		<member name="lake_level_mode" type="int" setter="set_lake_level_mode" getter="get_lake_level_mode" default="0">
 			How the water's level is found.
 			[b]Automatic[/b] (0): as high as the lowest point of the shore holds it, and no higher than the rivers that cross the shore. It follows when you move or reshape the lake or the terrain.
@@ -322,7 +325,7 @@
 			How wet the bed and a narrow band along the water look (darker and shinier), like a river's bank wetness.
 		</member>
 		<member name="lake_water" type="int" setter="set_lake_water" getter="get_lake_water" default="0">
-			The water's colour: [b]Same as its river[/b] (0: the first river that meets the lake, so the two match; the material's colour without one) or one of the river presets.
+			The water's colour. [b]Material[/b] (0): the colour set in [member lake_material] (edit its Colour parameters). [b]Clear[/b]: clear lake water, which still turns blue-green with depth. [b]Turquoise[/b], [b]Green river[/b], [b]Dark forest creek[/b], [b]Muddy[/b]: the river presets. [b]Same as its river[/b]: follows the colour of the first river that meets the lake.
 		</member>
 		<member name="lake_wave_strength" type="float" setter="set_lake_wave_strength" getter="get_lake_wave_strength" default="0.6">
 			How strong the ripples are. 0: a mirror. Only how it looks, it costs nothing more.
@@ -334,10 +337,13 @@
 			The compass direction the wind comes from that moves the ripples, in degrees: 0 north (-Z), 90 east (+X).
 		</member>
 		<member name="lake_material" type="Material" setter="set_lake_material" getter="get_lake_material" default="null">
-			The water's material. Empty: the material of the river that meets the lake, or the addon's river water.
+			The water's material. In the editor an empty slot gets the lake's own copy of its river's water material (the addon's river water without a river), with the river's colour written into it (a Clear stream river gives clear lake water, which turns blue-green with depth), so the two match where they meet. Expand it to edit any of its parameters for this lake only. Colour and refraction come from it when [member lake_water] is Material; waves, foam and reflections are scaled by the lake's own settings and its river's.
 		</member>
 		<member name="lake_water_y" type="float" setter="set_lake_water_y" getter="get_lake_water_y" default="0.0">
 			Saved state: the level the water has. Read it with [method get_lake_water_level].
+		</member>
+		<member name="lake_bed_version" type="int" setter="set_lake_bed_version" getter="get_lake_bed_version" default="0">
+			Saved state: 1 once the basin is dug with [member lake_natural_shape]. A lake saved before that is dug again once when its scene opens in the editor.
 		</member>
 		<member name="lake_has_level" type="bool" setter="set_lake_has_level" getter="get_lake_has_level" default="false">
 			Saved state: whether a level was found.

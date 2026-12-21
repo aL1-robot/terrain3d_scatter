@@ -229,7 +229,9 @@ private:
 	int lake_bed_texture = -1;
 	float lake_texture_blend = 8.f; // m
 	float lake_shore_wetness = 1.f; // 0..1
-	int lake_water = 0; // 0 as its river, 1.. TerrainPath's presets
+	int lake_water = 0; // 0 its material, 1..5 TerrainPath's presets, 6 as its river
+	float lake_natural_shape = 1.f; // 0 a plain bowl .. 1 shaped like a lake's
+	int lake_bed_version = 0; // 1: dug with the natural shape (a lake saved before is dug again once when it opens)
 	float lake_wave_strength = 0.6f, lake_wave_speed = 0.3f, lake_wind_direction = 0.f;
 	Ref<Material> lake_material; // empty: the river's, or the addon's
 	float lake_water_y = 0.f; // the level it has now; saved, so a game need not look for it
@@ -243,6 +245,7 @@ private:
 	void refresh_lake_rivers();
 	void on_lake_look_changed();
 	Ref<Material> lake_surface_material(TerrainPath *p_river) const;
+	void fill_lake_material();
 
 	void on_curve_changed();
 	void place_at_camera();
@@ -305,7 +308,8 @@ public:
 	TA_LAKE(int, lake_bed_texture, -1, 31, notify_changed)
 	TA_LAKE(float, lake_texture_blend, 0.f, 200.f, notify_changed)
 	TA_LAKE(float, lake_shore_wetness, 0.f, 1.f, notify_changed)
-	TA_LAKE(int, lake_water, 0, 5, on_lake_look_changed)
+	TA_LAKE(int, lake_water, 0, 6, on_lake_look_changed)
+	TA_LAKE(float, lake_natural_shape, 0.f, 1.f, notify_changed)
 	TA_LAKE(float, lake_wave_strength, 0.f, 10.f, on_lake_look_changed)
 	TA_LAKE(float, lake_wave_speed, 0.f, 10.f, on_lake_look_changed)
 	TA_LAKE(float, lake_wind_direction, -1e4f, 1e4f, on_lake_look_changed)
@@ -314,6 +318,8 @@ public:
 	Ref<Material> get_lake_material() const { return lake_material; }
 	void set_lake_water_y(float v) { lake_water_y = v; } // (storage)
 	float get_lake_water_y() const { return lake_water_y; }
+	void set_lake_bed_version(int v) { lake_bed_version = v; } // (storage)
+	int get_lake_bed_version() const { return lake_bed_version; }
 	void set_lake_has_level(bool v) { lake_has_level = v; }
 	bool get_lake_has_level() const { return lake_has_level; }
 	~TerrainArea();

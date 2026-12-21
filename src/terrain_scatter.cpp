@@ -2270,7 +2270,7 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 				const float keep = r_snap.protect.empty() ? 1.f : 1.f - r_snap.ground_scene_protect_factor(x, z);
 				const float cut = own->carve(x, z, base, tmp) * keep;
 				float dl = cut;
-				for (const sc::LakeDef &L : lakes) dl = std::min(dl, cut + (L.ground(L.shape->at(x, z), base, cut) - (base + cut)) * keep);
+				for (const sc::LakeDef &L : lakes) dl = std::min(dl, cut + (L.ground_channel(L.shape->at(x, z), base, cut, x, z) - (base + cut)) * keep);
 				carved[(size_t)(j + 1) * m + i + 1] = base + dl;
 				if (inner) pc.delta[j * n + i] = dl;
 			}

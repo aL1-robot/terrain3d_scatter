@@ -4922,16 +4922,50 @@ int main() {
 		{ // a channel 1.6 m deep, its ground 2 m over the lake's shore
 			bool deep = true, smooth = true;
 			for (float s = -8.f; s < 20.f; s += 0.05f) {
-				const float bed = L.ground(s, 12.2f, -1.6f), side = L.ground(s, 12.2f);
+				const float bed = L.ground_channel(s, 12.2f, -1.6f), side = L.ground(s, 12.2f);
 				if (s <= 0.f) deep = deep && side - bed > 1.55f;
 				deep = deep && bed <= side + 1e-5f && bed >= 7.f - 1e-4f;
-				smooth = smooth && std::fabs(L.ground(s + 0.05f, 12.2f, -1.6f) - bed) < 0.06f;
+				smooth = smooth && std::fabs(L.ground_channel(s + 0.05f, 12.2f, -1.6f) - bed) < 0.06f;
 			}
 			CHECK(deep && smooth, "lake: a river's channel stays as deep under its banks down to the shore and ends in the basin");
-			CHECK(L.ground(-6.f, 30.f, -20.f) == 10.f && L.ground(-3.f, 10.f, -1.f) == 9.f && L.ground(-0.1f, 30.f, -20.f) >= 7.f, "lake: a cutting isn't dug under the lake, low ground stays");
+			CHECK(L.ground_channel(-6.f, 30.f, -20.f) == 10.f && L.ground_channel(-3.f, 10.f, -1.f) == 9.f && L.ground_channel(-0.1f, 30.f, -20.f) >= 7.f, "lake: a cutting isn't dug under the lake, low ground stays");
 		}
 		L.depth = 0.f;
 		CHECK(L.ground(30.f, 14.f) == 14.f, "lake: depth 0 leaves the ground alone");
+		{ // a natural basin: land rising steeply east of the lake (x > 0), flat west of it
+			LakeDef N;
+			N.shape = shape;
+			N.level = 10.f;
+			N.natural = 1.f;
+			N.seed = 7;
+			auto land = [](float x, float z) { (void)z; return 10.2f + (x > 0.f ? 0.6f : 0.03f) * std::max(0.f, std::fabs(x) - 30.f) * (x > 0.f ? 1.f : 1.f); };
+			N.prepare(land);
+			const float top = N.level + LakeDef::RIM;
+			// the ground 5 m in from the east and the west shore
+			const float east = N.ground(5.f, 30.f, 25.f, 0.f), west = N.ground(5.f, 30.f, -25.f, 0.f);
+			bool rim = true, digs = true, smooth = true, bounded = true;
+			float deep = 1e9f;
+			for (int a = 0; a < 64; a++) {
+				const float c = std::cos(a * 0.0981748f), sn = std::sin(a * 0.0981748f);
+				float before = top;
+				for (int k = 0; k <= 300; k++) {
+					const float r = 30.f - k * 0.1f, x = c * r, z = sn * r, g = N.ground(shape->at(x, z), 30.f, x, z);
+					if (k == 0) rim = rim && std::fabs(g - top) < 0.05f;
+					digs = digs && g <= 30.f && N.ground(shape->at(x, z), 9.f, x, z) <= 9.f;
+					smooth = smooth && std::fabs(g - before) < 0.25f;
+					bounded = bounded && g >= N.level - 1.35f * N.depth - 0.3f;
+					before = g;
+					deep = std::min(deep, g);
+				}
+			}
+			printf("      natural lake: 5 m in from the steep shore %.2f, from the flat one %.2f, deepest %.2f\n", east, west, deep);
+			CHECK(rim && digs && smooth && bounded, "lake (natural): the shore stays just over the water, it only digs, no steps, never far below its depth");
+			CHECK(east < west - 0.4f, "lake (natural): a steep shore drops faster under the water than a flat one");
+			LakeDef P = N;
+			P.natural = 0.f;
+			P.prepare(land);
+			CHECK(std::fabs(P.ground(30.f, 14.f, 3.f, 4.f) - 7.f) < 1e-4f && !P.shore_field, "lake: Natural shape 0 is the plain bowl as before");
+		}
 		// a river in from the left, another out to the right
 		std::vector<float> rx, rz, rw;
 		for (int i = 0; i <= 80; i++) {
