@@ -116,6 +116,8 @@ private:
 		std::map<std::pair<int, int>, std::vector<uint32_t>> sculpt_colors; // region -> colour words without this node's changes
 		bool own_sculpt = false;
 		bool own_paths = false; // this node has paths (cells without a PathCell then get none)
+		std::shared_ptr<const sc::ShownRules> shown_rules; // for the paint areas, once one needs it
+		bool shown_rules_known = false;
 		std::shared_ptr<const sc::PathField> scatter_paths; // paths the layers react to (this and earlier nodes)
 		std::shared_ptr<const sc::PathField> wet_paths; // this node's paths, when one of them wets its banks
 		std::vector<sc::LakeDef> lakes; // this node's, dug into `terrain` already (in path_cells, like the paths)
@@ -394,6 +396,8 @@ private:
 	void live_rules_process(double p_delta);
 	bool live_rules_install(Object *p_terrain);
 	void live_rules_uninstall();
+	std::shared_ptr<const sc::PathField> rule_paths();
+	std::shared_ptr<const sc::ShownRules> shown_rules(Object *p_terrain); // null = no overrides
 	bool live_rules_build_maps(Object *p_terrain, bool p_all);
 	void live_rules_push_params(Object *p_terrain);
 	// regions whose control words (and, p_ground, heights) changed: the live maps follow
@@ -480,6 +484,7 @@ private:
 		sc::SculptRect rect; // what the strokes and the fill can reach
 		sc::SculptFill fill;
 		AutoShade shade;
+		std::shared_ptr<const sc::ShownRules> rules; // the texture overrides a brush starts from (null = none, or no texture strokes)
 		float feather = 0.f, amount = 1.f;
 		bool want_control = false, want_color = false, clip = true, respect_protect = false, after = false;
 		std::shared_ptr<SculptCache> cache;

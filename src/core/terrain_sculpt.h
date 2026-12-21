@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "terrain_paint.h"
+#include "texture_rules.h"
 
 namespace sc {
 
@@ -353,6 +354,29 @@ struct SculptFill {
 // Runs fn(0) .. fn(n - 1), possibly on several threads, and returns when all are done (empty = one after the other).
 using ParallelFor = std::function<void(int, const std::function<void(int)> &)>;
 
+// What the texture overrides show on autoshaded ground, for a brush that takes a vertex out of the autoshader.
+struct ShownRules {
+	TextureRuleSet set;
+	std::shared_ptr<const PathField> paths; // null = none
+	std::vector<std::shared_ptr<const Mask>> protect; // the overrides leave these alone
+	float path_max() const {
+		float m = 0.f;
+		for (const TextureRule &r : set.rules)
+			if (r.near_paths != 0) m = std::max(m, r.path_distance + std::max(0.f, r.path_falloff));
+		return m;
+	}
+	// how far from a vertex its result looks (vertices)
+	int reach(float p_vs) const { return 2 + (int)std::ceil(std::max(TEXTURE_RULE_SLOPE_RADIUS, set.shape_reach()) / std::max(0.01f, p_vs)); }
+	uint64_t hash() const {
+		Hasher h;
+		h.word(set.hash());
+		if (paths) hash_paths(h, paths.get());
+		h.word(protect.size());
+		for (const auto &m : protect) hash_mask(h, m.get());
+		return h.h;
+	}
+};
+
 // The terrain under an area, at vertex resolution, and what its strokes make of it.
 struct SculptField {
 	SculptRect rect;
@@ -364,6 +388,7 @@ struct SculptField {
 	bool auto_on = false; // the terrain's autoshader: a sprayed pixel leaves it looking the same
 	float auto_slope = 1.f, auto_reduction = 0.1f;
 	int auto_base = 0, auto_over = 1;
+	std::shared_ptr<const ShownRules> rules; // the texture overrides on it (null = none)
 
 	size_t index(int vx, int vz) const { return (size_t)(vz - rect.z0) * w + (vx - rect.x0); }
 	void setup(const SculptRect &p_rect, float p_vs) {
@@ -498,7 +523,7 @@ struct SculptField {
 					const float as = std::min(1.f, a * s.strength);
 					if (is_ctl) {
 						uint32_t word = control[i];
-						if (s.tool == SCULPT_SPRAY && auto_on && ctl::is_auto(word) && spray_add(as) > 0) word = ctl::deauto(word, auto_texture(vx - rect.x0, vz - rect.z0));
+						if (s.tool == SCULPT_SPRAY && ctl::is_auto(word) && spray_add(as) > 0) word = shown_word(cur, vx - rect.x0, vz - rect.z0, word);
 						control[i] = paint_control(s, word, a, as);
 					}
 					else if (is_col) color[i] = paint_color(s, color[i], as);
@@ -595,16 +620,62 @@ private:
 		b = (float)((xy * zz - zy * xz) / det);
 		c = (float)((zy * xx - xy * xz) / det);
 	}
+	static constexpr int FADE = 3, HIDDEN = 38; // Spray: how much faster than it paints; of 255, too little to be seen between two textures
 	static int spray_add(float as) { return (int)std::lround(std::min(0.5f, as * 0.25f) * 255.f); }
-	// the texture the autoshader shows most at a vertex
-	int auto_texture(int x, int z) const {
-		const float c = cur[(size_t)z * w + x];
+public:
+	// What an autoshaded vertex shows, as a word of its own: the texture overrides' two textures, else the autoshader's mix.
+	// A brush that takes the vertex out of the autoshader starts from it. p_heights: the ground (this field's size). p_rules_only: the word as it is where no
+	// override shows.
+	uint32_t shown_word(const std::vector<float> &p_heights, int x, int z, uint32_t p_word, bool p_rules_only = false) const {
+		const float c = p_heights[(size_t)z * w + x];
+		if (std::isnan(c)) return p_word;
+		auto raw = [&](int i, int j) { return i < 0 || j < 0 || i >= w || j >= h ? NAN : p_heights[(size_t)j * w + i]; };
 		auto H = [&](int i, int j) {
-			const float v = cur[(size_t)std::min(h - 1, std::max(0, j)) * w + std::min(w - 1, std::max(0, i))];
+			const float v = raw(i, j);
 			return std::isnan(v) ? c : v;
 		};
 		const float gx = (H(x + 1, z) - H(x - 1, z)) / (2.f * vs), gz = (H(x, z + 1) - H(x, z - 1)) / (2.f * vs);
-		return ctl::auto_dominant(1.f / std::sqrt(1.f + gx * gx + gz * gz), c, auto_slope, auto_reduction, auto_base, auto_over);
+		const uint16_t rule = rules ? rule_word(raw, x, z, c, gx, gz) : ctl::RULE_NONE;
+		if (rule != ctl::RULE_NONE) return ctl::rule_apply(p_word, rule);
+		if (!auto_on || p_rules_only) return p_word;
+		const float b = std::min(1.f, std::max(0.f, auto_slope * 2.f * (1.f / std::sqrt(1.f + gx * gx + gz * gz) - 1.f) + 1.f - auto_reduction * 0.01f * c)); // auto_shader.glsl
+		return ctl::compose(ctl::deauto(p_word, auto_base), auto_over, b);
+	}
+private:
+	// The overrides' word at a vertex, as the bake works it out (texture_rules_region): slopes across 2 m, else gx, gz.
+	template <typename Raw>
+	uint16_t rule_word(const Raw &p_raw, int x, int z, float p_h, float p_gx, float p_gz) const {
+		RuleInput in;
+		in.x = (rect.x0 + x) * vs;
+		in.z = (rect.z0 + z) * vs;
+		for (const auto &m : rules->protect)
+			if (m && m->sample(in.x, in.z) >= 0.5f) return ctl::RULE_NONE;
+		in.h = p_h;
+		const int R = std::max(1, (int)std::lround(TEXTURE_RULE_SLOPE_RADIUS / std::max(0.01f, vs)));
+		float sx = 0.f, sz = 0.f;
+		for (int k = -R; k <= R; k++) { // (NaN next to a hole)
+			sx += p_raw(x + R, z + k) - p_raw(x - R, z + k);
+			sz += p_raw(x + k, z + R) - p_raw(x + k, z - R);
+		}
+		const float norm = 1.f / ((2 * R + 1) * 2.f * R * vs);
+		const bool ok = !std::isnan(sx) && !std::isnan(sz);
+		in.gx = ok ? sx * norm : p_gx;
+		in.gz = ok ? sz * norm : p_gz;
+		in.ny = 1.f / std::sqrt(1.f + in.gx * in.gx + in.gz * in.gz);
+		if (rules->paths) path_edge_distances(*rules->paths, in.x, in.z, rules->path_max(), in.road, in.river);
+		return texture_rules_stack(rules->set, in, [&](const TextureRule &r) { // the average height around, from at most 17 x 17 spots
+			const int S = std::max(1, (int)std::lround(std::min(TEXTURE_RULE_MAX_RADIUS, std::max(vs, r.shape_radius)) / vs)), step = std::max(1, (S + 7) / 8);
+			double sum = 0.0;
+			int n = 0;
+			for (int j = -(S / step) * step; j <= S; j += step)
+				for (int i = -(S / step) * step; i <= S; i += step) {
+					const float v = p_raw(x + i, z + j);
+					if (std::isnan(v)) continue;
+					sum += v;
+					n++;
+				}
+			return n ? (float)(sum / n) - p_h : 0.f;
+		});
 	}
 public:
 	static uint32_t paint_control(const SculptStroke &s, uint32_t c, float a, float as) {
@@ -622,10 +693,16 @@ public:
 				int bl = (int)((c & BLEND) >> 14);
 				if (base == s.texture) bl = std::max(0, bl - add); // spraying the base texture clears what covers it
 				else if (over == s.texture) bl = std::min(255, bl + add);
-				else { // a pixel holds two textures: the one that shows most stays under the new one
-					if (bl >= 128) c = set(c, BASE, 27, (uint32_t)over);
-					c = set(c, OVER, 22, (uint32_t)s.texture);
-					bl = add;
+				else { // a pixel holds two textures: the weaker one fades out, then the new one takes its place at that weight
+					const bool swap = bl >= 128; // the overlay shows most: it becomes the base
+					int weak = swap ? 255 - bl : bl;
+					weak = std::max(0, weak - FADE * add);
+					if (weak > HIDDEN) bl = swap ? 255 - weak : weak;
+					else {
+						if (swap) c = set(c, BASE, 27, (uint32_t)over);
+						c = set(c, OVER, 22, (uint32_t)s.texture);
+						bl = std::max(add, weak);
+					}
 				}
 				return set(c, BLEND, 14, (uint32_t)bl) & ~AUTO;
 			}

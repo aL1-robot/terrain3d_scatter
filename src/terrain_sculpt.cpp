@@ -108,6 +108,16 @@ void TerrainScatter::sculpt_region_colors(Snapshot &r_snap, Object *p_data, int 
 	}
 }
 
+std::shared_ptr<const sc::ShownRules> TerrainScatter::shown_rules(Object *p_terrain) {
+	if (!rules_active()) return nullptr;
+	auto r = std::make_shared<sc::ShownRules>();
+	r->set = build_rule_set(p_terrain);
+	if (r->set.empty()) return nullptr;
+	if (r->set.uses_paths()) r->paths = rule_paths();
+	collect_protect_masks(p_terrain, nullptr, nullptr, &r->protect);
+	return r;
+}
+
 // p_only: the colour map is only needed there.
 TerrainScatter::SculptDesc TerrainScatter::sculpt_desc(TerrainArea *p_area, Snapshot &r_snap, Object *p_data, const sc::SculptRect *p_only) {
 	SculptDesc d;
@@ -133,6 +143,18 @@ TerrainScatter::SculptDesc TerrainScatter::sculpt_desc(TerrainArea *p_area, Snap
 		d.want_control = d.want_control || sc::sculpt_is_control(s->tool);
 		d.want_color = d.want_color || sc::sculpt_is_color(s->tool);
 		d.brushes.push_back(SculptBrushes::get(String::utf8(s->brush.c_str())));
+	}
+	if (d.want_control) {
+		if (!r_snap.shown_rules_known) {
+			r_snap.shown_rules = shown_rules(get_terrain());
+			r_snap.shown_rules_known = true;
+		}
+		d.rules = r_snap.shown_rules;
+		if (d.rules && !d.rect.empty()) { // the ground they look at around a sprayed vertex
+			const int m = d.rules->reach(vs);
+			d.rect.x0 -= m; d.rect.z0 -= m;
+			d.rect.x1 += m; d.rect.z1 += m;
+		}
 	}
 	sc::SculptRect outline;
 	Vector2 mn(1e30f, 1e30f), mx(-1e30f, -1e30f);
@@ -173,6 +195,7 @@ TerrainScatter::SculptDesc TerrainScatter::sculpt_desc(TerrainArea *p_area, Snap
 	d.plain_key = key;
 	if (d.want_control) {
 		for (float v : { (float)d.shade.on, d.shade.slope, d.shade.reduction, (float)d.shade.base, (float)d.shade.over }) key = hash_value(key, v);
+		if (d.rules) key = hash_value(key, d.rules->hash());
 	}
 	d.fill_key = key;
 	sc::Hasher all;
@@ -224,6 +247,7 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(SculptDesc &r_desc, c
 	f.auto_reduction = as.reduction;
 	f.auto_base = as.base;
 	f.auto_over = as.over;
+	f.rules = r_desc.rules;
 	const size_t n = (size_t)f.w * f.h;
 	f.base.assign(n, NAN);
 	if (want_control) f.control_base.assign(n, 0);
@@ -271,9 +295,10 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(SculptDesc &r_desc, c
 				const size_t q = (size_t)z * f.w + x;
 				uint32_t w = f.control_base[q];
 				if (as.on && sc::ctl::is_auto(w) && !std::isnan(f.base[q])) {
+					const uint32_t shown = f.rules ? f.shown_word(f.base, x, z, w, true) : w;
 					const float h = f.base[q];
 					const float gx = (H(x + 1, z, h) - H(x - 1, z, h)) / (2.f * vs), gz = (H(x, z + 1, h) - H(x, z - 1, h)) / (2.f * vs);
-					w = sc::ctl::deauto(w, sc::ctl::auto_dominant(1.f / std::sqrt(1.f + gx * gx + gz * gz), h, as.slope, as.reduction, as.base, as.over));
+					w = !sc::ctl::is_auto(shown) ? shown : sc::ctl::deauto(w, sc::ctl::auto_dominant(1.f / std::sqrt(1.f + gx * gx + gz * gz), h, as.slope, as.reduction, as.base, as.over));
 				}
 				if (!pc.base.empty() && pc.base[k] >= 0) // Phase 4: the base of the path's texture pair
 					w = (w & ~(sc::ctl::BASE_MASK | sc::ctl::AUTO_BIT)) | ((uint32_t)(pc.base[k] & 0x1F) << 27);
@@ -782,6 +807,8 @@ void TerrainScatter::sculpt_live_write(TerrainArea *p_area, const sc::SculptRect
 						}
 						lp.touch[k] = 1;
 						lp.mask[k] = sc::sctl::changed_fields(p_control_before[b], f.control[q]);
+						// out of the autoshader: the terrain may hold a texture override's word here, of which nothing stays
+						if (sc::ctl::is_auto(p_control_before[b]) && !sc::ctl::is_auto(f.control[q])) lp.mask[k] |= sc::ctl::RULE_FIELDS;
 						lp.bits[k] = f.control[q] & lp.mask[k];
 					}
 					if (!p_color_before.empty() && f.color[q] != p_color_before[b]) colors[{ cx, cz }].push_back({ k, mix_color(f.color_base[q], f.color[q], w) });

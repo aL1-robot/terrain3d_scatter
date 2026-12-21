@@ -2051,6 +2051,75 @@ int main() {
 			}
 			CHECK(ok && ((c >> 14) & 255) == 255, "E1: spraying over an overlay shows no third texture");
 		}
+		{ // whatever two textures are there: nothing but the sprayed one jumps up, and it always arrives
+			bool smooth = true, arrives = true;
+			for (float st : { 0.1f, 0.33f, 1.f })
+				for (uint32_t bl = 0; bl < 256; bl += 5) {
+					SculptStroke s5 = stroke(SCULPT_SPRAY, 10.f, st); s5.texture = 5;
+					uint32_t c = (1u << 27) | (2u << 22) | (bl << 14);
+					auto share = [](uint32_t w, uint32_t t) { const int b = (w >> 14) & 255; return ((w >> 27) == t ? 255 - b : 0) + (((w >> 22) & 31) == t ? b : 0); };
+					const int add = (int)std::lround(std::min(0.5f, st * 0.25f) * 255.f), limit = std::max(38, 3 * add);
+					int steps = 0;
+					for (; steps < 200 && share(c, 5) < 255; steps++) {
+						const uint32_t n = SculptField::paint_control(s5, c, 1.f, st);
+						for (uint32_t t : { 1u, 2u }) smooth = smooth && share(n, t) - share(c, t) <= limit;
+						c = n;
+					}
+					arrives = arrives && steps <= 255 / add + 1 + (128 / (3 * add) + 1);
+				}
+			CHECK(smooth && arrives, "spray: over two textures the weaker one fades out before the new one takes its place");
+		}
+		{ // a sprayed vertex starts from what shows there: the texture overrides, else the autoshader's mix
+			SculptField f;
+			SculptRect r; r.x0 = 40; r.z0 = 30; r.x1 = 140; r.z1 = 130;
+			auto ground = [](int x, int z) { return 52.f + 9.f * std::sin(x * 0.11f) * std::cos(z * 0.07f); };
+			f.setup(r, 1.f);
+			for (int z = r.z0; z < r.z1; z++) for (int x = r.x0; x < r.x1; x++) f.base.push_back(ground(x, z));
+			f.control_base.assign(f.base.size(), 1u);
+			f.auto_on = true; f.auto_reduction = 0.f;
+			f.reset();
+			const uint32_t mix = f.shown_word(f.cur, 30, 30, 1u);
+			CHECK(!ctl::is_auto(mix) && (mix >> 27) == 0 && ctl::overlay(mix) == 1 && ctl::blend(mix) > 0 && ctl::blend(mix) < 255, "spray: on plain autoshaded ground it starts from both its textures");
+			auto sr = std::make_shared<ShownRules>();
+			TextureRule t; t.texture = 10; t.height_min = 50.f; t.height_falloff = 6.f; t.slope_max = 30.f; t.noise_amount = 0.4f; t.noise_scale = 10.f; t.seed = 7;
+			TextureRule hollow; hollow.texture = 6; hollow.ground_shape = 1; hollow.shape_radius = 8.f; hollow.shape_depth = 2.f;
+			sr->set.rules = { t };
+			TerrainView view; view.region_size = 256; view.vertex_spacing = 1.f;
+			std::vector<float> hm(256 * 256);
+			for (int z = 0; z < 256; z++) for (int x = 0; x < 256; x++) hm[z * 256 + x] = ground(x, z);
+			view.add_region(0, 0, hm.data(), nullptr);
+			std::vector<uint16_t> want(256 * 256);
+			auto compare = [&](int margin, int &r_far) {
+				texture_rules_region(view, 0, 0, sr->set, nullptr, {}, want.data());
+				f.rules = sr;
+				int n = 0, same = 0;
+				r_far = 0;
+				for (int z = margin; z < f.h - margin; z++) for (int x = margin; x < f.w - margin; x++) {
+					const uint32_t a = f.shown_word(f.cur, x, z, 1u), b = ctl::rule_apply(1u, want[(z + 30) * 256 + x + 40]);
+					float sa[32] = {}, sb[32] = {};
+					sa[a >> 27] += 255 - ctl::blend(a); sa[ctl::overlay(a)] += ctl::blend(a);
+					sb[b >> 27] += 255 - ctl::blend(b); sb[ctl::overlay(b)] += ctl::blend(b);
+					float d = 0.f; for (int k = 0; k < 32; k++) d = std::max(d, std::fabs(sa[k] - sb[k]));
+					if (d > 26.f) r_far++;
+					n++; same += d <= 5.f;
+				}
+				return (float)same / n;
+			};
+			int far = 0;
+			const float plain = compare(sr->reach(1.f), far);
+			CHECK(plain > 0.999f && far == 0, "spray: the overrides' textures it starts from are the ones the bake writes");
+			sr->set.rules = { t, hollow };
+			const float shaped = compare(sr->reach(1.f), far);
+			printf("      spray start against the bake: %.2f %% the same, with a hollows rule %.2f %% (%d far off)\n", plain * 100.f, shaped * 100.f, far);
+			CHECK(shaped > 0.97f, "spray: the same with hollows and ridges, to within its coarser average");
+			sr->set.rules = { t };
+			SculptStroke s5 = stroke(SCULPT_SPRAY, 30.f, 0.33f); s5.texture = 5; int sx = -1, sz = -1; // a spot the override covers
+			for (int z = 20; z < 80 && sx < 0; z++) for (int x = 20; x < 80 && sx < 0; x++) if ((f.shown_word(f.cur, x, z, 1u) >> 27) == 10) { sx = x; sz = z; }
+			s5.stamps.push_back({ (float)(sx + r.x0), (float)(sz + r.z0), 0.f });
+			f.apply(s5, 0, id, *flat);
+			const uint32_t now = f.control[sz * f.w + sx];
+			CHECK(sx >= 0 && (now >> 27) == 10 && !ctl::is_auto(now), "spray: the first stamp on an override's texture leaves that texture under it");
+		}
 		SculptStroke sp = stroke(SCULPT_SPRAY, 10.f, 1.f); sp.texture = 12; for (int k = 0; k < 10; k++) sp.stamps.push_back({ 40, 40, 0 });
 		a.apply(sp, 0, id, *flat);
 		CHECK(((a.control[40 * W + 40] >> 22) & 31) == 12 && ((a.control[40 * W + 40] >> 14) & 255) == 255, "E1: Spray builds up its overlay texture");

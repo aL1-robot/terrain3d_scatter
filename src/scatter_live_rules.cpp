@@ -395,6 +395,26 @@ void TerrainScatter::live_map_job(int p_index) {
 }
 
 // Makes the live maps (p_all: every region and new textures; else the regions in live.ground_dirty / mask_dirty).
+// The paths layers and texture overrides react to: this node's and the earlier nodes' (like a stream snapshot). Null = none.
+std::shared_ptr<const sc::PathField> TerrainScatter::rule_paths() {
+	auto field = std::make_shared<sc::PathField>();
+	std::vector<TerrainScatter *> nodes = get_stack();
+	if (nodes.empty()) nodes.push_back(this);
+	for (TerrainScatter *ts : nodes) {
+		for (TerrainPath *pth : ts->find_paths()) {
+			sc::PathDef d;
+			if (pth->get_enabled() && build_path_def(pth, nullptr, d, nullptr)) {
+				path_layer_rules(pth, this, d);
+				field->paths.push_back(std::move(d));
+			}
+		}
+		if (ts == this) break;
+	}
+	if (field->paths.empty()) return nullptr;
+	field->build();
+	return field;
+}
+
 bool TerrainScatter::live_rules_build_maps(Object *p_terrain, bool p_all) {
 	Object *data = get_data(p_terrain);
 	if (!data) return false;
@@ -434,31 +454,7 @@ bool TerrainScatter::live_rules_build_maps(Object *p_terrain, bool p_all) {
 		live.protect.clear();
 		collect_protect_masks(p_terrain, nullptr, nullptr, &live.protect);
 		live.paths.reset();
-		if (paths_used) { // the paths layers react to: this node's and the earlier nodes' (like a stream snapshot)
-			auto field = std::make_shared<sc::PathField>();
-			for (TerrainScatter *ts : get_stack()) {
-				for (TerrainPath *pth : ts->find_paths()) {
-					sc::PathDef d;
-					if (pth->get_enabled() && build_path_def(pth, nullptr, d, nullptr)) {
-						path_layer_rules(pth, this, d);
-						field->paths.push_back(std::move(d));
-					}
-				}
-				if (ts == this) break;
-			}
-			if (get_stack().empty())
-				for (TerrainPath *pth : find_paths()) {
-					sc::PathDef d;
-					if (pth->get_enabled() && build_path_def(pth, nullptr, d, nullptr)) {
-						path_layer_rules(pth, this, d);
-						field->paths.push_back(std::move(d));
-					}
-				}
-			if (!field->paths.empty()) {
-				field->build();
-				live.paths = field;
-			}
-		}
+		if (paths_used) live.paths = rule_paths();
 	}
 	// regions to redo
 	std::set<std::pair<int, int>> field_regs, mask_regs;
