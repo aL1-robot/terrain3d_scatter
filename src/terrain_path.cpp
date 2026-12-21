@@ -6,6 +6,7 @@
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/scene_tree_timer.hpp>
 #include <godot_cpp/classes/world3d.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/classes/resource_saver.hpp>
@@ -27,6 +28,7 @@
 #include "core/river_obstacle.h"
 #include "core/river_patch.h"
 #include "river_gpu.h"
+#include "core/river_join.h"
 #include "river_live.h"
 #include "river_sound.h"
 #include "river_curtain.h"
@@ -1065,12 +1067,32 @@ void TerrainPath::show_mesh() {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	// while rivers simulate with the live view, the one that runs them shows the water of all of them
 	const bool live = sim_job && is_live_previewing();
-	Ref<ArrayMesh> shown = live ? (sim_task >= 0 ? live_mesh : Ref<ArrayMesh>()) : mesh_over_lakes(surface_mesh);
+	Ref<ArrayMesh> shown = live ? (sim_task >= 0 ? live_mesh : Ref<ArrayMesh>()) : mesh_over_main(mesh_over_lakes(surface_mesh));
 	update_waterfalls(); // the falling sheets over the river's water (which stays whole)
 	const bool on = mesh_type != 0 && get_enabled() && shown.is_valid();
 	rs->instance_set_base(mesh_instance, on ? shown->get_rid() : RID());
 	rs->instance_geometry_set_cast_shadows_setting(mesh_instance, mesh_cast_shadows ? RenderingServer::SHADOW_CASTING_SETTING_ON : RenderingServer::SHADOW_CASTING_SETTING_OFF);
 	rs->instance_set_visible(mesh_instance, on && is_visible_in_tree());
+	if (mesh_type == 2 || water_drawn.is_valid()) {
+		// a branch that fades out over its main river is drawn after it: water is sorted by the middle of its mesh
+		float later = 0.f;
+		TerrainPath *main = on && !live && join_shown.is_valid() && shown == join_shown ? get_parent_river() : nullptr;
+		const Vector3 c = shown.is_valid() ? shown->get_aabb().get_center() : Vector3();
+		for (Vector3 at = c; main && main->water_drawn.is_valid(); main = main->get_parent_river()) {
+			const Vector3 m = main->water_drawn->get_aabb().get_center();
+			later += at.distance_to(m) + 5.f;
+			at = m;
+		}
+		rs->instance_set_pivot_data(mesh_instance, later, true);
+		water_drawn = on && !live && mesh_type == 2 && is_visible_in_tree() ? shown : Ref<ArrayMesh>();
+		const uint64_t id = water_drawn.is_valid() ? (uint64_t)water_drawn->get_instance_id() : 0;
+		if (id != water_drawn_told && !preview_build) { // (while it is dragged the branches wait for the finished water)
+			water_drawn_told = id;
+			water_geometry.reset();
+			for (int i = 0; i < get_child_count(); i++)
+				if (TerrainPath *b = Object::cast_to<TerrainPath>(get_child(i))) callable_mp(b, &TerrainPath::main_water_changed).call_deferred();
+		}
+	}
 	push_water_params();
 	river_live::changed(this);
 	update_spray();
@@ -1421,6 +1443,196 @@ Ref<ArrayMesh> TerrainPath::mesh_over_lakes(const Ref<ArrayMesh> &p_mesh) {
 	}
 	lake_shown->surface_set_material(0, mat);
 	return lake_shown;
+}
+
+// ------------------------------------------------------------------ branches over their main river
+std::shared_ptr<const TerrainPath::WaterGeometry> TerrainPath::get_water_geometry() {
+	if (water_geometry || water_drawn.is_null() || water_drawn->get_surface_count() == 0) return water_geometry;
+	const Array a = water_drawn->surface_get_arrays(0);
+	if (a.size() < Mesh::ARRAY_MAX) return nullptr;
+	auto g = std::make_shared<WaterGeometry>();
+	const PackedVector3Array v = a[Mesh::ARRAY_VERTEX];
+	const PackedInt32Array ix = a[Mesh::ARRAY_INDEX];
+	const int n = v.size();
+	g->normal = a[Mesh::ARRAY_NORMAL];
+	g->tangent = a[Mesh::ARRAY_TANGENT];
+	g->custom0 = a[Mesh::ARRAY_CUSTOM0];
+	g->custom1 = a[Mesh::ARRAY_CUSTOM1];
+	g->color = a[Mesh::ARRAY_COLOR];
+	if (n < 3 || ix.size() < 3 || g->normal.size() != n || g->tangent.size() != n * 4 || g->custom0.size() != n * 4) return nullptr;
+	g->pos.resize((size_t)n * 3);
+	for (int i = 0; i < n; i++)
+		for (int k = 0; k < 3; k++) g->pos[(size_t)i * 3 + k] = v[i][k];
+	g->index.assign(ix.ptr(), ix.ptr() + ix.size());
+	water_geometry = g;
+	return water_geometry;
+}
+
+// The main river's water came, went or changed: this branch's meets it anew.
+void TerrainPath::main_water_changed() {
+	if (!is_inside_tree() || !is_node_ready() || mesh_type != 2) return;
+	show_mesh();
+	// Its own levels follow too, so its width fits its banks: once the main water is left alone (a slider being dragged
+	// changes it many times a second, and a rebuild reads the ground anew).
+	if (!Engine::get_singleton()->is_editor_hint()) return;
+	join_wait++;
+	get_tree()->create_timer(0.4)->connect("timeout", callable_mp(this, &TerrainPath::follow_main_water));
+}
+
+void TerrainPath::follow_main_water() {
+	if (--join_wait > 0 || !is_inside_tree() || sim_active || sim_job || surface_mesh.is_null() || mesh_type != 2) return;
+	const TerrainPath *main = get_parent_river();
+	if (!main || main->water_drawn.is_null() || built_beside == (uint64_t)main->water_drawn->get_instance_id()) return;
+	// opened with the scene: only when they don't meet (saved by an older version)
+	const bool moved = built_beside != 0 ? std::fabs(join_gap - built_gap) > 0.02f : join_gap > 0.04f;
+	if (moved) rebuild_surface_mesh();
+}
+
+// The water mesh of a branch as it is drawn (core/river_join.h). Simulated together, both are one mesh already.
+Ref<ArrayMesh> TerrainPath::mesh_over_main(const Ref<ArrayMesh> &p_mesh) {
+	TerrainPath *main = mesh_type == 2 && !sim_active && p_mesh.is_valid() && p_mesh->get_surface_count() > 0 ? get_parent_river() : nullptr;
+	if (!main || main->water_drawn.is_null()) {
+		join_shown.unref();
+		join_over = join_of = 0;
+		return p_mesh;
+	}
+	const Ref<Material> mat = p_mesh->surface_get_material(0);
+	const uint64_t over = main->water_drawn->get_instance_id(), of = p_mesh->get_instance_id();
+	if (join_over == over && join_of == of) {
+		if (join_shown.is_null()) return p_mesh; // looked at before: it doesn't reach the main water
+		join_shown->surface_set_material(0, mat);
+		return join_shown;
+	}
+	join_over = over;
+	join_of = of;
+	join_shown.unref();
+	join_gap = 0.f;
+	const std::shared_ptr<const WaterGeometry> M = main->get_water_geometry();
+	const Array a = p_mesh->surface_get_arrays(0);
+	if (!M || a.size() < Mesh::ARRAY_MAX) return p_mesh;
+	const PackedVector3Array pos = a[Mesh::ARRAY_VERTEX], nrm = a[Mesh::ARRAY_NORMAL];
+	const PackedFloat32Array tan = a[Mesh::ARRAY_TANGENT], c0 = a[Mesh::ARRAY_CUSTOM0], c1 = a[Mesh::ARRAY_CUSTOM1];
+	const PackedVector2Array uv = a[Mesh::ARRAY_TEX_UV], uv2 = a[Mesh::ARRAY_TEX_UV2];
+	const PackedColorArray col = a[Mesh::ARRAY_COLOR];
+	const PackedInt32Array idx = a[Mesh::ARRAY_INDEX];
+	const int n = pos.size();
+	if (n < 3 || idx.size() < 3 || nrm.size() != n || tan.size() != n * 4 || c0.size() != n * 4 || c1.size() != n * 4 || uv.size() != n || uv2.size() != n || col.size() != n) return p_mesh;
+	std::vector<float> p((size_t)n * 3);
+	for (int i = 0; i < n; i++)
+		for (int k = 0; k < 3; k++) p[(size_t)i * 3 + k] = pos[i][k];
+	const AABB box = p_mesh->get_aabb().grow(20.f);
+	const sc::WaterSurface surface(M->pos, M->index, box.position.x, box.position.z, box.position.x + box.size.x, box.position.z + box.size.z);
+	if (surface.empty()) return p_mesh;
+	const std::vector<float> ws = widths_along(8); // at its mouth
+	const sc::RiverJoin J = sc::river_join(p, std::vector<int>(idx.ptr(), idx.ptr() + idx.size()), surface, ws.empty() ? width : (water_flow_direction == 1 ? ws.front() : ws.back()));
+	if (!J.any || J.index.empty()) return p_mesh;
+	join_gap = J.gap;
+	const int m = (int)J.verts.size();
+	PackedVector3Array pos2, nrm2;
+	PackedFloat32Array tan2, c02, c12;
+	PackedVector2Array uvb, uv2b;
+	PackedColorArray col2;
+	pos2.resize(m);
+	nrm2.resize(m);
+	uvb.resize(m);
+	uv2b.resize(m);
+	col2.resize(m);
+	tan2.resize(m * 4);
+	c02.resize(m * 4);
+	c12.resize(m * 4);
+	// the direction of a flow (x across, y along the river, as in UV2) in the world, and back
+	auto across = [](const float *p_tan) {
+		const Vector2 r(p_tan[0], p_tan[2]);
+		return r.length_squared() > 1e-8f ? r.normalized() : Vector2(1, 0);
+	};
+	const bool main_c1 = M->custom1.size() == M->custom0.size(), main_col = M->color.size() == M->normal.size();
+	for (int i = 0; i < m; i++) {
+		const sc::RiverJoin::Vert &v = J.verts[i];
+		Vector3 q, nn;
+		Vector2 t0, t1;
+		Color c(0, 0, 0, 0);
+		float t[4] = { 0, 0, 0, tan[v.v[0] * 4 + 3] }, f[4] = { 0, 0, 0, 0 }, g[4] = { 0, 0, 0, 0 };
+		for (int k = 0; k < 3; k++) {
+			const float w = v.w[k];
+			if (w == 0.f) continue;
+			const int o = v.v[k];
+			q += pos[o] * w;
+			nn += nrm[o] * w;
+			t0 += uv[o] * w;
+			t1 += uv2[o] * w;
+			c += col[o] * w;
+			for (int j = 0; j < 4; j++) {
+				if (j < 3) t[j] += tan[o * 4 + j] * w;
+				f[j] += c0[o * 4 + j] * w;
+				g[j] += c1[o * 4 + j] * w;
+			}
+		}
+		if (v.main.ok && (v.flat > 0.f || v.turn > 0.f)) {
+			Vector3 mn;
+			float mt[4] = { 0, 0, 0, 0 }, mf[4] = { 0, 0, 0, 0 }, mfoam = 0.f, ma = 0.f;
+			for (int k = 0; k < 3; k++) {
+				const int o = v.main.v[k];
+				const float w = v.main.w[k];
+				mn += M->normal[o] * w;
+				for (int j = 0; j < 4; j++) {
+					mt[j] += M->tangent[o * 4 + j] * w;
+					mf[j] += M->custom0[o * 4 + j] * w;
+				}
+				if (main_c1) mfoam += M->custom1[o * 4] * w;
+				if (main_col) ma += M->color[o].a * w;
+			}
+			nn += (mn - nn) * v.flat;
+			f[3] += (mf[3] - f[3]) * v.flat; // steepness
+			if (main_c1) g[0] += (mfoam - g[0]) * v.flat;
+			if (main_col) c.a += (ma - c.a) * v.flat;
+			// its current bends into the main river's
+			const Vector2 R = across(t), RM = across(mt), D(-R.y, R.x), DM(-RM.y, RM.x);
+			const Vector2 mine = Vector2(f[0], f[1]).normalized(), world = (RM * mf[0] + DM * mf[1]).normalized();
+			const Vector2 to(world.dot(R), world.dot(D));
+			Vector2 dir = mine + (to - mine) * v.turn;
+			if (dir.length() < 0.05f) dir = v.turn < 0.5f ? mine : to;
+			dir = dir.normalized();
+			f[0] = dir.x;
+			f[1] = dir.y;
+			if ((f[2] < 0.f) == (mf[2] < 0.f)) f[2] += (mf[2] - f[2]) * v.turn; // (m/s of a simulated river and a factor of the material's speed don't mix)
+		}
+		q.y = v.y;
+		c.r *= v.fade;
+		pos2.set(i, q);
+		nrm2.set(i, nn.length_squared() > 1e-8f ? nn.normalized() : Vector3(0, 1, 0));
+		uvb.set(i, t0);
+		uv2b.set(i, t1);
+		col2.set(i, c);
+		const Vector3 tn = Vector3(t[0], t[1], t[2]).normalized();
+		for (int j = 0; j < 4; j++) {
+			tan2.set(i * 4 + j, j < 3 ? tn[j] : t[3]);
+			c02.set(i * 4 + j, f[j]);
+			c12.set(i * 4 + j, g[j]);
+		}
+	}
+	PackedInt32Array ix;
+	ix.resize((int64_t)J.index.size());
+	for (size_t i = 0; i < J.index.size(); i++) ix.set((int64_t)i, J.index[i]);
+	Array b;
+	b.resize(Mesh::ARRAY_MAX);
+	b[Mesh::ARRAY_VERTEX] = pos2;
+	b[Mesh::ARRAY_NORMAL] = nrm2;
+	b[Mesh::ARRAY_TANGENT] = tan2;
+	b[Mesh::ARRAY_COLOR] = col2;
+	b[Mesh::ARRAY_TEX_UV] = uvb;
+	b[Mesh::ARRAY_TEX_UV2] = uv2b;
+	b[Mesh::ARRAY_CUSTOM0] = c02;
+	b[Mesh::ARRAY_CUSTOM1] = c12;
+	b[Mesh::ARRAY_INDEX] = ix;
+	join_shown.instantiate();
+	join_shown->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, b, TypedArray<Array>(), Dictionary(),
+			(int64_t)Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT | (int64_t)Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM1_SHIFT);
+	if (join_shown->get_surface_count() == 0) {
+		join_shown.unref();
+		return p_mesh;
+	}
+	join_shown->surface_set_material(0, mat);
+	return join_shown;
 }
 
 void TerrainPath::push_water_params() {
@@ -1906,12 +2118,26 @@ void TerrainPath::rebuild_surface_mesh() {
 		// A branch joins its main river without a simulation: near the junction its level eases into the main river's
 		// level there, and inside the main river's water it runs a few cm under the main surface (the main water,
 		// drawn over it and opaque where deep, hides it), so there is no edge, gap or step where they meet. Where its
-		// bed lies under the main level the main water backs up into it (backwater).
+		// bed lies under the main level the main water backs up into it (backwater). As it is drawn it then comes up to
+		// the main surface and fades out over it (mesh_over_main).
 		PackedVector3Array pcl;
 		std::vector<float> phw;
 		parent_channel(pcl, phw);
-		const TerrainPath *par = get_parent_river();
+		TerrainPath *par = get_parent_river();
+		built_beside = par && par->water_drawn.is_valid() ? (uint64_t)par->water_drawn->get_instance_id() : 0;
 		if (par && pcl.size() >= 2) {
+			// the main water as it is (it ponds behind the rises of its bed: often higher than its bed says)
+			const std::shared_ptr<const WaterGeometry> mw = par->get_water_geometry();
+			std::unique_ptr<sc::WaterSurface> surface;
+			std::vector<sc::WaterSurface::Sample> on_main(n);
+			if (mw) {
+				const Vector3 mouth = cl[n - 1];
+				surface = std::make_unique<sc::WaterSurface>(mw->pos, mw->index, mouth.x - 60.f, mouth.z - 60.f, mouth.x + 60.f, mouth.z + 60.f);
+				for (int i = n - 1; i >= 0 && !surface->empty(); i--) {
+					on_main[i] = surface->at(cl[i].x, cl[i].z, 2.f);
+					if (!on_main[i].ok || on_main[i].d <= 0.f) break; // up to where it leaves the main water
+				}
+			}
 			const std::vector<float> pdd = par->bed_offsets_along(pcl.size());
 			auto nearest = [&](float x, float z, float &r_d) {
 				int k = 0;
@@ -1943,9 +2169,11 @@ void TerrainPath::rebuild_surface_mesh() {
 			while (e > 0) {
 				float d;
 				nearest(cl[e].x, cl[e].z, d);
-				if (d >= reach) break;
+				if (on_main[n - 1].ok ? on_main[e].d <= 0.f : d >= reach) break;
 				e--;
 			}
+			if (on_main[e].ok) main_lvl = on_main[e].y;
+			else if (e + 1 < n && on_main[e + 1].ok) main_lvl = on_main[e + 1].y;
 			const float blend = std::max(6.f, 3.f * ws[e]);
 			const float own_e = lvl[e];
 			bool backwater = true;
@@ -1953,7 +2181,7 @@ void TerrainPath::rebuild_surface_mesh() {
 				if (i > e) { // inside the main water: just under it, a little deeper toward the middle
 					float d;
 					nearest(cl[i].x, cl[i].z, d);
-					lvl[i] = main_lvl - tuck - 0.045f * std::min(1.f, std::max(0.f, (reach - d) / 1.5f));
+					lvl[i] = (on_main[i].ok ? on_main[i].y : main_lvl) - tuck - 0.045f * std::min(1.f, std::max(0.f, (reach - d) / 1.5f));
 					continue;
 				}
 				const float t = (along[e] - along[i]) / blend;
@@ -2233,6 +2461,7 @@ void TerrainPath::rebuild_surface_mesh() {
 	m->surface_set_material(0, surface_material());
 	surface_mesh = m;
 	show_mesh();
+	built_gap = join_gap;
 	if (!preview_build) compute_bank_report(); // P6
 }
 
@@ -2474,6 +2703,10 @@ TerrainPath *TerrainPath::make_branch(const PackedVector3Array &p_points) const 
 		b->water_absorption = water_absorption;
 		b->water_scatter_color = water_scatter_color;
 		b->water_turbidity = water_turbidity;
+		// ... on the same bed and banks (the Paint section)
+		static const char *paint[] = { "center_textures", "side_textures", "shoulder_textures", "paint_strength", "shoulder_strength", "side_strength", "side_slope", "side_width", "side_noise",
+			"side_noise_scale", "side_height", "center_falloff", "edge_noise", "edge_noise_scale", "blend_noise", "mix_scale", "bank_wetness", "wet_band_height" };
+		for (const char *k : paint) b->set(k, get(k));
 		if (sim_discharge > 0.f) b->set_sim_discharge(std::max(0.05f, std::round(sim_discharge * 0.4f * 100.f) / 100.f));
 	} else { // a road's side road looks like it: every saved setting but its shape and what is made from it
 		static const char *own[] = { "script", "curve", "surface_mesh", "path_mesh_data", "width_curve", "stroke_offset", "strokes", "baked_bounds", "scatter_node" };

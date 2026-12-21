@@ -22,6 +22,7 @@
 #include "../src/core/texture_rules.h"
 #include "../src/core/path_mesh.h"
 #include "../src/core/lake.h"
+#include "../src/core/river_join.h"
 #include <array>
 #include <map>
 #include <chrono>
@@ -5052,6 +5053,84 @@ int main() {
 		}
 		printf("      lake mesh: %zu vertices, area %.1f, within %d, up %d\n", M.x.size(), area, within, up);
 		CHECK(within && up && area > 2800.0 && area < 2870.0, "lake: the surface fills the outline and only reaches past it in a river's channel");
+	}
+
+	printf("river branch over its main river\n");
+	{
+		// the main river: 9 m wide along z, falling 3 %, with a 0.2 m step at z = 1; the branch comes in from -x to its middle
+		auto level = [](float z) { return 10.f - 0.03f * z - (z > 1.f ? 0.2f * std::min(1.f, (z - 1.f) / 0.5f) : 0.f); };
+		auto strip = [](int rows, int segs, std::vector<int> &r_index) {
+			for (int i = 0; i < rows; i++)
+				for (int j = 0; j < segs; j++) {
+					const int a = i * (segs + 1) + j, b = a + segs + 1;
+					const int q[6] = { a, a + 1, b, a + 1, b + 1, b };
+					r_index.insert(r_index.end(), q, q + 6);
+				}
+		};
+		std::vector<float> mp, bp;
+		std::vector<int> mi, bi;
+		for (int i = 0; i <= 80; i++)
+			for (int j = 0; j <= 6; j++) {
+				const float z = -20.f + 0.5f * i;
+				mp.insert(mp.end(), { -4.5f + 1.5f * j, level(z), z });
+			}
+		strip(80, 6, mi);
+		const WaterSurface W(mp, mi, -40.f, -20.f, 10.f, 20.f);
+		const WaterSurface::Sample s0 = W.at(-3.5f, -4.f, 10.f), s1 = W.at(-6.5f, -4.f, 10.f), s2 = W.at(-30.f, 0.f, 10.f);
+		CHECK(s0.ok && std::fabs(s0.d - 1.f) < 1e-3f && std::fabs(s0.y - level(-4.f)) < 1e-3f && s1.ok && std::fabs(s1.d + 2.f) < 1e-3f && std::fabs(s1.y - level(-4.f)) < 1e-3f && !s2.ok, "branch: the main surface is found from above and beside it");
+		for (const float off : { -0.1f, 1.f }) { // 10 cm too low (backed up), 1 m higher (comes down to it)
+			bp.clear();
+			bi.clear();
+			for (int i = 0; i <= 30; i++)
+				for (int j = 0; j <= 6; j++) bp.insert(bp.end(), { -30.f + i, 10.f + off, 2.f - 4.f * j / 6.f });
+			strip(30, 6, bi);
+			const RiverJoin J = river_join(bp, bi, W, 4.f);
+			float under = 1e30f, at_mouth = 1.f, off_level = 0.f, crack = 0.f, far = 0.f, seen_mid = 1.f, turn_mid = 1.f, x_most = -1e30f;
+			std::map<std::pair<int, int>, float> ys;
+			std::vector<char> used(J.verts.size(), 0);
+			for (int i : J.index) used[i] = 1;
+			for (size_t i = 0; i < J.verts.size(); i++) {
+				const RiverJoin::Vert &v = J.verts[i];
+				float x = 0.f, z = 0.f;
+				for (int k = 0; k < 3; k++) x += bp[v.v[k] * 3] * v.w[k], z += bp[v.v[k] * 3 + 2] * v.w[k];
+				if (x < -20.f) far = std::max(far, std::max(std::fabs(v.y - 10.f - off), 1.f - v.fade));
+				if (x > -4.5f && used[i]) under = std::min(under, v.y - W.at(x, z, 5.f).y);
+				if (std::fabs(x + 4.5f) < 0.05f && std::fabs(z) < 1.f) at_mouth = std::min(at_mouth, v.fade);
+				if (x > -4.5f && v.fade < 0.7f && v.fade > 0.f && std::fabs(z) < 1.f) off_level = std::max(off_level, std::fabs(v.y - W.at(x, z, 5.f).y));
+				if (x > -0.05f && used[i]) x_most = std::max(x_most, v.fade);
+				if (std::fabs(x + 0.5f) < 0.05f && std::fabs(z) < 0.5f) seen_mid = std::min(seen_mid, v.fade), turn_mid = std::min(turn_mid, v.turn);
+				const auto it = ys.insert({ { (int)std::lround(x * 1000.f), (int)std::lround(z * 1000.f) }, v.y });
+				crack = std::max(crack, std::fabs(it.first->second - v.y));
+			}
+			printf("      branch %+.1f m: gap %.3f, least over %.4f, faded part off by %.3f, fade at the main edge %.2f, mid %.2f, turned %.2f, triangles %zu -> %zu\n", off, J.gap, under, off_level, at_mouth, seen_mid, turn_mid, bi.size() / 3, J.index.size() / 3);
+			CHECK(J.any && std::fabs(J.gap + off) < 0.25f && far < 1e-4f, "branch: it joins, and away from the main river nothing changes");
+			CHECK(under > 0.f && off_level < 0.1f, "branch: its water lies just over the main surface, slope and step included, where it fades");
+			CHECK(at_mouth > 0.95f && x_most < 0.02f && seen_mid < 0.3f && turn_mid > 0.9f, "branch: whole where it covers the main water's edge, gone at its own end, its current turned by then");
+			CHECK(crack < 1e-5f, "branch: no cracks between the split triangles");
+		}
+		{ // a fold of the main surface (rows crossing in a bend) between the branch's vertices
+			std::vector<float> fp = mp;
+			std::vector<int> fi = mi;
+			const int at = (int)fp.size() / 3;
+			fp.insert(fp.end(), { -2.31f, 10.07f, -0.13f, -2.05f, 10.07f, -0.11f, -2.2f, 10.07f, 0.12f });
+			fi.insert(fi.end(), { at, at + 1, at + 2 });
+			const WaterSurface F(fp, fi, -40.f, -20.f, 10.f, 20.f);
+			const RiverJoin J = river_join(bp, bi, F, 4.f);
+			float least = 1e30f;
+			for (size_t t = 0; t + 2 < J.index.size(); t += 3) {
+				float x = 0.f, y = 0.f, z = 0.f, m;
+				for (int c = 0; c < 3; c++) {
+					const RiverJoin::Vert &v = J.verts[J.index[t + c]];
+					y += v.y / 3.f;
+					for (int k = 0; k < 3; k++) x += bp[v.v[k] * 3] * v.w[k] / 3.f, z += bp[v.v[k] * 3 + 2] * v.w[k] / 3.f;
+				}
+				if (x > -4.f && F.top(x, z, m)) least = std::min(least, y - m);
+			}
+			printf("      fold: least over the main surface %.4f m\n", least);
+			CHECK(least > 0.f, "branch: a fold in the main surface doesn't show through it");
+		}
+		const RiverJoin none = river_join({ -30, 0, 0, -29, 0, 0, -30, 0, 1 }, { 0, 1, 2 }, W, 4.f);
+		CHECK(!none.any, "branch: water that doesn't reach the main river is left alone");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

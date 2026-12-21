@@ -117,7 +117,7 @@
 			<return type="TerrainPath" />
 			<param index="0" name="near" type="Vector3" />
 			<description>
-				Adds a branch (a tributary) under this river, ending on it near [param near] (world). One undo step. A river and its branches are one network: their channels merge where they meet, they are simulated together, and the simulated water is one mesh drawn by the main river. Without a simulation the branch still joins cleanly: its bed eases onto the main bed over its last stretch, and its water eases into the main river's level and runs just under the main surface where they overlap.
+				Adds a branch (a tributary) under this river, ending on it near [param near] (world). One undo step. A river and its branches are one network: their channels merge where they meet, they are simulated together, and the simulated water is one mesh drawn by the main river. Without a simulation the branch still joins cleanly: its bed eases onto the main bed over its last stretch, its water comes to the main river's surface and fades out over it (as a river does in a lake), and its current turns into the main river's. A new river branch takes the main river's bed and bank textures and its other Paint settings.
 			</description>
 		</method>
 	</methods>

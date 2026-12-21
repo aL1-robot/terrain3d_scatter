@@ -334,6 +334,28 @@ private:
 	uint64_t lake_shown_key = 0;
 	Ref<ArrayMesh> mesh_over_lakes(const Ref<ArrayMesh> &p_mesh);
 	std::vector<TerrainArea *> lakes_near() const;
+	// Branches that aren't simulated with their main river (core/river_join.h): their water comes to the main water's
+	// surface and fades out over it.
+	struct WaterGeometry { // a drawn water mesh's arrays
+		std::vector<float> pos;
+		std::vector<int> index;
+		PackedVector3Array normal;
+		PackedFloat32Array tangent, custom0, custom1;
+		PackedColorArray color;
+	};
+	Ref<ArrayMesh> water_drawn; // what is drawn of this river's water (null: nothing)
+	uint64_t water_drawn_told = 0; // ... as its branches know it
+	std::shared_ptr<const WaterGeometry> water_geometry; // of water_drawn, read when a branch needs it
+	Ref<ArrayMesh> join_shown; // this branch's mesh over its main river (not saved)
+	uint64_t join_over = 0, join_of = 0; // the two meshes it was made from
+	uint64_t built_beside = 0; // the main river's mesh surface_mesh was built to meet
+	float join_gap = 0.f; // m its own surface lies under the main one where they meet
+	float built_gap = 0.f; // ... when surface_mesh was built
+	int join_wait = 0; // changes of the main water not yet followed
+	std::shared_ptr<const WaterGeometry> get_water_geometry();
+	Ref<ArrayMesh> mesh_over_main(const Ref<ArrayMesh> &p_mesh);
+	void main_water_changed();
+	void follow_main_water();
 	Ref<Material> default_material[3];
 	void ensure_mesh_node();
 	bool preview_build = false; // P6: a quick mesh while dragging (no carve yet): water from the uncarved ground
