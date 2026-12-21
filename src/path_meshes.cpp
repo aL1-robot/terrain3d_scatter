@@ -13,6 +13,7 @@
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/importer_mesh.hpp>
+#include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/packed_scene.hpp>
 #include <godot_cpp/classes/physics_server3d.hpp>
@@ -97,11 +98,13 @@ void PathMeshSlot::set(const Ref<Resource> &v, const Callable &p_on_changed) {
 	mesh = v;
 	if (mesh.is_valid()) mesh->connect("changed", p_on_changed);
 	source.reset();
+	quick.reset();
 }
 
 bool PathMeshSlot::changed() {
 	if (reading) return false; // a BoxMesh says so when it is first read: nothing changed
 	source.reset();
+	quick.reset();
 	return true;
 }
 
@@ -186,6 +189,64 @@ std::shared_ptr<const PathMeshSource> PathMeshSlot::get_source() {
 	S->content = h.h;
 	source = S;
 	return source;
+}
+
+// The same mesh from the coarser of its LODs (its size stays: the row is laid out by it). Made once per mesh.
+std::shared_ptr<const PathMeshSource> PathMeshSlot::get_quick_source() {
+	if (quick || !get_source()) return quick;
+	const size_t WANTED = 200; // triangles per surface
+	auto Q = std::make_shared<PathMeshSource>(*source);
+	Q->vertices = 0;
+	for (PathMeshSource::Surface &sf : Q->surfaces) {
+		sc::bent::Surf &s = sf.s;
+		const int vc = s.count();
+		if (s.idx.size() / 3 > WANTED) {
+			Array a;
+			a.resize(Mesh::ARRAY_MAX);
+			PackedVector3Array v, n;
+			v.resize(vc);
+			for (int i = 0; i < vc; i++) v.set(i, Vector3(s.pos[(size_t)i * 3], s.pos[(size_t)i * 3 + 1], s.pos[(size_t)i * 3 + 2]));
+			a[Mesh::ARRAY_VERTEX] = v;
+			if (!s.nrm.empty()) {
+				n.resize(vc);
+				for (int i = 0; i < vc; i++) n.set(i, Vector3(s.nrm[(size_t)i * 3], s.nrm[(size_t)i * 3 + 1], s.nrm[(size_t)i * 3 + 2]));
+				a[Mesh::ARRAY_NORMAL] = n;
+			}
+			PackedInt32Array ix;
+			ix.resize((int64_t)s.idx.size());
+			std::memcpy(ix.ptrw(), s.idx.data(), s.idx.size() * sizeof(int));
+			a[Mesh::ARRAY_INDEX] = ix;
+			Ref<ImporterMesh> im;
+			im.instantiate();
+			im->add_surface(Mesh::PRIMITIVE_TRIANGLES, a);
+			im->generate_lods(25.f, 60.f, Array());
+			PackedInt32Array lod; // the finest that is small enough, or the coarsest there is
+			for (int k = 0; k < im->get_surface_lod_count(0) && (lod.is_empty() || (size_t)lod.size() / 3 > WANTED); k++) lod = im->get_surface_lod_indices(0, k);
+			if (!lod.is_empty()) { // only the vertices it uses
+				sc::bent::Surf o;
+				o.stride = s.stride;
+				std::vector<int> to((size_t)vc, -1);
+				auto copy = [](const std::vector<float> &p_from, std::vector<float> &p_to, int p_at, int p_stride) {
+					if (!p_from.empty()) p_to.insert(p_to.end(), p_from.begin() + (size_t)p_at * p_stride, p_from.begin() + (size_t)(p_at + 1) * p_stride);
+				};
+				for (int64_t i = 0; i < lod.size(); i++) {
+					const int from = lod[i];
+					if (to[(size_t)from] < 0) {
+						to[(size_t)from] = o.count();
+						copy(s.pos, o.pos, from, 3);
+						copy(s.nrm, o.nrm, from, 3);
+						copy(s.tan, o.tan, from, 4);
+						copy(s.extra, o.extra, from, s.stride);
+					}
+					o.idx.push_back(to[(size_t)from]);
+				}
+				s = std::move(o);
+			}
+		}
+		Q->vertices += s.count();
+	}
+	quick = Q;
+	return quick;
 }
 
 // ---- a piece
@@ -527,12 +588,31 @@ bool TerrainPath::opens_at_crossings() const {
 	return false;
 }
 
-// Built once at the end of the frame, however many settings changed. No re-scatter: they don't touch the terrain.
+// Built once in the next frame, however many settings changed. No re-scatter: they don't touch the terrain.
 void TerrainPath::queue_path_meshes() {
 	if (path_meshes_queued || !is_inside_tree() || !is_node_ready() || !Engine::get_singleton()->is_editor_hint()) return;
 	path_meshes_queued = true;
 	update_gizmos(); // shows_edges() may have changed
-	call_deferred("rebuild_path_meshes");
+}
+
+// While the path or one of its meshes' settings is dragged: the finished meshes when they are cheap to build, a quick
+// version when not. tick_path_meshes puts the finished ones in its place once the changes stop.
+void TerrainPath::update_moving_path_meshes() {
+	if (path_mesh_full_ms >= 0.0 && path_mesh_full_ms < 12.0) rebuild_path_meshes();
+	else preview_path_meshes();
+}
+
+void TerrainPath::tick_path_meshes() {
+	if (!path_meshes_queued && !path_mesh_quick) return;
+	const uint64_t now = Time::get_singleton()->get_ticks_usec();
+	if (path_meshes_queued) { // at most a quarter of the time, so a dragged slider stays smooth
+		if (now - path_mesh_built_usec >= (uint64_t)(path_mesh_ms * 3000.0)) update_moving_path_meshes();
+		return;
+	}
+	if (now - path_mesh_built_usec < 400000 || Input::get_singleton()->is_mouse_button_pressed(MOUSE_BUTTON_LEFT)) return;
+	const TerrainScatter *ts = get_scatter();
+	if (ts && ts->is_busy()) return; // the ground under them is being written
+	rebuild_path_meshes();
 }
 
 void TerrainPath::set_path_mesh_data(const Ref<ScatterPathMeshData> &v) {
@@ -622,9 +702,9 @@ void TerrainPath::show_path_meshes() {
 
 void TerrainPath::preview_path_meshes() {
 	if (path_meshes.is_empty() || !get_enabled()) return;
-	preview_build = true;
+	quick_path_meshes = true;
 	rebuild_path_meshes();
-	preview_build = false;
+	quick_path_meshes = false;
 }
 
 // What the worker threads share while the meshes are built: every part (about 32 m of one rule on one side) is bent on its own.
@@ -770,6 +850,7 @@ void TerrainPath::rebuild_path_meshes() {
 		bool fixed; // Keep its shape: not even made longer
 		float over; // m of its end under the next piece
 		std::shared_ptr<const PathMeshSource> src;
+		PathMeshSlot *slot;
 	};
 	std::vector<std::unique_ptr<std::vector<Source>>> rule_sources;
 	struct Strip { // one rule on one side
@@ -842,7 +923,7 @@ void TerrainPath::rebuild_path_meshes() {
 				UtilityFunctions::push_warning(String("TerrainPath '") + String(get_name()) + "': the mesh '" + p_slot.label() + "' in path_meshes[" + String::num_int64(i) + "] is flat along its length axis; choose another length_axis.");
 				return;
 			}
-			sources->push_back({ p_id, p_role, p_repeat, p_keep, along_z, p_length, p_fixed, std::max(0.f, p_over), src });
+			sources->push_back({ p_id, p_role, p_repeat, p_keep, along_z, p_length, p_fixed, std::max(0.f, p_over), src, &p_slot });
 		};
 		const Array pcs = r->get_pieces();
 		if (!r->has_piece(ScatterPathPiece::ROLE_MIDDLE)) add_source(0, r->slot, ScatterPathPiece::ROLE_MIDDLE, 1, false, r->get_length_axis(), r->get_piece_length(), false, r->get_overlap());
@@ -951,13 +1032,16 @@ void TerrainPath::rebuild_path_meshes() {
 		rule_sources.push_back(std::move(sources));
 	}
 	const int64_t sig = (int64_t)h.h;
-	if (path_mesh_data.is_valid() && path_mesh_data->get_signature() == sig) {
+	const bool same = path_mesh_data.is_valid() && path_mesh_data->get_signature() == sig;
+	if (same || (quick_path_meshes && path_mesh_quick == sig && path_mesh_data.is_valid())) {
+		if (same) path_mesh_quick = 0;
+		else path_mesh_built_usec = Time::get_singleton()->get_ticks_usec(); // (still being changed)
 		show_path_meshes(); // (a material, shadows, ... may have changed)
 		return;
 	}
 
 	PathMeshJob job;
-	job.lods = !preview_build;
+	job.lods = !quick_path_meshes;
 	int pieces = 0;
 	for (Strip &S : strips) {
 		const float scale = std::max(0.01f, S.r->get_mesh_scale());
@@ -1038,6 +1122,7 @@ void TerrainPath::rebuild_path_meshes() {
 					" pieces with " + String::num_int64((int64_t)(vertices / 1e6)) + " million vertices: too many, so it is not built. Use simpler meshes or longer pieces.");
 			continue;
 		}
+		const bool simple = quick_path_meshes && vertices > 40000.0;
 		const std::vector<double> ground_at = arc(S.line);
 		const double ratio = ground_at.back() / total; // the reduced line is a hair shorter
 		auto height_at = [&](double p_s) {
@@ -1070,7 +1155,7 @@ void TerrainPath::rebuild_path_meshes() {
 			m.piece.scale = scale;
 			m.piece.lift = S.r->get_height_offset();
 			m.piece.level = level;
-			for (const PathMeshSource::Surface &f : o.src->surfaces) { // in the piece's axes: x along, z to the right
+			for (const PathMeshSource::Surface &f : (simple ? o.slot->get_quick_source() : o.src)->surfaces) { // in the piece's axes: x along, z to the right
 				PathMeshSource::Surface t = f;
 				t.index = o.id * ScatterPathMesh::SOURCE_STEP + std::min(f.index, ScatterPathMesh::SOURCE_STEP - 1);
 				if (o.along_z) { // a quarter turn: z becomes along, -x right
@@ -1129,18 +1214,24 @@ void TerrainPath::rebuild_path_meshes() {
 	else {
 		path_mesh_data.instantiate();
 		path_mesh_data->set_chunks(chunks);
-		path_mesh_data->set_signature(preview_build ? 0 : sig); // a preview has no LODs: built again when the drag is done
+		path_mesh_data->set_signature(quick_path_meshes ? 0 : sig); // the quick ones are built again when the drag is done
 	}
 	show_path_meshes();
+	path_mesh_built_usec = Time::get_singleton()->get_ticks_usec();
+	path_mesh_ms = (path_mesh_built_usec - t0) / 1000.0;
+	path_mesh_quick = quick_path_meshes && !chunks.is_empty() ? sig : 0;
+	if (!quick_path_meshes) path_mesh_full_ms = path_mesh_ms;
 	path_mesh_stats = Dictionary();
+	path_mesh_stats["quick"] = path_mesh_quick != 0;
 	path_mesh_stats["pieces"] = pieces;
 	path_mesh_stats["parts"] = chunks.size();
 	path_mesh_stats["triangles"] = triangles;
-	path_mesh_stats["build_ms"] = (Time::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+	path_mesh_stats["build_ms"] = path_mesh_ms;
 }
 
 // Before the scene is saved: like write_mesh_file, into a file of its own next to the surface mesh's.
 void TerrainPath::write_path_mesh_file() {
+	if (path_meshes_queued || path_mesh_quick) rebuild_path_meshes(); // saved in the middle of a drag: the finished ones
 	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
 	if (!ts || ts->is_read_only() || ts->get_data_dir().is_empty()) return;
 	auto file = [&]() { return get_area_uid().is_empty() ? String() : ts->get_path_mesh_path(String("bent_") + get_area_uid()); };

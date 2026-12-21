@@ -1001,6 +1001,7 @@ void TerrainPath::_notification(int p_what) {
 	}
 	if (p_what == NOTIFICATION_INTERNAL_PROCESS) {
 		river_live::tick(this, get_process_delta_time());
+		tick_path_meshes();
 		// sound: water meshes, in a running game (and in the editor when asked), while shown
 		const bool audible = mesh_type == 2 && get_enabled() && is_visible_in_tree() && (!Engine::get_singleton()->is_editor_hint() || sound_in_editor);
 		if (audible || sound) ensure_sound()->tick(get_process_delta_time(), audible);

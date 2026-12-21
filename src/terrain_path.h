@@ -321,6 +321,11 @@ private:
 	struct PathMeshJob *path_mesh_job = nullptr; // while it is built
 	void run_path_mesh_part(int p_index); // (worker threads)
 	void queue_path_meshes();
+	bool quick_path_meshes = false; // rebuild_path_meshes makes the quick version (preview_path_meshes)
+	int64_t path_mesh_quick = 0; // what the shown quick version was built from (0 = the finished ones are shown)
+	uint64_t path_mesh_built_usec = 0;
+	double path_mesh_ms = 0.0, path_mesh_full_ms = -1.0; // what the last build took, and the last finished one (-1 = none yet)
+	void tick_path_meshes();
 	void free_path_meshes();
 	void show_path_meshes();
 	void update_path_mesh_visibility();
@@ -672,6 +677,8 @@ public:
 	void set_path_mesh_data(const Ref<ScatterPathMeshData> &v);
 	Ref<ScatterPathMeshData> get_path_mesh_data() const { return path_mesh_data; }
 	void rebuild_path_meshes();
+	void update_moving_path_meshes();
+	void queue_moving_path_meshes() { queue_path_meshes(); } // the path changed and no run follows
 	void preview_path_meshes(); // quick, without LODs, while the path is being dragged
 	bool shows_edges() const; // the editor draws the lines of the path's width
 	// Crossings (ScatterPathMesh.crossings): a road or river makes openings in the meshes of the paths it crosses

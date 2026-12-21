@@ -184,7 +184,8 @@ private:
 	// B3: pause + low-density preview while a value is being dragged.
 	bool paused = false; // pause_updates: changes are remembered (dirty) but nothing is re-scattered until unpaused
 	bool preview_while_dragging = true;
-	bool area_preview_while_dragging = false; // areas and paths: re-scattered while moved or resized (paint areas copy the whole terrain each run)
+	bool area_preview_while_dragging = false; // re-scattered while moved or resized (paint areas copy the whole terrain each run)
+	bool path_preview_while_dragging = true; // the same for paths and their sliders
 	float preview_density = 0.25f; // fraction of the normal density used for previews
 	float preview_settle_seconds = 0.6f; // quiet time after the last change before the full-density pass
 	bool use_preview = false; // the next batches are generated at preview density
@@ -537,6 +538,9 @@ private:
 		std::vector<uint64_t> keys;
 		std::vector<std::shared_ptr<std::vector<uint16_t>>> words;
 		std::vector<std::shared_ptr<std::vector<uint8_t>>> masks;
+		bool resume = false; // snap is complete but for this: carry on with it instead of building it again
+		uint64_t serial = 0; // ... as long as nothing else was queued
+		bool preview = false;
 	};
 	std::unique_ptr<GroundJob> ground_job;
 	int ground_retries = 0;
@@ -550,6 +554,14 @@ private:
 	float last_dirty_margin = -1.f; // the last snapshot's dirty_margin (-1 = none yet)
 	std::set<uint64_t> mesh_paths; // paths whose meshes are rebuilt without a run, once their changes stop
 	float mesh_paths_timer = 0.f;
+	// Paths being dragged with path_preview_while_dragging. Their runs only bring their own meshes up to date; the other
+	// paths' and the lakes' wait until it is over (meshes_due).
+	std::set<uint64_t> moving_paths;
+	uint64_t moving_usec = 0; // their last change
+	double moving_mesh_ms = 0.0; // what their meshes took in the last run
+	bool meshes_due = false;
+	bool paths_moving() const;
+	void update_meshes(); // of the paths and lakes, from the ground as it is now
 	void sculpt_region_colors(Snapshot &r_snap, Object *p_data, int p_rx, int p_rz);
 	enum LiveState { LIVE_READY, LIVE_OUTSIDE, LIVE_WAIT };
 	bool sculpt_live_window(TerrainArea *p_area, const sc::SculptRect &p_rect, bool p_busy);
@@ -602,6 +614,7 @@ private:
 	void on_maps_edited(const AABB &p_area);
 	// p_async: may return null with ground_job running (call again when it is done) instead of blocking for long
 	std::shared_ptr<Snapshot> build_snapshot(bool p_with_terrain, bool p_async = false);
+	bool finish_snapshot(const std::shared_ptr<Snapshot> &p_snap, Object *p_terrain, bool p_with_terrain, bool p_async);
 	// D3: path fields for the layers, and this node's path carve / paint carved into the snapshot's heights
 	void build_paths(Snapshot &r_snap, const std::vector<TerrainPath *> &p_own);
 	// What the paths and lakes made of each cell in the last snapshot, and what that was worked out from: a cell whose
@@ -855,6 +868,9 @@ public:
 	bool get_preview_while_dragging() const { return preview_while_dragging; }
 	void set_area_preview_while_dragging(bool v) { area_preview_while_dragging = v; }
 	bool get_area_preview_while_dragging() const { return area_preview_while_dragging; }
+	void set_path_preview_while_dragging(bool v) { path_preview_while_dragging = v; }
+	bool get_path_preview_while_dragging() const { return path_preview_while_dragging; }
+	bool paths_update_live() const { return path_preview_while_dragging && auto_update && !paused; }
 	void set_preview_density(float v) { preview_density = v < 0.02f ? 0.02f : (v > 1.f ? 1.f : v); }
 	float get_preview_density() const { return preview_density; }
 	void set_preview_settle_seconds(float v) { preview_settle_seconds = v < 0.1f ? 0.1f : v; }

@@ -17,6 +17,7 @@
 
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/geometry2d.hpp>
@@ -1420,10 +1421,16 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 	TerrainPath *pth = Object::cast_to<TerrainPath>(v);
 	const auto rec = volume_records.find(v->get_instance_id());
 	if (pth && rec != volume_records.end() && pth->changes_ground()) rec->second.ground = true;
-	if (pth && pth->has_path_meshes() && (!auto_update || paused)) { // no run follows: its meshes are rebuilt on their own
+	const bool live = pth && path_preview_while_dragging && Engine::get_singleton()->is_editor_hint();
+	auto queue_meshes = [&]() { // no run follows: its meshes are rebuilt on their own
+		if (live) {
+			pth->queue_moving_path_meshes();
+			return;
+		}
 		mesh_paths.insert(v->get_instance_id());
 		mesh_paths_timer = debounce_seconds;
-	}
+	};
+	if (pth && pth->has_path_meshes() && (!auto_update || paused)) queue_meshes();
 	if (pth) {
 		const AABB now = pth->get_bounds(), was = pth->get_baked_bounds();
 		queue_crossed_meshes(pth, was.size == Vector3() ? now : now.size == Vector3() ? was : now.merge(was), !auto_update || paused);
@@ -1452,10 +1459,7 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 	// a path that leaves the terrain alone, now and when it was last redone, with no plants around: nothing to scatter
 	const bool ground = !pth || rec == volume_records.end() || rec->second.ground;
 	if (pth && !ground && rules == 0 && (all.size == Vector3() || !path_needs_run(pth, all))) {
-		if (pth->has_path_meshes()) {
-			mesh_paths.insert(v->get_instance_id());
-			mesh_paths_timer = debounce_seconds;
-		}
+		if (pth->has_path_meshes()) queue_meshes();
 		v->set_baked_bounds(nb);
 		return;
 	}
@@ -1475,11 +1479,17 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 		if (rit != volume_records.end()) rit->second.mode = v->get_mode();
 	}
 	if (ground) mark_dependents(all, v); // E1 (before the timer: marking shortens it, and a drag would start runs)
-	// An area or path is not redone while it is moved or resized unless asked (area_preview_while_dragging): it is redone
+	// A path is redone about 6 times a second while it is dragged (less often when its own meshes are slow to build).
+	// An area is not redone while it is moved or resized unless asked (area_preview_while_dragging): it is redone
 	// once the changes stop for debounce_seconds, so the drag stays smooth. A paint area's run starts from a copy of the
 	// whole terrain (heights, paint, every path carved again), about 330 ms on a 126-region terrain. With it on, a dragged
 	// area keeps updating (throttled, at preview density with preview_while_dragging).
-	if (!area_preview_while_dragging) dirty_timer = debounce_seconds;
+	if (live) {
+		moving_paths.insert(v->get_instance_id());
+		moving_usec = last_change_usec;
+		const float wait = std::max(SETTINGS_THROTTLE_SEC, (float)moving_mesh_ms * 0.003f);
+		dirty_timer = was_empty ? wait : std::min(dirty_timer, wait);
+	} else if (!area_preview_while_dragging) dirty_timer = debounce_seconds;
 	else if (preview_while_dragging) dirty_timer = was_empty ? SETTINGS_THROTTLE_SEC : std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
 	else dirty_timer = debounce_seconds;
 	if ((rules & 4) && !(rules & 2)) dirty_other_nodes(cells_of(all), "a path's layer rules changed"); // rules for later nodes' layers
@@ -2283,8 +2293,6 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 			for (int cx = (int)std::floor((*bx.first - L.outer()) / cs); cx <= (int)std::floor((*bx.second + L.outer()) / cs); cx++) cells.insert({ cx, cz });
 	}
 	const int per = r_snap.region_size / n;
-	std::vector<sc::PathHit> tmp;
-	sc::TerrainView::Cursor cur;
 	const bool sides = own->any_side(); // Phase 4: the slope of the carved ground is only needed for side textures
 	// A cell's key: the paths that reach it, the lakes, the protect areas and the ground it starts from. With side textures
 	// the pixels around the cell count too: the ground of all the cells around it, and the carve of those done before it.
@@ -2339,7 +2347,6 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 	auto use = [&](const std::pair<int, int> &c, int rx, int rz, const std::shared_ptr<const Snapshot::PathCell> &pc) {
 		if (!pc) return;
 		if (float *h = pc->moved ? r_snap.height_rw(rx, rz) : nullptr) {
-			cur = sc::TerrainView::Cursor();
 			const int ox = (c.first - rx * per) * n, oz = (c.second - rz * per) * n;
 			for (int j = 0; j < n; j++)
 				for (int i = 0; i < n; i++) {
@@ -2349,6 +2356,17 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 		}
 		r_snap.path_cells[c] = pc;
 	};
+	// The cells that changed, on all cores: first the carve of each, then what needs the ground around it.
+	const int m = n + 2;
+	struct NewCell {
+		std::pair<int, int> c;
+		Snapshot::PathCell pc;
+		std::vector<float> carved; // the carved ground over the cell and a pixel around it: the sides are painted by its slope (Phase 4)
+		PathCellKept *kept = nullptr;
+		bool any = false;
+	};
+	std::vector<NewCell> fresh;
+	std::map<std::pair<int, int>, size_t> fresh_at;
 	for (const auto &c : cells) {
 		const int rx = sc::TerrainView::floor_div(c.first, per), rz = sc::TerrainView::floor_div(c.second, per);
 		if (!r_snap.terrain.regions.count(sc::TerrainView::key(rx, rz))) continue; // no region here
@@ -2357,25 +2375,36 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 		const auto was = path_cells_kept.find(c);
 		if (was != path_cells_kept.end() && was->second.key == keep_it.key) {
 			keep_it.cell = was->second.cell;
-			use(c, rx, rz, keep_it.cell);
 			continue;
 		}
-		Snapshot::PathCell pc;
-		pc.delta.assign(sc::DeltaStore::PIXELS, 0.f);
-		pc.tex.assign(sc::DeltaStore::PIXELS, -1);
-		pc.blend.assign(sc::DeltaStore::PIXELS, 0.f);
-		pc.base.assign(sc::DeltaStore::PIXELS, -1);
-		bool any = false, moved = false;
-		// the carved ground over the cell and a pixel around it: the sides are painted by its slope (Phase 4)
-		const int m = n + 2;
-		std::vector<float> carved((size_t)m * m, NAN);
+		fresh_at[c] = fresh.size();
+		fresh.emplace_back();
+		fresh.back().c = c;
+		fresh.back().kept = &keep_it;
+	}
+	// Nothing is carved into the snapshot before all are done. A cell done before this one (their order) counts as carved.
+	auto carve_pixels = [&](NewCell &r_cell, bool p_inner) {
+		std::vector<sc::PathHit> tmp;
+		sc::TerrainView::Cursor cur;
+		const std::pair<int, int> &c = r_cell.c;
+		Snapshot::PathCell &pc = r_cell.pc;
+		std::vector<float> &carved = r_cell.carved;
 		for (int j = -1; j <= n; j++)
 			for (int i = -1; i <= n; i++) {
 				const bool inner = i >= 0 && j >= 0 && i < n && j < n;
-				if (!inner && !sides) continue;
+				if (inner != p_inner) continue;
 				const int vx = c.first * n + i, vz = c.second * n + j;
 				float base;
 				if (!r_snap.terrain.vertex_height(vx, vz, base, cur)) continue;
+				if (!inner) {
+					const std::pair<int, int> o(c.first + (i < 0 ? -1 : i >= n ? 1 : 0), c.second + (j < 0 ? -1 : j >= n ? 1 : 0));
+					if (o < c) {
+						const auto f = fresh_at.find(o);
+						const auto k = f == fresh_at.end() ? kept.find(o) : kept.end();
+						const Snapshot::PathCell *oc = f != fresh_at.end() ? &fresh[f->second].pc : k != kept.end() ? k->second.cell.get() : nullptr;
+						if (oc) base += oc->delta[(size_t)(vz - o.second * n) * n + (vx - o.first * n)];
+					}
+				}
 				const float x = vx * vs, z = vz * vs;
 				const float keep = r_snap.protect.empty() ? 1.f : 1.f - r_snap.ground_scene_protect_factor(x, z);
 				const float cut = own->carve(x, z, base, tmp) * keep;
@@ -2384,6 +2413,24 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 				carved[(size_t)(j + 1) * m + i + 1] = base + dl;
 				if (inner) pc.delta[j * n + i] = dl;
 			}
+	};
+	scatter_parallel((int)fresh.size(), [&](int p_i) {
+		NewCell &f = fresh[p_i];
+		f.pc.delta.assign(sc::DeltaStore::PIXELS, 0.f);
+		f.pc.tex.assign(sc::DeltaStore::PIXELS, -1);
+		f.pc.blend.assign(sc::DeltaStore::PIXELS, 0.f);
+		f.pc.base.assign(sc::DeltaStore::PIXELS, -1);
+		f.carved.assign((size_t)m * m, NAN);
+		carve_pixels(f, true);
+	});
+	scatter_parallel((int)fresh.size(), [&](int p_i) {
+		NewCell &f = fresh[p_i];
+		if (sides) carve_pixels(f, false);
+		const std::pair<int, int> &c = f.c;
+		Snapshot::PathCell &pc = f.pc;
+		const std::vector<float> &carved = f.carved;
+		std::vector<sc::PathHit> tmp;
+		bool any = false, moved = false;
 		auto slope_at = [&](int i, int j) { // degrees, central differences (one-sided at a hole)
 			const float c0 = carved[(size_t)(j + 1) * m + i + 1];
 			auto h = [&](int ii, int jj) { const float v = carved[(size_t)(jj + 1) * m + ii + 1]; return std::isnan(v) ? c0 : v; };
@@ -2427,11 +2474,12 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 				moved = moved || pc.delta[k] != 0.f;
 				any = any || pc.delta[k] != 0.f || pc.tex[k] >= 0;
 			}
-		if (!any) continue;
 		pc.moved = moved;
-		keep_it.cell = std::make_shared<const Snapshot::PathCell>(std::move(pc));
-		use(c, rx, rz, keep_it.cell);
-	}
+		f.any = any;
+	});
+	for (NewCell &f : fresh) // (not before: the cells around it read it)
+		if (f.any) f.kept->cell = std::make_shared<const Snapshot::PathCell>(std::move(f.pc));
+	for (const auto &kv : kept) use(kv.first, sc::TerrainView::floor_div(kv.first.first, per), sc::TerrainView::floor_div(kv.first.second, per), kv.second.cell);
 	path_cells_kept.swap(kept);
 }
 
@@ -2640,13 +2688,6 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		std::vector<TerrainArea *> sculpts; // E1
 		if (terrain_changes_seen()) sculpts = find_sculpts();
 		snap->own_sculpt = !sculpts.empty();
-		// texture overrides: the layers' texture filters see the rule textures like your own painting (only worked into
-		// the snapshot's copy of the control map when a layer has a texture filter)
-		const bool rules = rules_active();
-		bool rules_to_layers = false;
-		if (rules)
-			for (const auto &vs : snap->volumes)
-				for (const sc::LayerParams &L : vs->scene.layers) rules_to_layers = rules_to_layers || !L.allowed_tex.empty() || !L.forbidden_tex.empty();
 		refresh_ground(data, snap->region_size, subtract, unpaint);
 		use_ground(*snap, false);
 		std::vector<SculptDesc> before, after;
@@ -2661,9 +2702,22 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 			for (const SculptDesc &d : after)
 				if (TerrainArea *v = Object::cast_to<TerrainArea>(UtilityFunctions::instance_from_id((int64_t)d.area_id))) v->sculpt_cache = d.cache;
 		}
+	}
+	return finish_snapshot(snap, terrain, p_with_terrain, p_async) ? snap : nullptr;
+}
+
+// The rest of build_snapshot, once the ground is as it ends up. False: the texture overrides are being worked out in the
+// background; when they are done this is called again (GroundJob::resume), or the snapshot is built again.
+bool TerrainScatter::finish_snapshot(const std::shared_ptr<Snapshot> &snap, Object *terrain, bool p_with_terrain, bool p_async) {
+	if (p_with_terrain && !stream_build) {
 		snap->hash_regions();
-		if (rules) {
-			if (!build_rule_words(snap, terrain, rule_regions, p_async)) return nullptr; // on the ground as it ends up (paths and sculpt areas carved in)
+		if (rules_active()) {
+			// the layers' texture filters see the rule textures like your own painting (only worked into the snapshot's copy
+			// of the control map when a layer has a texture filter)
+			bool rules_to_layers = false;
+			for (const auto &vs : snap->volumes)
+				for (const sc::LayerParams &L : vs->scene.layers) rules_to_layers = rules_to_layers || !L.allowed_tex.empty() || !L.forbidden_tex.empty();
+			if (!build_rule_words(snap, terrain, rule_regions, p_async)) return false; // on the ground as it ends up (paths and sculpt areas carved in)
 			if (rules_to_layers) {
 				const size_t np = (size_t)snap->region_size * snap->region_size;
 				for (const auto &kv : snap->rule_words) {
@@ -2685,7 +2739,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	snap->ground_scene.protect = snap->protect_ground;
 	if (p_with_terrain) assign_cache_keys(*snap); // S2
 	if (!stream_build) last_dirty_margin = snap->dirty_margin;
-	return snap;
+	return true;
 }
 
 // S2: the layers other layers need (rule targets, shade casters, mounds and paint) and the light ones get a cache key:
@@ -3595,10 +3649,15 @@ void TerrainScatter::start_next_batch() {
 	// S2: a run's cells are queued together, so while nothing new was queued and nothing is waiting to be marked dirty,
 	// the settings and the terrain are the ones the last batch used: reuse its snapshot (building one took 70 ms a batch)
 	std::shared_ptr<Snapshot> snap;
-	if (last_batch_snap && last_snap_serial == queue_serial && dirty.empty() && rule_dirty.empty() && last_snap_preview == use_preview) {
+	// (cells waiting to be marked are redone after this run: while a path is dragged there always are some)
+	if (last_batch_snap && last_snap_serial == queue_serial && ((dirty.empty() && rule_dirty.empty()) || paths_moving()) && last_snap_preview == use_preview) {
 		snap = last_batch_snap;
 	} else {
-		snap = build_snapshot(true, true);
+		if (ground_job && ground_job->resume && ground_job->serial == queue_serial && ground_job->preview == use_preview) {
+			snap = ground_job->snap;
+			finish_ground_job();
+			if (!finish_snapshot(snap, get_terrain(), true, false)) snap.reset();
+		} else snap = build_snapshot(true, true);
 		if (!snap && ground_job) return; // later, see above
 		last_batch_snap = snap;
 		last_snap_serial = queue_serial;
@@ -3813,13 +3872,34 @@ void TerrainScatter::flush_touched(Object *p_terrain) {
 	touched.clear();
 }
 
-void TerrainScatter::finish_run() {
+// A path is being dragged: it changed a moment ago, or the mouse button that drags it is still down.
+bool TerrainScatter::paths_moving() const {
+	if (moving_paths.empty()) return false;
+	return Time::get_singleton()->get_ticks_usec() - moving_usec < std::max(DRAG_WINDOW_USEC, (uint64_t)(debounce_seconds * 1000000.f)) || Input::get_singleton()->is_mouse_button_pressed(MOUSE_BUTTON_LEFT);
+}
+
+void TerrainScatter::update_meshes() {
+	meshes_due = false;
 	for (TerrainPath *p : find_paths()) { // E1: road / water meshes follow the terrain that was just written
 		p->update_surface_mesh();
 		if (p->has_path_meshes()) p->rebuild_path_meshes();
 	}
 	for (TerrainArea *v : TerrainArea::lakes())
 		if (v->get_scatter() == this) v->rebuild_lake_mesh();
+}
+
+void TerrainScatter::finish_run() {
+	if (paths_moving()) { // only what moves, and quickly
+		const uint64_t t0 = Time::get_singleton()->get_ticks_usec();
+		for (TerrainPath *p : find_paths()) {
+			const TerrainPath *main = p->get_parent_river();
+			if (!moving_paths.count(p->get_instance_id()) && !(main && moving_paths.count(main->get_instance_id()))) continue;
+			if (!p->has_simulation()) p->update_surface_mesh(); // (simulated water waits: it may be simulated again)
+			if (p->has_path_meshes()) p->update_moving_path_meshes();
+		}
+		moving_mesh_ms = (Time::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+		meshes_due = true;
+	} else update_meshes();
 	last_duration_ms = (Time::get_singleton()->get_ticks_usec() - run_start_usec) / 1000.0;
 	last_instance_count = run_instances;
 	stream_dirty = true; // S1: the terrain or the settings changed
@@ -3874,9 +3954,14 @@ void TerrainScatter::_process(double p_delta) {
 			if (ids.count(p->get_instance_id())) p->rebuild_path_meshes();
 	}
 	process_removals(); // N1
+	const bool moving = paths_moving();
+	if (!moving && !moving_paths.empty()) moving_paths.clear();
+	if (meshes_due && !moving && !is_busy() && dirty.empty()) update_meshes(); // (else the coming run does it)
 	// debounce terrain/volume edits into pending cells (held while paused)
 	const uint64_t now_usec = Time::get_singleton()->get_ticks_usec();
-	if ((!dirty.empty() || !rule_dirty.empty()) && auto_update && !paused && !sculpt_live_id) { // E1: not while a stroke is being painted
+	if (moving && !dirty.empty() && is_busy()) dirty_timer -= (float)p_delta; // (the next one starts right after this run)
+	if ((!dirty.empty() || !rule_dirty.empty()) && auto_update && !paused && !sculpt_live_id && // E1: not while a stroke is being painted
+			!(moving && is_busy())) { // a dragged path's run is finished first: restarted at every step, it never would be
 		dirty_timer -= (float)p_delta;
 		if (dirty_timer <= 0.f) {
 			// texture overrides only: a cell that is dirty for another reason too, or holds this node's paint (painted over the
@@ -5129,10 +5214,14 @@ bool TerrainScatter::build_rule_words(const std::shared_ptr<Snapshot> &p_snap, O
 			j.masks[i] = mask;
 		};
 		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
-		const bool background = p_async && (int)todo.size() > ASYNC_REGIONS && ground_retries < 4;
+		const bool resume = p_async && paths_moving(); // a dragged path: no pause at every step, and it won't be the same again
+		const bool background = resume || (p_async && (int)todo.size() > ASYNC_REGIONS && ground_retries < 4);
 		job->group = pool->add_native_group_task(region, job.get(), (int)todo.size(), -1, !background, "TerrainScatter texture overrides");
 		if (background) {
-			ground_retries++;
+			if (!resume) ground_retries++;
+			job->resume = resume;
+			job->serial = queue_serial;
+			job->preview = use_preview;
 			r_cache = std::move(next);
 			ground_job = std::move(job);
 			return false;
@@ -5609,6 +5698,8 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_area_preview_while_dragging", "enabled"), &TerrainScatter::set_area_preview_while_dragging);
 	ClassDB::bind_method(D_METHOD("get_area_preview_while_dragging"), &TerrainScatter::get_area_preview_while_dragging);
 	// the same setting under its first name (paint areas only, never in a release): scenes that saved it still load
+	ClassDB::bind_method(D_METHOD("set_path_preview_while_dragging", "enabled"), &TerrainScatter::set_path_preview_while_dragging);
+	ClassDB::bind_method(D_METHOD("get_path_preview_while_dragging"), &TerrainScatter::get_path_preview_while_dragging);
 	ClassDB::bind_method(D_METHOD("set_paint_preview_while_dragging", "enabled"), &TerrainScatter::set_area_preview_while_dragging);
 	ClassDB::bind_method(D_METHOD("get_paint_preview_while_dragging"), &TerrainScatter::get_area_preview_while_dragging);
 	ClassDB::bind_method(D_METHOD("set_preview_density", "fraction"), &TerrainScatter::set_preview_density);
@@ -5710,6 +5801,7 @@ void TerrainScatter::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "pause_updates"), "set_pause_updates", "get_pause_updates");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "preview_while_dragging"), "set_preview_while_dragging", "get_preview_while_dragging");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "area_preview_while_dragging"), "set_area_preview_while_dragging", "get_area_preview_while_dragging");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "path_preview_while_dragging"), "set_path_preview_while_dragging", "get_path_preview_while_dragging");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "paint_preview_while_dragging", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_paint_preview_while_dragging", "get_paint_preview_while_dragging");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "preview_density", PROPERTY_HINT_RANGE, "0.02,1,0.01"), "set_preview_density", "get_preview_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "preview_settle_seconds", PROPERTY_HINT_RANGE, "0.1,3,0.05,suffix:s"), "set_preview_settle_seconds", "get_preview_settle_seconds");

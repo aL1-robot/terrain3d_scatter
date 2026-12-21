@@ -20,11 +20,12 @@ struct PathMeshSlot {
 	void set(const Ref<Resource> &v, const Callable &p_on_changed);
 	bool changed(); // the mesh says it changed: false when only reading it made it say so
 	std::shared_ptr<const PathMeshSource> get_source(); // null when it has no triangles
+	std::shared_ptr<const PathMeshSource> get_quick_source(); // ... with fewer triangles, for a row that is being dragged
 	std::vector<Ref<Material>> materials() const; // of each of the source's surfaces
 	String label() const;
 
 private:
-	std::shared_ptr<const PathMeshSource> source;
+	std::shared_ptr<const PathMeshSource> source, quick;
 	bool reading = false;
 };
 

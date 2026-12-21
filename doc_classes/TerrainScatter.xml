@@ -225,10 +225,13 @@
 			Hold all automatic re-scattering. Edits are remembered; when you turn this off, everything that changed is re-scattered once at full density. Work already queued finishes, and [code]scatter_all_now[/code] still works while paused. The node shows a warning icon while this is on so it is not forgotten. Removing an area or path still takes back what it made right away.
 		</member>
 		<member name="preview_while_dragging" type="bool" setter="set_preview_while_dragging" getter="get_preview_while_dragging" default="true">
-			While you drag a slider (or an area, with [member area_preview_while_dragging] on; changes arriving less than about 0.35 s apart), scatter at [member preview_density] so the view stays responsive. When you stop for [member preview_settle_seconds], the affected cells are scattered again at full density. A single edit is never previewed. Preview placement differs from the final one because the candidate grid changes with density.
+			While you drag a slider (or a path, or an area with [member area_preview_while_dragging] on; changes arriving less than about 0.35 s apart), scatter at [member preview_density] so the view stays responsive. When you stop for [member preview_settle_seconds], the affected cells are scattered again at full density. A single edit is never previewed. Preview placement differs from the final one because the candidate grid changes with density.
 		</member>
 		<member name="area_preview_while_dragging" type="bool" setter="set_area_preview_while_dragging" getter="get_area_preview_while_dragging" default="false">
-			Update an area or path live while you move, resize or reshape it (its handles, the move gizmo, its sliders). Off: what it scatters, cuts or paints is redone once, when you stop for [member debounce_seconds], so the drag stays smooth. On: it keeps updating while you drag, at [member preview_density] when [member preview_while_dragging] is on. A paint area's update rebuilds a copy of the whole terrain (all regions, with every path carved again), which takes a few hundred milliseconds on a large terrain.
+			Update an area live while you move, resize or reshape it (its handles, the move gizmo, its sliders). Paths have their own [member path_preview_while_dragging]. Off: what it scatters, cuts or paints is redone once, when you stop for [member debounce_seconds], so the drag stays smooth. On: it keeps updating while you drag, at [member preview_density] when [member preview_while_dragging] is on. A paint area's update rebuilds a copy of the whole terrain (all regions, with every path carved again), which takes a few hundred milliseconds on a large terrain.
+		</member>
+		<member name="path_preview_while_dragging" type="bool" setter="set_path_preview_while_dragging" getter="get_path_preview_while_dragging" default="true">
+			Update a [TerrainPath] live while you drag its points, handles or sliders: the ground and its textures follow about 6 times per second. Its [member TerrainPath.path_meshes] show a simpler version meanwhile when they are heavy, and get their full detail when you let go. Other paths and lakes, simulated water and the full plant density ([member preview_while_dragging]) also follow then. Off: everything is redone once, when you stop for [member debounce_seconds].
 		</member>
 		<member name="paint_preview_while_dragging" type="bool" setter="set_paint_preview_while_dragging" getter="get_paint_preview_while_dragging" default="false">
 			Deprecated, use [member area_preview_while_dragging] (this was its first name, for paint areas only).
@@ -240,7 +243,7 @@
 			How long nothing may change before the full-density pass replaces the preview, in seconds.
 		</member>
 		<member name="debounce_seconds" type="float" setter="set_debounce_seconds" getter="get_debounce_seconds" default="0.4">
-			How long to wait after sculpting or painting the terrain, before re-scattering, in seconds. Moving a volume uses the short 0.15 s delay too while [member preview_while_dragging] is on. Lower is more responsive. Changes to profile, layer or avoid-rule values always use a fixed short delay of about 0.15 s instead.
+			How long to wait after sculpting or painting the terrain, before re-scattering, in seconds. A path being dragged uses a short 0.15 s delay with [member path_preview_while_dragging] on, and an area with both [member area_preview_while_dragging] and [member preview_while_dragging] on. Lower is more responsive. Changes to profile, layer or avoid-rule values always use a fixed short delay of about 0.15 s instead.
 		</member>
 		<member name="apply_budget_ms" type="float" setter="set_apply_budget_ms" getter="get_apply_budget_ms" default="4.0">
 			Maximum milliseconds per frame spent adding results to the terrain. Lower keeps the editor smooth, higher finishes sooner.
