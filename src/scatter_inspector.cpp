@@ -577,7 +577,7 @@ void ScatterInspectorPlugin::_parse_begin(Object *p_object) {
 	if (Object::cast_to<TerrainCollider>(p_object)) return;
 	if (TerrainArea *vol = Object::cast_to<TerrainArea>(p_object)) { // outline / path tools (paths are volumes too)
 		if (ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton()) {
-			if (vol->is_sculpt()) { // E1
+			if (vol->paints()) { // E1 (and a lake's bed)
 				SculptPanel *sp = memnew(SculptPanel);
 				sp->setup(vol);
 				add_custom_control(sp);

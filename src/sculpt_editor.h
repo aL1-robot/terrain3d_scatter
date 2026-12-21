@@ -127,6 +127,7 @@ private:
 	Label *preview_name = nullptr, *info = nullptr;
 	EditorSpinSlider *size = nullptr, *strength = nullptr, *gamma = nullptr, *height = nullptr, *spin = nullptr, *wetness = nullptr, *amount = nullptr;
 	OptionButton *spin_mode = nullptr, *order = nullptr, *layer = nullptr;
+	Button *fit_button = nullptr;
 	String layer_signature; // the layer names the dropdown was filled with
 	VBoxContainer *texture_box = nullptr; // the chosen texture's name over a grid of thumbnails
 	Label *texture_name = nullptr;

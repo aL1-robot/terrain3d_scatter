@@ -2547,11 +2547,11 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		use_ground(*snap, false);
 		std::vector<SculptDesc> before, after;
 		for (TerrainArea *v : sculpts)
-			if (v->get_apply_order() != 1) before.push_back(sculpt_desc(v, *snap, data));
+			if (v->sculpt_order() != 1) before.push_back(sculpt_desc(v, *snap, data));
 		if (!apply_sculpts_before(snap, before, p_async)) return nullptr;
 		build_paths(*snap, own_paths);
 		for (TerrainArea *v : sculpts)
-			if (v->get_apply_order() == 1) after.push_back(sculpt_desc(v, *snap, data));
+			if (v->sculpt_order() == 1) after.push_back(sculpt_desc(v, *snap, data));
 		if (!after.empty()) {
 			build_sculpt(*snap, after, true);
 			for (const SculptDesc &d : after)

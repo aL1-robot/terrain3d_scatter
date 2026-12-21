@@ -546,7 +546,7 @@ AABB TerrainArea::get_bounds() const {
 		mn.x = Math::min(mn.x, p[i].x); mn.y = Math::min(mn.y, p[i].y);
 		mx.x = Math::max(mx.x, p[i].x); mx.y = Math::max(mx.y, p[i].y);
 	}
-	if (is_sculpt() && !clip_to_outline && !parsed.empty()) { // E1: strokes may reach past the outline
+	if (paints() && !sculpt_clip() && !parsed.empty()) { // E1: strokes may reach past the outline
 		const sc::SculptXform xf = get_sculpt_xform();
 		sc::SculptRect r;
 		for (const auto &s : parsed) r.add(sc::sculpt_stroke_rect(*s, xf, 1.f));
@@ -620,9 +620,9 @@ void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 	}
 	else if (n == StringName("affected_layers")) hide = !picks_layers();
 	else if (n == StringName("layer_overrides")) hide = !uses_layer_overrides();
-	else if (n == StringName("paint_layers")) hide = mode != 3 || path_node;
+	else if (n == StringName("paint_layers")) hide = !paints();
 	else if (n == StringName("active_paint_layer")) {
-		hide = mode != 3 || path_node || paint_layers.is_empty();
+		hide = !paints() || paint_layers.is_empty();
 		PackedStringArray names;
 		for (int i = 0; i < paint_layers.size(); i++) {
 			Ref<ScatterPaintLayer> l = paint_layers[i];
@@ -630,7 +630,8 @@ void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 		}
 		p_property.hint_string = String(",").join(names);
 	}
-	else if (n == StringName("amount") || n == StringName("apply_order") || n == StringName("clip_to_outline") || n == StringName("respect_protect") || n == StringName("fill_tool")) hide = mode != 3 || path_node;
+	else if (n == StringName("amount") || n == StringName("respect_protect")) hide = !paints();
+	else if (n == StringName("apply_order") || n == StringName("clip_to_outline") || n == StringName("fill_tool")) hide = mode != 3 || path_node;
 	else if (n == StringName("fill_strength") || n == StringName("fill_brush")) hide = mode != 3 || fill_tool == 0;
 	else if (n == StringName("fill_height")) hide = mode != 3 || (fill_tool != 1 && fill_tool != 2);
 	else if (n == StringName("fill_slope_from") || n == StringName("fill_slope_to")) hide = mode != 3 || fill_tool != 4;

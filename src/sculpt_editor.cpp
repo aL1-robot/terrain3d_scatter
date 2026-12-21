@@ -58,7 +58,7 @@ const char *ScatterSculptEditor::tool_name(int p_tool) { return p_tool >= 0 && p
 
 TerrainArea *ScatterSculptEditor::get_area() const {
 	TerrainArea *a = area_id ? Object::cast_to<TerrainArea>(UtilityFunctions::instance_from_id((int64_t)area_id)) : nullptr;
-	return a && a->is_sculpt() && a->is_inside_tree() ? a : nullptr;
+	return a && a->paints() && a->is_inside_tree() ? a : nullptr;
 }
 
 TerrainScatter *ScatterSculptEditor::scatter() const {
@@ -268,7 +268,7 @@ bool ScatterSculptEditor::begin_stroke(const Vector3 &p_hit, bool p_invert, bool
 		set_message("This area cannot be painted: it needs an outline of at least 3 points, on a terrain");
 		return false;
 	}
-	if (a->get_apply_order() == 0 && (tool == sc::SCULPT_PAINT || tool == sc::SCULPT_SPRAY || tool == sc::SCULPT_AUTOSHADER) && ts->is_on_path(on)) {
+	if (a->sculpt_order() == 0 && (tool == sc::SCULPT_PAINT || tool == sc::SCULPT_SPRAY || tool == sc::SCULPT_AUTOSHADER) && ts->is_on_path(on)) {
 		set_message("The path's texture covers this paint: set the area to After paths to paint over it");
 	}
 	painting = true;
@@ -332,7 +332,7 @@ void ScatterSculptEditor::end_stroke(bool p_keep) {
 	TerrainScatter *ts = a ? a->get_scatter() : nullptr;
 	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
 	const std::string raw = stroke.serialize();
-	const bool keep = p_keep && a && ts && ur && a->is_sculpt() && ts->is_sculpting();
+	const bool keep = p_keep && a && ts && ur && a->paints() && ts->is_sculpting();
 	if (!ts) { // the area left the scene mid-stroke: whichever node it belonged to lets go of it
 		ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
 		ts = pl ? pl->get_target() : nullptr;
@@ -879,6 +879,7 @@ void SculptPanel::setup(TerrainArea *p_area) {
 		b->set_tooltip_text(tips[i]);
 		b->connect("pressed", callable_mp(this, &SculptPanel::on_action).bind(i));
 		g->add_child(b);
+		if (i == 2) fit_button = b;
 	}
 	info = memnew(Label);
 	info->set_modulate(Color(1, 1, 1, 0.6f));
@@ -967,6 +968,10 @@ void SculptPanel::sync() {
 	amount->set_value_no_signal(a->get_amount());
 	if (order->get_selected() != a->get_apply_order()) order->select(a->get_apply_order());
 	clip->set_pressed_no_signal(a->get_clip_to_outline());
+	// a lake's strokes: always on top of its basin, free to reach its shore; its outline is the shore, not what was painted
+	order->set_visible(!a->is_lake());
+	clip->set_visible(!a->is_lake());
+	if (fit_button) fit_button->set_visible(!a->is_lake());
 	int64_t ns = 0, nst = 0; // strokes of removed layers (kept until the save, for undo) are not counted
 	for (const auto &st : a->get_parsed_strokes()) {
 		if (!a->is_stroke_layer_kept(st->layer)) continue;

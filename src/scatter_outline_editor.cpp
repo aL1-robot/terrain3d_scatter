@@ -616,7 +616,7 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 	data.push_back(pos);
 	data.push_back(in);
 	data.push_back(out);
-	if (drag_kind == HIT_CENTER && v->is_sculpt() && !drag_moves_node) { // E1: the strokes go with the shape (a moved node carries them)
+	if (drag_kind == HIT_CENTER && v->paints() && !drag_moves_node) { // E1: the strokes go with the shape (a moved node carries them)
 		const Vector3 d = inv.basis.xform(Vector3(p_hit.x - drag_start_hit.x, 0.f, p_hit.z - drag_start_hit.z));
 		data.push_back(drag_start_offset + Vector2(d.x, d.z));
 	}

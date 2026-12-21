@@ -270,6 +270,12 @@ public:
 	void set_negative(bool v) { set_mode(v ? 1 : (mode == 1 ? 0 : mode)); }
 	bool get_negative() const { return mode == 1; }
 	bool is_sculpt() const { return mode == 3 && !path_node; }
+	// Has its own brush strokes: a Paint area, and a lake (its bed). A lake's are always applied after the paths (on top of
+	// its basin), may reach past its outline (the shore) and have no fill.
+	bool paints() const { return (mode == 3 || mode == 5) && !path_node; }
+	int sculpt_order() const { return mode == 5 ? 1 : apply_order; }
+	bool sculpt_clip() const { return mode != 5 && clip_to_outline; }
+	int sculpt_fill() const { return mode == 5 ? 0 : fill_tool; }
 	bool is_scatter() const { return mode == 0 && !path_node; }
 	bool is_hole() const { return !path_node && (mode == 1 || mode == 5 || (mode == 2 && also_block_scatter)); }
 	bool is_protect() const { return mode == 2 && !path_node; }

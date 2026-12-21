@@ -31,7 +31,7 @@ static constexpr int64_t MAX_FIELD_VERTICES = 64000000;
 std::vector<TerrainArea *> TerrainScatter::find_sculpts() const {
 	std::vector<TerrainArea *> out;
 	for (TerrainArea *v : find_volumes())
-		if (v->get_enabled() && v->is_sculpt() && v->get_polygon_xz().size() >= 3) out.push_back(v);
+		if (v->get_enabled() && v->paints() && v->get_polygon_xz().size() >= 3) out.push_back(v);
 	return out;
 }
 
@@ -121,9 +121,9 @@ TerrainScatter::SculptDesc TerrainScatter::sculpt_desc(TerrainArea *p_area, Snap
 	d.shade = get_autoshade(get_terrain());
 	d.feather = p_area->get_feather();
 	d.amount = p_area->get_amount();
-	d.clip = p_area->get_clip_to_outline();
+	d.clip = p_area->sculpt_clip();
 	d.respect_protect = p_area->get_respect_protect();
-	d.after = p_area->get_apply_order() == 1;
+	d.after = p_area->sculpt_order() == 1;
 	d.cache = p_area->sculpt_cache;
 	d.rect = p_area->sculpt_reserve;
 	d.want_control = p_area->sculpt_reserve_control;
@@ -144,9 +144,9 @@ TerrainScatter::SculptDesc TerrainScatter::sculpt_desc(TerrainArea *p_area, Snap
 	outline.z0 = (int)std::floor(mn.y / vs) - 1;
 	outline.x1 = (int)std::ceil(mx.x / vs) + 2;
 	outline.z1 = (int)std::ceil(mx.y / vs) + 2;
-	if (p_area->get_fill_tool() > 0) d.rect.add(outline);
+	if (p_area->sculpt_fill() > 0) d.rect.add(outline);
 	static const int FILL_TOOLS[] = { -1, sc::SCULPT_RAISE, sc::SCULPT_HEIGHT, sc::SCULPT_SMOOTH, sc::SCULPT_SLOPE };
-	d.fill.tool = FILL_TOOLS[p_area->get_fill_tool()];
+	d.fill.tool = FILL_TOOLS[p_area->sculpt_fill()];
 	uint64_t key = hash_value(1469598103934665603ull, d.xf);
 	key = hash_value(key, vs);
 	if (d.fill.tool >= 0) {
@@ -525,14 +525,14 @@ void TerrainScatter::mark_dependents(const AABB &p_area, const TerrainArea *p_fr
 	};
 	auto areas = [&](bool p_after) {
 		for (TerrainArea *v : sculpts) {
-			if (v == p_from || (v->get_apply_order() == 1) != p_after) continue;
+			if (v == p_from || (v->sculpt_order() == 1) != p_after) continue;
 			const AABB b = v->get_bounds();
 			const sc::SculptXform xf = v->get_sculpt_xform();
 			const size_t n = changed.size(); // not what it adds itself
 			for (size_t i = 0; i < n; i++) {
 				const AABB a = changed[i];
 				if (!meets(a, b)) continue;
-				if (v->are_strokes_pending() || (v->get_fill_tool() > 0 && v->get_fill_tool() != 1 && v->get_fill_tool() != 2)) {
+				if (v->are_strokes_pending() || (v->sculpt_fill() > 0 && v->sculpt_fill() != 1 && v->sculpt_fill() != 2)) {
 					add(b); // Smooth and Slope over the outline look at all of it
 					break;
 				}
@@ -542,7 +542,7 @@ void TerrainScatter::mark_dependents(const AABB &p_area, const TerrainArea *p_fr
 				r.x1 = (int)std::ceil((a.position.x + a.size.x) / vs) + 2;
 				r.z1 = (int)std::ceil((a.position.z + a.size.z) / vs) + 2;
 				sc::SculptRect o = sc::sculpt_change_reach(r, v->get_effective_strokes(), xf, vs);
-				if (o.empty() && v->get_fill_tool() > 0) o = r;
+				if (o.empty() && v->sculpt_fill() > 0) o = r;
 				if (o.empty()) continue;
 				// one vertex more: painting over the autoshader looks at the slope
 				add(AABB(Vector3((o.x0 - 1) * vs, 0, (o.z0 - 1) * vs), Vector3((o.x1 - o.x0 + 1) * vs, 1, (o.z1 - o.z0 + 1) * vs)));
@@ -570,7 +570,7 @@ void TerrainScatter::mark_dependents(const AABB &p_area, const TerrainArea *p_fr
 // ------------------------------------------------------------------ live painting
 bool TerrainScatter::sculpt_live_begin(TerrainArea *p_area, int p_tool) {
 	if (refuse_writes()) return false;
-	if (sculpt_live_id || !p_area || !p_area->is_sculpt() || !p_area->get_enabled() || !terrain_changes_active()) return false;
+	if (sculpt_live_id || !p_area || !p_area->paints() || !p_area->get_enabled() || !terrain_changes_active()) return false;
 	Object *terrain = get_terrain();
 	if (!terrain || p_area->get_polygon_xz().size() < 3) return false;
 	wait_for_batch(); // a batch made before this stroke must not write over it: its cells here are redone after the stroke
@@ -594,7 +594,7 @@ bool TerrainScatter::sculpt_live_begin(TerrainArea *p_area, int p_tool) {
 // worked out there. Nothing else is (no other ground, no paths, no plants), so a stroke starts at once on any area.
 // p_busy: the fields are being worked on in the background, so they are not read; false when it would take long without.
 bool TerrainScatter::sculpt_live_window(TerrainArea *p_area, const sc::SculptRect &p_rect, bool p_busy) {
-	if (p_area->get_apply_order() == 1) return false; // it starts from the paths' ground
+	if (p_area->sculpt_order() == 1) return false; // it starts from the paths' ground
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
 	if (!data) return false;
@@ -610,7 +610,7 @@ bool TerrainScatter::sculpt_live_window(TerrainArea *p_area, const sc::SculptRec
 	auto apart = [&](const sc::SculptRect &o) { return o.empty() || o.x0 >= p_rect.x1 || o.x1 <= p_rect.x0 || o.z0 >= p_rect.z1 || o.z1 <= p_rect.z0; };
 	double work = 0.0; // vertices the strokes go over
 	for (TerrainArea *v : find_sculpts()) { // the areas before it lie under it
-		if (v->get_apply_order() == 1) continue;
+		if (v->sculpt_order() == 1) continue;
 		std::vector<SculptDesc> d{ sculpt_desc(v, snap, data, &p_rect) };
 		if (v != p_area && apart(d[0].rect)) continue;
 		d[0].rect = p_rect;
@@ -650,7 +650,7 @@ TerrainScatter::LiveState TerrainScatter::sculpt_live_ensure(TerrainArea *p_area
 	outline.x1 = (int)std::ceil((b.position.x + b.size.x) / vs) + 32;
 	outline.z1 = (int)std::ceil((b.position.z + b.size.z) / vs) + 32;
 	auto clip = [&](sc::SculptRect &r) {
-		if (!p_area->get_clip_to_outline()) return;
+		if (!p_area->sculpt_clip()) return;
 		r.x0 = std::max(r.x0, outline.x0); r.z0 = std::max(r.z0, outline.z0);
 		r.x1 = std::min(r.x1, outline.x1); r.z1 = std::min(r.z1, outline.z1);
 	};
@@ -767,7 +767,7 @@ void TerrainScatter::sculpt_live_write(TerrainArea *p_area, const sc::SculptRect
 					const size_t q = f.index(vx, vz), b = (size_t)(vz - p_rect.z0) * rw + (vx - p_rect.x0);
 					const int k = (vz - cz * N) * N + (vx - cx * N);
 					if (std::isnan(f.base[q])) continue;
-					const float w = sculpt_weight(p_area->get_clip_to_outline(), p_area->get_respect_protect(), cache, q, vx * vs, vz * vs, protect);
+					const float w = sculpt_weight(p_area->sculpt_clip(), p_area->get_respect_protect(), cache, q, vx * vs, vz * vs, protect);
 					if (w <= 0.f) continue;
 					if (f.cur[q] != p_before[b]) {
 						nd[k] += amount * w * (f.cur[q] - p_before[b]);
@@ -866,7 +866,7 @@ void TerrainScatter::sculpt_live_end(TerrainArea *p_area, bool p_keep, uint64_t 
 PackedByteArray TerrainScatter::sculpt_collapse(TerrainArea *p_area) {
 	PackedByteArray out;
 	if (!p_area || sculpt_live_id) return out;
-	bool heights = p_area->get_fill_tool() > 0;
+	bool heights = p_area->sculpt_fill() > 0;
 	for (const auto &s : p_area->get_effective_strokes()) heights = heights || sc::sculpt_is_height(s->tool);
 	if (!heights || !build_snapshot(true) || !p_area->sculpt_cache || !p_area->sculpt_cache->valid) return out;
 	const sc::SculptField &f = p_area->sculpt_cache->field;
@@ -1008,7 +1008,7 @@ int TerrainScatter::sculpt_add_regions_for(const TerrainArea *p_area) {
 		return added;
 	}
 	int added = sculpt_add_regions(p_area->get_bounds(), p_area->get_polygon_xz());
-	if (!p_area->is_sculpt() || p_area->get_clip_to_outline()) return added; // no strokes, or they stay inside the outline
+	if (!p_area->paints() || p_area->sculpt_clip()) return added; // no strokes, or they stay inside the outline
 	const sc::SculptXform xf = p_area->get_sculpt_xform();
 	for (const auto &s : p_area->get_effective_strokes()) {
 		const sc::SculptRect r = sc::sculpt_stroke_rect(*s, xf, 1.f);
