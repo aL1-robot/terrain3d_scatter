@@ -122,16 +122,6 @@ void TerrainArea::free_lake_mesh() {
 	lake_mesh.unref();
 }
 
-// Clear water as deep as a lake's is not colourless: water itself takes red within metres, green over tens, blue last
-// (Pope & Fry 1997), and the little it scatters back is blue. A river's Clear stream (no tint) is right in a stream a
-// few decimetres deep; over a lake's metres the bed would show through as if there were no water.
-static void clear_lake_look(Vector3 &r_absorption, Vector3 &r_scatter, float &r_turbidity) {
-	r_absorption = Vector3(0.3f, 0.06f, 0.035f);
-	const Color lin = Color(0.03f, 0.09f, 0.12f).srgb_to_linear();
-	r_scatter = Vector3(lin.r, lin.g, lin.b);
-	r_turbidity = 0.15f;
-}
-
 // In the editor an empty Material slot gets the lake's own copy of its river's water material (the addon's without a
 // river), with the river's colour and refraction written into it, so it looks as before and every parameter can be
 // edited right there, for this lake only (as a river's empty slot does). Saved with the scene.
@@ -153,7 +143,6 @@ void TerrainArea::fill_lake_material() {
 		Vector3 absorb, scatter;
 		float turbidity;
 		like->water_look(absorb, scatter, turbidity);
-		if (like->get_water_preset() == 1) clear_lake_look(absorb, scatter, turbidity);
 		if (absorb.x >= 0.f) { // a preset or the river's own colour: into the copy (the material's own otherwise)
 			sm->set_shader_parameter("absorption", absorb);
 			sm->set_shader_parameter("scatter_color", Color(scatter.x, scatter.y, scatter.z).linear_to_srgb());
@@ -268,8 +257,7 @@ void TerrainArea::rebuild_lake_mesh() {
 		Vector3 absorb(-1, -1, -1), scatter(-1, -1, -1);
 		float turbidity = -1.f;
 		const bool own = lake_material.is_valid() && lake_water == 0; // the colour and refraction of the lake's material
-		if (lake_water == 1) clear_lake_look(absorb, scatter, turbidity);
-		else if (lake_water >= 2 && lake_water <= 5) TerrainPath::preset_look(lake_water, absorb, scatter, turbidity);
+		if (lake_water >= 1 && lake_water <= 5) TerrainPath::preset_look(lake_water, absorb, scatter, turbidity);
 		else if (like && !own) like->water_look(absorb, scatter, turbidity);
 		set("river_absorption", absorb);
 		set("river_scatter", scatter);

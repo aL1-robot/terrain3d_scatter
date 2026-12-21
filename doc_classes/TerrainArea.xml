@@ -325,7 +325,7 @@
 			How wet the bed and a narrow band along the water look (darker and shinier), like a river's bank wetness.
 		</member>
 		<member name="lake_water" type="int" setter="set_lake_water" getter="get_lake_water" default="0">
-			The water's colour. [b]Material[/b] (0): the colour set in [member lake_material] (edit its Colour parameters). [b]Clear[/b]: clear lake water, which still turns blue-green with depth. [b]Turquoise[/b], [b]Green river[/b], [b]Dark forest creek[/b], [b]Muddy[/b]: the river presets. [b]Same as its river[/b]: follows the colour of the first river that meets the lake.
+			The water's colour. [b]Material[/b] (0): the colour set in [member lake_material] (edit its Colour parameters). [b]Clear[/b] (the same as a river's Clear stream, without a tint), [b]Turquoise[/b], [b]Green river[/b], [b]Dark forest creek[/b], [b]Muddy[/b]: the river presets. [b]Same as its river[/b]: follows the colour of the first river that meets the lake.
 		</member>
 		<member name="lake_wave_strength" type="float" setter="set_lake_wave_strength" getter="get_lake_wave_strength" default="0.6">
 			How strong the ripples are. 0: a mirror. Only how it looks, it costs nothing more.
@@ -337,7 +337,7 @@
 			The compass direction the wind comes from that moves the ripples, in degrees: 0 north (-Z), 90 east (+X).
 		</member>
 		<member name="lake_material" type="Material" setter="set_lake_material" getter="get_lake_material" default="null">
-			The water's material. In the editor an empty slot gets the lake's own copy of its river's water material (the addon's river water without a river), with the river's colour written into it (a Clear stream river gives clear lake water, which turns blue-green with depth), so the two match where they meet. Expand it to edit any of its parameters for this lake only. Colour and refraction come from it when [member lake_water] is Material; waves, foam and reflections are scaled by the lake's own settings and its river's.
+			The water's material. In the editor an empty slot gets the lake's own copy of its river's water material (the addon's river water without a river), with the river's colour written into it, so the two match where they meet. Expand it to edit any of its parameters for this lake only. Colour and refraction come from it when [member lake_water] is Material; waves, foam and reflections are scaled by the lake's own settings and its river's.
 		</member>
 		<member name="lake_water_y" type="float" setter="set_lake_water_y" getter="get_lake_water_y" default="0.0">
 			Saved state: the level the water has. Read it with [method get_lake_water_level].
