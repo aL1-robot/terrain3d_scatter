@@ -1159,6 +1159,10 @@ inline void hash_path(Hasher &r, const PathDef &d) {
 		r.f(d.wall_m);
 		r.f(d.wall_t0);
 	}
+	if (d.flat > 0.f) { // under a road mesh's edges (0.10.0)
+		r.word(0x666c6174ull);
+		r.f(d.flat);
+	}
 	r.f(d.step_reach);
 	r.bytes(d.center_tex, sizeof(d.center_tex));
 	r.i(d.n_center);

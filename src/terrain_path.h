@@ -517,7 +517,10 @@ public:
 	SP_MESH_PROP(float, mesh_offset)
 	void set_water_level(float v); // also moves the wet bank line (bank_wetness)
 	float get_water_level() const { return water_level; }
-	SP_MESH_PROP(float, mesh_extra_width)
+	void set_mesh_extra_width(float v);
+	float get_mesh_extra_width() const { return mesh_extra_width; }
+	// Road mesh: how far beyond the path's width its ground is kept flat, so the shoulder never cuts through the mesh.
+	float road_flat_reach() const;
 	SP_MESH_PROP(float, mesh_spacing)
 	SP_MESH_PROP(int, mesh_cross_segments)
 	SP_MESH_PROP(float, uv_scale)

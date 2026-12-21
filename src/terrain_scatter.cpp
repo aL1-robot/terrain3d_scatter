@@ -2147,6 +2147,7 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 	r_def.carve = p_path->get_carve();
 	r_def.river = p_path->get_path_mode() == 1; // rivers that meet merge their channels
 	r_def.depth = p_path->get_depth();
+	r_def.flat = p_path->road_flat_reach(); // (0 without a road mesh)
 	r_def.step_reach = unstepped.empty() ? -1.f : p_path->get_step_width();
 	if (p_path->use_bank_angle() > 0.f) { // P5: banks no steeper than this
 		r_def.bank_slope = std::tan(std::min(89.f, p_path->use_bank_angle()) * 0.017453293f);

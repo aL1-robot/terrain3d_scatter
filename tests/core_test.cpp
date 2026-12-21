@@ -1167,6 +1167,22 @@ int main() {
 		printf("      river: centre %.2f, near the edge %.2f, shoulder %.2f, beyond %.2f (terrain at 5 m)\n", mid, bank, sh1, out);
 		CHECK(std::fabs(mid - (2.f - 1.5f - 5.f)) < 1e-4f && bank > mid && bank < -2.9f && sh1 > bank && sh1 < 0.f && out == 0.f,
 				"D3 carve: channel at centre height minus depth, bowl-shaped banks, shoulder blends back, untouched beyond");
+		{ // a road mesh's edges: the ground stays flat 1.7 m beyond the path's edge, then the same shoulder starts
+			PathField r0, r1;
+			PathDef road = line(0.f, 50.f, 200.f, 50.f, 2.f, 3.f, 2.f);
+			r0.paths.push_back(road);
+			road.flat = 1.7f;
+			r1.paths.push_back(road);
+			r0.build();
+			r1.build();
+			bool flat = true, same = true;
+			for (float d = 0.f; d <= 4.7f; d += 0.1f) flat = flat && std::fabs(r1.carve(100.f, 50.f + d, 5.f, tmp) + 3.f) < 1e-4f;
+			for (float d = 3.05f; d <= 6.f; d += 0.1f) same = same && std::fabs(r1.carve(100.f, 50.f + d + 1.7f, 5.f, tmp) - r0.carve(100.f, 50.f + d, 5.f, tmp)) < 1e-3f;
+			Hasher h0, h1;
+			hash_path(h0, r0.paths[0]);
+			hash_path(h1, r1.paths[0]);
+			CHECK(flat && same && h0.h != h1.h, "road mesh: flat ground under its edges, the shoulder moved out as it is");
+		}
 		{
 			// stepped bed with a wide shoulder: a 1 m fall at x = 100 (bed 2 m above it, 1 m below), the unstepped slope at
 			// 3 m. With step_reach -1 the fall is carried out across the 20 m shoulder as a terrace (as before); with 3 m the

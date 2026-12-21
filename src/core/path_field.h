@@ -70,6 +70,7 @@ struct PathDef {
 	// blends from the unstepped slope (PathSample::ys) instead of carrying every step out as a terrace. < 0 = all of it
 	float step_reach = -1.f;
 	float slope_reach = 0.f; // P5: metres beyond the shoulder the laid-back bank may reach
+	float flat = 0.f; // m beyond the edge the ground keeps the edge's height, before the shoulder: under a road mesh's edges
 	// paint
 	int center_tex[4] = { -1, -1, -1, -1 }, n_center = 0;
 	int shoulder_tex[4] = { -1, -1, -1, -1 }, n_shoulder = 0;
@@ -145,7 +146,7 @@ struct PathDef {
 	float reach() const {
 		float m = 0.f;
 		for (const PathSample &p : s) m = std::max(m, p.hw + p.sh);
-		return std::max(m + std::max(0.f, clearance) + std::max(0.f, edge_noise) + 0.5f * std::max(0.f, center_falloff) + extra_reach() + wall_reach,
+		return std::max(m + std::max(0.f, clearance) + std::max(0.f, edge_noise) + 0.5f * std::max(0.f, center_falloff) + extra_reach() + wall_reach + flat,
 				wetness > 0.f ? m + wet_reach : 0.f); // (m >= hw: generous)
 	}
 	float extra_reach() const { return bank_slope > 0.f ? std::max(0.f, slope_reach) : 0.f; }
@@ -505,7 +506,7 @@ struct PathField {
 			const float px = a.x + vx * u, pz = a.z + vz * u;
 			const float d = std::sqrt((x - px) * (x - px) + (z - pz) * (z - pz));
 			const float hw = a.hw + (b.hw - a.hw) * u, sh = a.sh + (b.sh - a.sh) * u;
-			if (d > hw + std::max(sh + std::max(P.clearance + P.edge_noise + P.extra_reach() + P.wall_reach, p_wet && P.wetness > 0.f ? P.wet_reach : 0.f), P.rules_reach())) continue;
+			if (d > hw + std::max(sh + std::max(P.clearance + P.edge_noise + P.extra_reach() + P.wall_reach + P.flat, p_wet && P.wetness > 0.f ? P.wet_reach : 0.f), P.rules_reach())) continue;
 			PathHit *h = nullptr;
 			for (PathHit &e : r_out)
 				if (e.path == ps.first) h = &e;
@@ -579,14 +580,15 @@ struct PathField {
 		auto one = [&](const PathHit &e, const PathDef &P, float p_h) {
 			// a wall too steep for the bank angle is laid back: the channel's edge moves out by ext (0: as before)
 			const float ext = P.wall_reach > 0.f ? P.wall_ext(e.hw, P.wall_depth(e.dd, e.side, e.bend)) : 0.f;
-			if (e.d >= e.hw + ext + e.sh + P.extra_reach()) return p_h;
+			if (e.d >= e.hw + ext + P.flat + e.sh + P.extra_reach()) return p_h;
 			if (e.d <= e.hw + ext) {
 				float t = e.hw > 1e-6f ? e.d / e.hw : 0.f;
 				if (ext > 0.f && t > P.wall_t0) t = P.wall_t0 + (e.d - P.wall_t0 * e.hw) / (e.hw + ext / (1.f - P.wall_t0)); // the wall, stretched
 				return e.y - (P.depth + e.dd) * P.section_at(e.side * t, e.bend); // P8: + this point's depth
 			}
-			const float d = e.d - ext; // the shoulder starts at the (moved) edge
 			float edge = e.y - (P.depth + e.dd) * P.section_at(e.side, e.bend); // height at the path's edge
+			if (e.d <= e.hw + ext + P.flat && P.flat > 0.f) return edge;
+			const float d = e.d - ext - P.flat; // the shoulder starts at the (moved) edge
 			if (P.step_reach >= 0.f && !std::isnan(e.ys)) {
 				// the steps reach step_reach out (at least half a metre: no cliff at the bank), then the unstepped slope
 				const float t = smoothstep(e.hw, e.hw + std::max(0.5f, P.step_reach), d);

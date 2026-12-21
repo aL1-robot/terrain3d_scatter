@@ -161,7 +161,23 @@ float TerrainPath::get_bounds_margin() const {
 			if (l.is_valid()) along = std::max(along, std::fabs(l->get_path_offset()) + l->get_path_offset_random() + 0.5f * l->get_path_jitter() * l->get_path_spacing() + 2.f);
 		}
 	}
-	return 0.5f * (width * m + po) + curl_reach() + std::max({ shoulder_width + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach(), rules_reach(), along }) + 1.f;
+	return 0.5f * (width * m + po) + curl_reach() + std::max({ road_flat_reach() + shoulder_width + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach(), rules_reach(), along }) + 1.f;
+}
+
+// The mesh is mesh_extra_width wider than the path, and the terrain is drawn in triangles between its vertices: one under the
+// mesh's edge can have a corner a square's diagonal further out, which must not be on the shoulder yet.
+float TerrainPath::road_flat_reach() const {
+	if (mesh_type != 1 || path_mode == 1 || !carve) return 0.f;
+	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
+	Object *t = ts ? ts->get_terrain_object() : nullptr;
+	return std::max(0.f, mesh_extra_width) + 1.42f * (t ? std::max(0.01f, (float)(double)t->call("get_vertex_spacing")) : 1.f);
+}
+
+void TerrainPath::set_mesh_extra_width(float v) {
+	if (v == mesh_extra_width) return;
+	mesh_extra_width = v;
+	if (road_flat_reach() > 0.f) notify_changed();
+	on_mesh_setting_changed();
 }
 
 float TerrainPath::get_slope_reach() const {
@@ -1847,8 +1863,9 @@ void TerrainPath::on_mesh_setting_changed() {
 void TerrainPath::set_mesh_type(int v) {
 	v = std::min(2, std::max(0, v));
 	if (v == mesh_type) return;
+	const float flat = road_flat_reach();
 	mesh_type = v;
-	if (bank_wetness > 0.f && path_mode != 1) notify_changed(); // water or not: wet banks or not
+	if ((bank_wetness > 0.f && path_mode != 1) || road_flat_reach() != flat) notify_changed(); // wet banks, the flat ground under a road mesh's edges
 	// starting points, like path_mode (a saved mesh_cast_shadows loads after this and wins)
 	if (v == 2) mesh_cast_shadows = false; // water usually casts no shadow
 	if (v == 1) mesh_cast_shadows = true;
@@ -2013,7 +2030,7 @@ uint64_t TerrainPath::mesh_inputs() const {
 	const PackedVector3Array cl = get_centerline(4.f);
 	float reach = 0.f;
 	for (float w : widths_along(std::max((int64_t)2, cl.size()))) reach = std::max(reach, 0.5f * w);
-	reach += shoulder_width + std::max(0.f, get_slope_reach()) + mesh_extra_width + 10.f;
+	reach += shoulder_width + std::max(0.f, get_slope_reach()) + mesh_extra_width + road_flat_reach() + 10.f;
 	h.word(ts->ground_print(cl, reach));
 	for (TerrainArea *l : lakes_near()) {
 		h.word(l->get_instance_id());
@@ -2092,12 +2109,9 @@ void TerrainPath::build_surface_mesh() {
 	const float ground_step = terrain_object ? std::max(0.01f, (float)(double)terrain_object->call("get_vertex_spacing")) : 1.f;
 	auto H = [&](float x, float z, float fb) {
 		if (!ts) return fb;
-		if (!water) {
-			const float h = ts->get_terrain_height(Vector3(x, 0.f, z));
-			return std::isfinite(h) ? h : fb;
-		}
-		// Water: the ground as it is drawn, blended between its vertices. Terrain3D's get_height gives the nearest one's
-		// height: a bed read that way is a staircase, and the water followed its steps. (Each vertex is asked for once.)
+		// The ground as it is drawn, blended between its vertices. Terrain3D's get_height gives the height of the vertex at
+		// one corner of the square: a slope read that way is a staircase, up to half a metre off to one side; water followed
+		// its steps, and roads sank into the ground. (Each vertex is asked for once.)
 		const float gx = std::floor(x / ground_step), gz = std::floor(z / ground_step), fx = x / ground_step - gx, fz = z / ground_step - gz;
 		float c[4];
 		for (int k = 0; k < 4; k++) {
@@ -2498,12 +2512,49 @@ void TerrainPath::build_surface_mesh() {
 			white[i] = f;
 		}
 	}
+	const int row = segs + 1;
+	std::vector<float> road_y; // a road's vertices
+	if (!water) {
+		std::vector<Vector2> at((size_t)n * row);
+		road_y.resize(at.size());
+		for (int i = 0; i < n; i++)
+			for (int j = 0; j <= segs; j++) {
+				const float lat = el[i] + (-er[i] - el[i]) * (float)j / (float)segs;
+				const Vector2 p(cl[i].x + nrm[i].x * lat, cl[i].z + nrm[i].y * lat);
+				at[(size_t)i * row + j] = p;
+				road_y[(size_t)i * row + j] = H(p.x, p.y, cl[i].y - get_surface_offset()) + mesh_offset;
+			}
+		// over a bump between its vertices the road is raised, so no ground shows through it
+		std::vector<float> raise(at.size(), 0.f);
+		const float least = 0.5f * std::max(0.f, mesh_offset);
+		for (int i = 0; i + 1 < n && !preview_build; i++) // (while dragging, the ground isn't carved here yet)
+			for (int j = 0; j < segs; j++) {
+				const size_t v[4] = { (size_t)i * row + j, (size_t)i * row + j + 1, (size_t)(i + 1) * row + j, (size_t)(i + 1) * row + j + 1 };
+				const float len = std::max(at[v[0]].distance_to(at[v[2]]), at[v[0]].distance_to(at[v[1]]));
+				const int m = std::min(16, std::max(3, (int)std::ceil(3.f * len / ground_step)));
+				float need = 0.f;
+				for (int a = 0; a <= m; a++)
+					for (int b = 0; b <= m; b++) {
+						const float s = (float)a / (float)m, t = (float)b / (float)m; // across, along
+						// in the quad's two triangles (0 1 2 and 1 3 2, as indexed below)
+						const float w[4] = { std::max(0.f, 1.f - s - t), s + t <= 1.f ? s : 1.f - t, s + t <= 1.f ? t : 1.f - s, std::max(0.f, s + t - 1.f) };
+						Vector2 p;
+						float y = 0.f;
+						for (int k = 0; k < 4; k++) p += at[v[k]] * w[k], y += road_y[v[k]] * w[k];
+						need = std::max(need, H(p.x, p.y, -1e30f) + least - y);
+					}
+				for (size_t k : v) raise[k] = std::max(raise[k], need);
+			}
+		for (size_t k = 0; k < raise.size(); k++) road_y[k] += raise[k];
+		if (loop) // the seam's two rows are one
+			for (int j = 0; j <= segs; j++) road_y[j] = road_y[(size_t)(n - 1) * row + j] = std::max(road_y[j], road_y[(size_t)(n - 1) * row + j]);
+	}
 	for (int i = 0; i < n; i++) {
 		for (int j = 0; j <= segs; j++) {
 			const float q = (float)j / (float)segs;
 			const float lat = el[i] + (-er[i] - el[i]) * q; // +left ... -right
 			const float x = cl[i].x + nrm[i].x * lat, z = cl[i].z + nrm[i].y * lat;
-			const float y = water ? lvl[i] : H(x, z, cl[i].y - get_surface_offset()) + mesh_offset;
+			const float y = water ? lvl[i] : road_y[(size_t)i * row + j];
 			st->set_uv(Vector2(q, along[i] / uvs));
 			st->set_uv2(Vector2(-lat, along[i])); // metres: across (+ right, the same way as UV.x) and along, for flow shaders
 			st->set_color(Color(1.f, 1.f, 1.f, 1.f - std::fabs(2.f * q - 1.f))); // alpha 1 at the centre, 0 at the edges
@@ -2514,7 +2565,6 @@ void TerrainPath::build_surface_mesh() {
 			st->add_vertex(Vector3(x, y, z));
 		}
 	}
-	const int row = segs + 1;
 	for (int i = 0; i + 1 < n; i++) {
 		for (int j = 0; j < segs; j++) {
 			const int a = i * row + j, b = (i + 1) * row + j, c = i * row + j + 1, d = (i + 1) * row + j + 1;
