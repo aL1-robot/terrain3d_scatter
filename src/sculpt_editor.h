@@ -65,6 +65,7 @@ public:
 	// The area being painted has no move gizmo (it would cover the brush, and isn't used while painting).
 	void sync_gizmo_hidden();
 	void set_painting_mode(bool v);
+	bool panel_open = false; // the inspector's paint tools: closed at first, then as left
 	bool get_paint_mode_setting() const { return paint_mode; }
 	void set_tool(int p_tool);
 	void start_pick(Pick p_pick);
@@ -86,7 +87,7 @@ public:
 private:
 	ScatterEditorPlugin *plugin = nullptr;
 	uint64_t area_id = 0;
-	bool paint_mode = true;
+	bool paint_mode = false; // off whenever another area is selected
 	Pick pick = PICK_NONE;
 	bool painting = false;
 	bool drawing_slope = false;
@@ -145,6 +146,9 @@ private:
 	TerrainArea *area() const;
 	EditorSpinSlider *add_slider(Control *p_parent, const char *p_label, const char *p_suffix, double p_min, double p_max, double p_step, const char *p_tip);
 	void sync();
+	Button *header = nullptr;
+	VBoxContainer *box = nullptr; // everything under the header
+	void on_header();
 	void on_mode(bool p_paint);
 	Label *mode_hint = nullptr;
 	void on_tool(int p_tool);

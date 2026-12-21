@@ -71,6 +71,7 @@ void ScatterSculptEditor::set_area(TerrainArea *p_area) {
 	if (id == area_id) return;
 	end_stroke(true);
 	area_id = id;
+	paint_mode = false; // a newly selected area is edited like any other node until painting is asked for
 	has_hover = false;
 	pick = PICK_NONE;
 	sync_gizmo_hidden();
@@ -677,10 +678,18 @@ EditorSpinSlider *SculptPanel::add_slider(Control *p_parent, const char *p_label
 void SculptPanel::setup(TerrainArea *p_area) {
 	area_id = p_area->get_instance_id();
 	add_theme_constant_override("separation", 4);
+	header = memnew(Button); // as the Outline tools' header
+	header->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+	header->set_tooltip_text("Click to show or hide the paint tools.");
+	header->connect("pressed", callable_mp(this, &SculptPanel::on_header));
+	add_child(header);
+	box = memnew(VBoxContainer);
+	box->add_theme_constant_override("separation", 4);
+	add_child(box);
 	{ // the mode, as two buttons side by side: the active one is filled
 		HBoxContainer *modes = memnew(HBoxContainer);
 		modes->add_theme_constant_override("separation", 2);
-		add_child(modes);
+		box->add_child(modes);
 		Ref<ButtonGroup> mgroup;
 		mgroup.instantiate();
 		const Ref<StyleBoxFlat> on = scatter_selected_style();
@@ -709,10 +718,10 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	mode_hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	mode_hint->set_custom_minimum_size(Vector2(50, 0));
 	mode_hint->set_modulate(Color(1, 1, 1, 0.6f));
-	add_child(mode_hint);
+	box->add_child(mode_hint);
 
 	HFlowContainer *row = memnew(HFlowContainer);
-	add_child(row);
+	box->add_child(row);
 	Ref<ButtonGroup> group;
 	group.instantiate();
 	for (int i = 0; i < sc::SCULPT_TOOL_COUNT; i++) {
@@ -732,7 +741,7 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	}
 
 	HBoxContainer *brush_row = memnew(HBoxContainer);
-	add_child(brush_row);
+	box->add_child(brush_row);
 	VBoxContainer *pv = memnew(VBoxContainer);
 	brush_row->add_child(pv);
 	preview = memnew(TextureRect);
@@ -796,10 +805,10 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	texture_grid->add_theme_constant_override("h_separation", 3);
 	texture_grid->add_theme_constant_override("v_separation", 3);
 	texture_box->add_child(texture_grid);
-	add_child(texture_box);
+	box->add_child(texture_box);
 
 	HFlowContainer *f = memnew(HFlowContainer);
-	add_child(f);
+	box->add_child(f);
 	size = add_slider(f, "Size", "m", 0.1, 200.0, 0.1, "Brush size in metres. [ and ] change it too. Type a value for more than 200 m.");
 	size->set_allow_greater(true);
 	strength = add_slider(f, "Strength", "%", 0.1, 100.0, 0.1, "How much one stamp does. Type a value for more than 100 %.");
@@ -846,9 +855,9 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	slope_draw->connect("toggled", callable_mp(this, &SculptPanel::on_check));
 	f->add_child(slope_draw);
 
-	add_child(memnew(HSeparator));
+	box->add_child(memnew(HSeparator));
 	HFlowContainer *g = memnew(HFlowContainer);
-	add_child(g);
+	box->add_child(g);
 	layer = memnew(OptionButton);
 	layer->set_fit_to_longest_item(false);
 	layer->set_tooltip_text("The paint layer new strokes go into. Add, remove and set up layers (Stamps, Strength, on/off) under Paint Layers in the inspector.");
@@ -885,8 +894,8 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	info->set_modulate(Color(1, 1, 1, 0.6f));
 	info->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	info->set_custom_minimum_size(Vector2(50, 0));
-	add_child(info);
-	add_child(memnew(HSeparator));
+	box->add_child(info);
+	box->add_child(memnew(HSeparator));
 	collapse_dialog = memnew(ConfirmationDialog);
 	collapse_dialog->set_title("Collapse strokes?");
 	collapse_dialog->set_text("The fill and all height strokes of this area become one stored layer.\nIt updates faster, but Height, Smooth and Slope strokes will no longer follow\nchanges to the ground or paths under them. Ctrl+Z undoes it.");
@@ -911,6 +920,13 @@ void SculptPanel::sync() {
 	syncing = true;
 	const ScatterSculptEditor::Settings &s = e->settings;
 	const bool on = e->get_paint_mode_setting();
+	const String title = String::utf8(e->panel_open ? "▾  " : "▸  ") + "Paint tools" + (on && !e->panel_open ? " (painting, Esc in the viewport stops)" : "");
+	if (header->get_text() != title) header->set_text(title);
+	box->set_visible(e->panel_open);
+	if (!e->panel_open) {
+		syncing = false;
+		return;
+	}
 	paint_button->set_pressed_no_signal(on);
 	edit_button->set_pressed_no_signal(!on);
 	const String hint = on ? "Painting. To stop, press Esc in the viewport or click Edit outline." : "Not painting. Click Paint terrain, or a tool, to paint.";
@@ -1049,6 +1065,11 @@ void SculptPanel::sync_textures(TerrainArea *p_area) {
 
 void SculptPanel::on_texture(int p_id) {
 	if (ScatterSculptEditor *e = ed()) e->settings.texture = p_id;
+	sync();
+}
+
+void SculptPanel::on_header() {
+	if (ScatterSculptEditor *e = ed()) e->panel_open = !e->panel_open;
 	sync();
 }
 

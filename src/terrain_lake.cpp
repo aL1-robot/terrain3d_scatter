@@ -66,8 +66,9 @@ bool TerrainArea::make_lake_def(sc::LakeDef &r_def) {
 	r_def.bed_texture = lake_bed_texture;
 	r_def.texture_blend = lake_texture_blend;
 	r_def.natural = lake_natural_shape;
-	const CharString uid = get_area_uid().utf8();
-	r_def.seed = sc::sculpt_hash(uid.get_data(), (size_t)uid.length(), 0x1A4Eull);
+	// the same for every lake (the noise is in world metres, so each differs by its place). Not from the area's id: a new
+	// lake has none until its scene is saved, and its bed would change shape then.
+	r_def.seed = sc::sculpt_hash("", 0, 0x1A4Eull);
 	return true;
 }
 
