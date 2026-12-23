@@ -571,6 +571,7 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND_RANGE(ScatterLayer, tilt_max_degrees, Variant::FLOAT, "0,90,0.1,suffix:deg")
 	SC_BIND_RANGE(ScatterLayer, align_to_normal, Variant::FLOAT, "0,1,0.01")
 	SC_BIND_RANGE(ScatterLayer, sink_depth, Variant::FLOAT, "-5,5,0.01,or_less,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, sink_on_slopes, Variant::FLOAT, "0,5,0.01,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, color_variation, Variant::FLOAT, "0,1,0.01")
 	SC_BIND_RANGE(ScatterLayer, scale_skew, Variant::FLOAT, "0,1,0.01")
 	SC_BIND_ENUM(ScatterLayer, slope_orientation, "Random,Downhill,Across slope")

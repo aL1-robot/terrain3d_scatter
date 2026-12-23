@@ -694,6 +694,39 @@ int main() {
 			if (std::fabs(in.r - 0.1f * sc_len) > 1e-3f) scale_ok = false;
 		}
 		CHECK(scale_ok, "D4: scale curve shrinks each instance by its slope, footprint shrinks with it");
+		{ // sink_on_slopes: the base's downhill edge reaches the ground
+			LayerParams sunk = base; sunk.sink = 0.1f; sunk.scale_min = sunk.scale_max = 1.5f;
+			LayerParams off = sunk; off.sink_slope = 0.f;
+			LayerParams on = sunk; on.sink_slope = 0.8f;
+			LayerParams al = on; al.align_to_normal = 1.f;
+			std::vector<Instance> v0, v1, v2; run(off, v0); run(on, v1); run(al, v2);
+			bool right = v0.size() == v1.size() && !v0.empty(), aligned = v2.size() == v0.size();
+			float flattest = 90.f, flat_extra = 9.f, steepest = 0.f;
+			for (size_t i = 0; right && aligned && i < v0.size(); i++) {
+				const float deg = slope_at(v0[i].gx, v0[i].gz), extra = v0[i].oy - v1[i].oy;
+				if (std::fabs(extra - 0.8f * 1.5f * std::tan(deg * 0.017453293f)) > 0.01f || v1[i].ox != v0[i].ox || v1[i].oz != v0[i].oz) right = false;
+				const float dx = v2[i].ox - v2[i].gx, dy = v2[i].oy - v2[i].gy, dz = v2[i].oz - v2[i].gz;
+				if (std::fabs(std::sqrt(dx * dx + dy * dy + dz * dz) - 0.15f) > 0.01f) aligned = false;
+				if (deg < flattest) flattest = deg, flat_extra = extra;
+				steepest = std::max(steepest, deg);
+			}
+			printf("      sink_on_slopes: slopes %.2f to %.1f deg, extra sink on the flattest %.3f m\n", flattest, steepest, flat_extra);
+			CHECK(right && steepest > 20.f, "sink_on_slopes: upright instances sink radius * scale * tan(slope) more, straight down");
+			CHECK(flat_extra < 0.02f, "sink_on_slopes: next to nothing on flat ground");
+			CHECK(aligned, "sink_on_slopes: an instance that follows the slope gets only its sink_depth");
+			std::vector<float> cliff_h(256 * 256);
+			for (int z = 0; z < 256; z++) for (int x = 0; x < 256; x++) cliff_h[z * 256 + x] = 5.f * x; // about 79 deg
+			TerrainView cliff; cliff.region_size = 256; cliff.vertex_spacing = 1.f;
+			std::vector<uint32_t> cliff_c(256 * 256, 1u << 27);
+			cliff.add_region(0, 0, cliff_h.data(), cliff_c.data());
+			Scene cs; cs.terrain = &cliff; cs.layers = { on };
+			CellGenerator cg(cs);
+			const CellResult cr = cg.generate(2, 2);
+			bool capped = !cr.per_layer[0].empty();
+			for (const Instance &in : cr.per_layer[0]) capped = capped && std::fabs((in.gy - in.oy) - (0.15f + 0.8f * 1.5f * std::tan(1.04719755f))) < 0.01f;
+			CHECK(capped, "sink_on_slopes: a cliff counts as 60 degrees");
+			CHECK(hash_layer(off) == hash_layer(sunk) && hash_layer(on) != hash_layer(off), "sink_on_slopes: changes the layer's cache key when used");
+		}
 		LayerParams hi = base; hi.height_density = { 1.f, 0.f }; hi.height_curve_from = -8.f; hi.height_curve_to = 8.f;
 		std::vector<Instance> hv; run(hi, hv);
 		size_t low = 0, high = 0;

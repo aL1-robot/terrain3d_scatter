@@ -507,6 +507,7 @@ struct LayerParams {
 	float tilt_max = 0.f; // radians of random tilt
 	float align_to_normal = 0.f; // 0..1
 	float sink = 0.f; // metres into the ground (scaled)
+	float sink_slope = 0.f; // radius (m, scaled) of the base whose downhill edge must reach sloping ground; 0 = off
 	float color_variation = 0.f; // darkening 0..1
 
 	float slope_min = 0.f, slope_max = 90.f; // degrees
@@ -1283,6 +1284,7 @@ inline uint64_t hash_layer(const LayerParams &L) {
 		r.word(L.along->seed);
 		if (L.along->loop) r.word(0x6c6f6f70ull);
 	}
+	if (L.sink_slope > 0.f) r.f(L.sink_slope), r.word(0x73696e6b736cull); // only when used: other layers keep their key
 	if (L.wind_on) { // W1: only when on, so the keys of every layer without wind stay as they were
 		r.i(1);
 		r.f(L.wind_a); // the table slots only: the wind's values are read live from the table
@@ -2323,6 +2325,15 @@ private:
 		in.ox = c.x - ux * L.sink * s;
 		in.oy = c.ts.y - uy * L.sink * s;
 		in.oz = c.z - uz * L.sink * s;
+		if (L.sink_slope > 0.f) {
+			// The base's downhill edge hangs radius * tan(angle) above the ground. The angle is between the ground and the
+			// instance's own up, so one aligned to the slope isn't sunk for it. Capped at 60 degrees: on cliffs tan runs away.
+			const float ca = std::min(1.f, std::max(0.5f, ux * c.ts.nx + uy * c.ts.ny + uz * c.ts.nz));
+			const float extra = L.sink_slope * s * std::sqrt(1.f - ca * ca) / ca;
+			in.ox -= ux * extra;
+			in.oy -= uy * extra;
+			in.oz -= uz * extra;
+		}
 		in.r = L.footprint * s;
 		in.rank = c.rank;
 		in.color = 1.f - L.color_variation * u01(c.h, 9);

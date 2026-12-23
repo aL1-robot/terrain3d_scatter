@@ -110,6 +110,9 @@
 		<member name="sink_depth" type="float" setter="set_sink_depth" getter="get_sink_depth" default="0.0">
 			Metres to push into the ground (scaled with the instance). Hides the base of rocks. Negative lifts.
 		</member>
+		<member name="sink_on_slopes" type="float" setter="set_sink_on_slopes" getter="get_sink_on_slopes" default="0.0">
+			Sinks instances deeper the steeper the ground is, so their base doesn't float on the downhill side. Set it to the radius of the object's base in metres, before scaling (a trunk with its roots, not the crown). Each instance then sinks, on top of [member sink_depth], just far enough for the downhill edge of that base to reach the ground: with 0.8, about 0.3 m on a 20 degree slope, 0.8 m at 45 and nothing on flat ground. Ground steeper than 60 degrees counts as 60. Instances that already follow the slope ([member align_to_normal]) sink less. 0 = off.
+		</member>
 		<member name="color_variation" type="float" setter="set_color_variation" getter="get_color_variation" default="0.0">
 			Random darkening (0 to 1) written to the instance colour. Needs a material that uses instance colour.
 		</member>

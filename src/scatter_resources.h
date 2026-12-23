@@ -416,6 +416,7 @@ public:
 	SC_PROP(float, tilt_max_degrees, 0.f)
 	SC_PROP(float, align_to_normal, 0.f)
 	SC_PROP(float, sink_depth, 0.f)
+	SC_PROP(float, sink_on_slopes, 0.f) // m: radius of the base, sunk until its downhill edge reaches the ground
 	SC_PROP(float, color_variation, 0.f)
 	// N2: 0..1, 0 = sizes evenly between scale_min and scale_max; more = many small, few large
 	SC_PROP(float, scale_skew, 0.f)

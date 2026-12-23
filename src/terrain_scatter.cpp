@@ -1612,6 +1612,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.tilt_max = Math::deg_to_rad(L.tilt_max_degrees);
 		p.align_to_normal = L.align_to_normal;
 		p.sink = L.sink_depth;
+		p.sink_slope = std::max(0.f, L.sink_on_slopes);
 		p.color_variation = L.color_variation;
 		if (L.wind_enabled) { // W1: the instances carry their rows of the wind table; the wind itself is read from there
 			const int area_slot = p_area ? p_area->wind_slot_for_scatter() : 0; // 0: the default wind
