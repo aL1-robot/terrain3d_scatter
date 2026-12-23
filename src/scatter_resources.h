@@ -535,6 +535,8 @@ public:
 	// L1 LOD: settings of "Generate LODs" (nothing happens until it is pressed). SC_TOOL_PROP: no `changed`, which
 	// would re-scatter the layer although placement doesn't use them.
 	SC_TOOL_PROP(int, lod_mesh_levels, 3)
+	SC_TOOL_PROP(bool, lod_shadow_proxy, true) // L5: foliage casts shadows with its cheapest mesh level
+	SC_TOOL_PROP(bool, lod_model_levels, true) // L4: the model's own LOD1, LOD2 ... as mesh levels when they are cheaper
 	SC_TOOL_PROP(bool, lod_leaf_reduction, true) // L3: leaf cards: fewer, larger cards instead of the simplifier
 	SC_TOOL_PROP(float, lod_leaf_pixel_error, 8.f)
 	SC_TOOL_PROP(float, lod_leaf_distance, 0.f) // where the first fewer-leaves level starts; 0 = from lod_leaf_pixel_error

@@ -42,6 +42,7 @@
 
 #include "core/auto_lod.h"
 #include "core/leaf_reduce.h"
+#include "core/lod_compare.h"
 #include "core/voxel_shell.h"
 #include "scatter_inspector.h"
 #include "scatter_resources.h"
@@ -159,6 +160,7 @@ struct Level {
 	float error = 0.f; // m, unscaled
 	int triangles = 0;
 	bool fewer_leaves = false; // L3: a leaf surface has fewer, larger cards
+	int own = -1; // L4: the model's own level (the digit of its LOD<n> node), -1 = made here
 };
 
 // Cut-out transparency (or alpha hash): leaves.
@@ -257,6 +259,94 @@ std::vector<Level> simplify(const Ref<Mesh> &p_mesh, const Ref<Material> &p_over
 		out.push_back(lv);
 	}
 	return out;
+}
+
+// L4 one surface as engine-free arrays (triangles only)
+void surface_arrays(const Ref<Mesh> &p_mesh, int p_surface, std::vector<sc::V3> &r_pos, std::vector<int> &r_idx) {
+	const Array arr = p_mesh->surface_get_arrays(p_surface);
+	const PackedVector3Array v = arr[Mesh::ARRAY_VERTEX];
+	const PackedInt32Array ix = arr[Mesh::ARRAY_INDEX];
+	const int64_t base = (int64_t)r_pos.size();
+	for (int64_t i = 0; i < v.size(); i++) r_pos.push_back(to_v3(v[i]));
+	if (ix.is_empty())
+		for (int64_t i = 0; i + 2 < v.size(); i += 3) r_idx.insert(r_idx.end(), { (int)(base + i), (int)(base + i + 1), (int)(base + i + 2) });
+	else
+		for (int64_t i = 0; i < ix.size(); i++) r_idx.push_back((int)(base + ix[i]));
+}
+
+int mesh_triangles(const Ref<Mesh> &p_mesh) {
+	int n = 0;
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		const Array arr = p_mesh->surface_get_arrays(s);
+		const PackedInt32Array ix = arr[Mesh::ARRAY_INDEX];
+		n += ix.is_empty() ? (int)PackedVector3Array(arr[Mesh::ARRAY_VERTEX]).size() / 3 : (int)ix.size() / 3;
+	}
+	return n;
+}
+
+// L4 the model's own LOD levels: the other "...LOD<digit>" meshes of its scene (Terrain3D draws them as LOD1, LOD2 ...
+// when no LODs are generated), at the drawn mesh's place. Their error is measured against the full mesh
+// (sc::lod_level_error, per surface when the surfaces match, else as a whole). In a mesh with leaf cards it counts
+// p_leaf_scale times (lod_leaf_pixel_error, as the thinned leaves): a tree's own levels drop branches inside the crown,
+// geometrically far off but hidden among the leaves. They join the simplified levels in p_levels; per error, only a
+// level with at most 4/5 of the triangles of the closer one is kept, so whichever is cheaper for its error wins.
+void add_model_levels(Node *p_src, MeshInstance3D *p_drawn, const Ref<Mesh> &p_full, const Ref<Material> &p_override, float p_leaf_scale, int p_full_tris, int p_max, std::vector<Level> &r_levels, PackedStringArray &r_notes) {
+	if (!p_src || !p_drawn || p_full.is_null() || p_max <= 0) return;
+	const Transform3D at = relative_xform(p_drawn, p_src);
+	bool leaves = false;
+	for (int s = 0; s < p_full->get_surface_count(); s++) leaves = leaves || is_cutout(p_override.is_valid() ? p_override : p_full->surface_get_material(s));
+	std::vector<std::vector<sc::V3>> full_pos((size_t)p_full->get_surface_count());
+	std::vector<std::vector<int>> full_idx((size_t)p_full->get_surface_count());
+	for (int s = 0; s < p_full->get_surface_count(); s++) surface_arrays(p_full, s, full_pos[(size_t)s], full_idx[(size_t)s]);
+	std::vector<Level> own;
+	TypedArray<Node> found = p_src->find_children("*LOD?", "MeshInstance3D", true, false);
+	for (int i = 0; i < found.size(); i++) {
+		MeshInstance3D *m = Object::cast_to<MeshInstance3D>((Object *)found[i]);
+		if (!m || m == p_drawn) continue;
+		const String n = m->get_name();
+		const int digit = (int)n.unicode_at(n.length() - 1) - '0';
+		Ref<ArrayMesh> mesh = m->get_mesh();
+		if (mesh.is_null()) continue;
+		if (!relative_xform(m, p_src).is_equal_approx(at)) {
+			r_notes.push_back(String("model's ") + n + String(" not used: placed differently from the full mesh"));
+			continue;
+		}
+		const int tris = mesh_triangles(mesh);
+		if (tris >= p_full_tris || tris == 0) continue;
+		float err = 0.f;
+		if (mesh->get_surface_count() == p_full->get_surface_count()) {
+			for (int s = 0; s < mesh->get_surface_count(); s++) {
+				std::vector<sc::V3> pos;
+				std::vector<int> idx;
+				surface_arrays(mesh, s, pos, idx);
+				err = std::max(err, sc::lod_level_error(full_pos[(size_t)s], full_idx[(size_t)s], pos, idx));
+			}
+		} else { // surfaces don't match: compare the whole meshes
+			std::vector<sc::V3> pa, pb;
+			std::vector<int> ia, ib;
+			for (int s = 0; s < p_full->get_surface_count(); s++) surface_arrays(p_full, s, pa, ia);
+			for (int s = 0; s < mesh->get_surface_count(); s++) surface_arrays(mesh, s, pb, ib);
+			err = sc::lod_level_error(pa, ia, pb, ib);
+		}
+		Level lv;
+		lv.mesh = mesh;
+		lv.error = err * (leaves ? p_leaf_scale : 1.f);
+		lv.triangles = tris;
+		lv.own = digit;
+		own.push_back(lv);
+	}
+	if (own.empty()) return;
+	r_levels.insert(r_levels.end(), own.begin(), own.end());
+	std::stable_sort(r_levels.begin(), r_levels.end(), [](const Level &a, const Level &b) { return a.error < b.error; });
+	std::vector<Level> kept;
+	int prev = p_full_tris;
+	for (const Level &lv : r_levels) {
+		if ((int)kept.size() >= p_max) break;
+		if (lv.triangles > 0.8f * prev) continue;
+		prev = lv.triangles;
+		kept.push_back(lv);
+	}
+	r_levels = kept;
 }
 
 struct Impostor {
@@ -875,6 +965,9 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 	// lod_leaf_distance: the error that switches in there (lod_switch_distance is proportional to the error)
 	const float leaf_err = p_layer->get_lod_leaf_distance() > 0.f ? p_layer->get_lod_leaf_distance() / (sc::lod_switch_distance(1.f, px) * scale) : 0.f;
 	std::vector<Level> levels = simplify(mesh, p_asset->call("get_material_override"), p_layer->get_lod_leaf_reduction(), leaf_scale, leaf_err, std::min(8, std::max(0, p_layer->get_lod_mesh_levels())), full_tris);
+	PackedStringArray model_notes;
+	if (p_layer->get_lod_model_levels()) // L4: the model's own LOD1, LOD2 ... compete with the simplified levels
+		add_model_levels(src, drawn, mesh, p_asset->call("get_material_override"), leaf_scale, full_tris, std::min(8, std::max(0, p_layer->get_lod_mesh_levels())), levels, model_notes);
 
 	Ref<Material> override_mat = p_asset->call("get_material_override");
 	const bool want_imp = p_layer->get_lod_impostor() && override_mat.is_null();
@@ -942,8 +1035,9 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 		if (d >= mesh_end || d >= view_end || (!starts.empty() && d <= starts.back())) continue;
 		starts.push_back(d);
 		chain.push_back(lv.mesh);
-		parts.push_back(String::num_int64(lv.triangles) + String(" (") + String::num(d, 0) + (lv.fewer_leaves ? " m, fewer leaves)" : " m)"));
+		parts.push_back(String::num_int64(lv.triangles) + String(" (") + String::num(d, 0) + (lv.own >= 0 ? String(" m, model's LOD") + String::num_int64(lv.own) + ")" : String(lv.fewer_leaves ? " m, fewer leaves)" : " m)")));
 	}
+	const int mesh_count = (int)chain.size(); // LOD0 and the mesh levels (the shell and impostor come after)
 	Ref<Texture2D> at, nt;
 	const bool add_shell = shell.mesh.is_valid() && shell_dist < view_end && chain.size() < 9;
 	const bool add_imp = want_imp && imp_dist < view_end && chain.size() + (add_shell ? 1 : 0) < 10;
@@ -977,6 +1071,7 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 		parts.push_back(String("no impostor: ") + no_room);
 	}
 	if (!shell_note.is_empty()) parts.push_back(shell_note);
+	for (int i = 0; i < model_notes.size(); i++) parts.push_back(model_notes[i]);
 	if (chain.size() < 2) {
 		memdelete(src);
 		// say what was missing: the mesh levels, and the stand-ins that were off or didn't fit
@@ -1024,7 +1119,16 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 	p_asset->call("set_last_lod", last);
 	p_asset->call("set_last_shadow_lod", last); // the impostor faces the light in the shadow pass: its shadow has the right outline
 	p_asset->call("set_fade_margin", std::min(8.f, std::max(0.5f, 0.1f * starts.front())));
-	res["line"] = name + String(": ") + String(" -> ").join(parts) + String(", drawn to ") + String::num(std::max(draw_end, starts.back() + 1.f), 0) + " m";
+	// L5 shadow proxy: foliage casts its shadows nearby with its cheapest mesh level (Terrain3D's shadow_impostor: the
+	// closer levels cast none, that level's shadow stands in for them). Thousands of alpha-tested leaf cards are the
+	// costly part of a tree's shadow, and a shadow on the ground or another crown doesn't show which leaves made it.
+	String shadow_note;
+	if (p_asset->has_method("set_shadow_impostor")) {
+		const bool proxy = p_layer->get_lod_shadow_proxy() && mesh_count >= 2 && materials_use(mesh, override_mat, 1);
+		p_asset->call("set_shadow_impostor", proxy ? mesh_count - 1 : 0);
+		if (proxy) shadow_note = String(", shadows from LOD") + String::num_int64(mesh_count - 1);
+	}
+	res["line"] = name + String(": ") + String(" -> ").join(parts) + String(", drawn to ") + String::num(std::max(draw_end, starts.back() + 1.f), 0) + " m" + shadow_note;
 	if (scatter_wind_has(p_asset)) { // W1: the wind materials go onto the new levels
 		scatter_wind_rebase(p_asset);
 		res["line"] = String(res["line"]) + " (wind materials kept)";

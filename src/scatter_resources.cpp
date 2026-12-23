@@ -694,6 +694,8 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND_RANGE(ScatterLayer, lod_pixel_error, Variant::FLOAT, "0.25,20,0.05,or_greater,suffix:px") // every automatic distance
 	ADD_SUBGROUP("1. Mesh levels (close up)", "");
 	SC_BIND_RANGE(ScatterLayer, lod_mesh_levels, Variant::INT, "0,8,1")
+	SC_BIND(ScatterLayer, lod_model_levels, Variant::BOOL)
+	SC_BIND(ScatterLayer, lod_shadow_proxy, Variant::BOOL)
 	SC_BIND(ScatterLayer, lod_leaf_reduction, Variant::BOOL)
 	SC_BIND_RANGE(ScatterLayer, lod_leaf_pixel_error, Variant::FLOAT, "1,32,0.5,or_greater,suffix:px")
 	SC_BIND_RANGE(ScatterLayer, lod_leaf_distance, Variant::FLOAT, "0,2000,1,or_greater,suffix:m")

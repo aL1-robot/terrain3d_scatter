@@ -4,6 +4,7 @@
 #include "../src/core/auto_lod.h"
 #include "../src/core/voxel_shell.h"
 #include "../src/core/leaf_reduce.h"
+#include "../src/core/lod_compare.h"
 #include "../src/core/scatter_record.h"
 #include "../src/core/collision_stream.h"
 #include "../src/core/outline_edit.h"
@@ -5476,6 +5477,40 @@ int main() {
 		LakeDef m = L;
 		m.shape = other;
 		CHECK(lkey(LakeDef(L)) == lwas && differs && lkey(m) != lwas, "hash_lake: the same lake keeps its key, every changed setting gives another");
+	}
+
+	{ // L4 lod_level_error: the error of a model's own LOD level against its full mesh
+		// a 4 x 4 m grid of 0.5 m quads at y = 0 (the "full mesh")
+		auto grid = [](float y, float size, int n, std::vector<V3> &pos, std::vector<int> &idx) {
+			const int b = (int)pos.size();
+			for (int j = 0; j <= n; j++)
+				for (int i = 0; i <= n; i++) pos.push_back({ size * i / n, y, size * j / n });
+			for (int j = 0; j < n; j++)
+				for (int i = 0; i < n; i++) {
+					const int a = b + j * (n + 1) + i;
+					idx.insert(idx.end(), { a, a + 1, a + n + 2, a, a + n + 2, a + n + 1 });
+				}
+		};
+		std::vector<V3> pa, pb, pc, pd;
+		std::vector<int> ia, ib, ic, id;
+		grid(0.f, 4.f, 8, pa, ia);
+		grid(0.f, 4.f, 1, pb, ib); // the same plane in 2 triangles
+		CHECK(lod_level_error(pa, ia, pb, ib) < 1e-4f, "lod_level_error: a coarser mesh of the same surface is off by nothing");
+		grid(0.1f, 4.f, 1, pc, ic); // lifted by 10 cm
+		const float e = lod_level_error(pa, ia, pc, ic);
+		CHECK(std::fabs(e - 0.1f) < 1e-3f, "lod_level_error: a surface moved 10 cm is off by 10 cm");
+		// the full mesh plus a small far-off piece (2 % of the area, 1 m above): the level without it
+		std::vector<V3> pe = pa;
+		std::vector<int> ie = ia;
+		const int b = (int)pe.size();
+		pe.insert(pe.end(), { { 0.f, 1.f, 0.f }, { 0.565f, 1.f, 0.f }, { 0.565f, 1.f, 0.565f }, { 0.f, 1.f, 0.565f } });
+		ie.insert(ie.end(), { b, b + 1, b + 2, b, b + 2, b + 3 });
+		const float q90 = lod_level_error(pe, ie, pb, ib, 0.9f), q100 = lod_level_error(pe, ie, pb, ib, 1.f);
+		CHECK(q90 < 1e-3f && q100 > 0.9f, "lod_level_error: a twig-sized piece that a level drops counts only at the top quantile (90 %: 0, max: 1 m)");
+		std::vector<V3> empty_p;
+		std::vector<int> empty_i;
+		CHECK(lod_level_error(pa, ia, empty_p, empty_i) > 3.f, "lod_level_error: a level that leaves the surface out is off by about the mesh's size");
+		CHECK(lod_level_error(pa, ia, pc, ic) == e, "lod_level_error: deterministic (fixed samples)");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
