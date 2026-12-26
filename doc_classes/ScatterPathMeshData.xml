@@ -10,7 +10,7 @@
 	</tutorials>
 	<members>
 		<member name="chunks" type="Array" setter="set_chunks" getter="get_chunks" default="[]">
-			One [Dictionary] per drawn part of about 32 m: [code]mesh[/code] ([ArrayMesh] without materials, around [code]origin[/code]), [code]origin[/code] (world position), [code]rule[/code] (index in [member TerrainPath.path_meshes]) and [code]surfaces[/code] (where each of the mesh's surfaces comes from: 1024 x source + surface; source 0 is the rule's mesh, 1 and up its pieces).
+			One [Dictionary] per drawn part of about 32 m: [code]mesh[/code] ([ArrayMesh] without materials, around [code]origin[/code]), [code]origin[/code] (world position), [code]rule[/code] (index in [member TerrainPath.path_meshes]) and [code]surfaces[/code] (where each of the mesh's surfaces comes from: 1024 x source + surface; source 0 is the path mesh's own, 1 and up its modules).
 		</member>
 		<member name="signature" type="int" setter="set_signature" getter="get_signature" default="0">
 			What the meshes were built from (path, ground, settings); while it is the same, nothing is built again.

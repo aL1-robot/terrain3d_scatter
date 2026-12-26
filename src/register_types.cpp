@@ -62,9 +62,12 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(ScatterAreaRule);
 	GDREGISTER_CLASS(TerrainArea);
 	GDREGISTER_CLASS(ScatterPathRule);
+	GDREGISTER_CLASS(ScatterPathStretch); // the old names of the next two, as above
 	GDREGISTER_CLASS(ScatterPathPiece);
-	GDREGISTER_CLASS(ScatterPathStretch);
+	GDREGISTER_CLASS(ScatterPathModule);
+	GDREGISTER_CLASS(ScatterPathFilter);
 	GDREGISTER_CLASS(ScatterPathMesh);
+	GDREGISTER_CLASS(ScatterPathZone);
 	GDREGISTER_CLASS(ScatterPathMeshData);
 	GDREGISTER_CLASS(TerrainPath);
 	GDREGISTER_CLASS(RiverSoundMarker);

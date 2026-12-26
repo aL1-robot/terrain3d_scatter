@@ -533,6 +533,22 @@ void ScatterLayer::_rename_in_areas(const String &p_old, const String &p_new) {
 	}
 }
 
+void ScatterLayer::_validate_property(PropertyInfo &p_property) const {
+	if (p_property.name != StringName("path_zone")) return;
+	const ScatterProfile *prof = owner_profile_id ? Object::cast_to<ScatterProfile>(UtilityFunctions::instance_from_id(owner_profile_id)) : nullptr;
+	const TerrainScatter *ts = prof && prof->owner_scatter_id ? Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id(prof->owner_scatter_id)) : nullptr;
+	if (!ts) return;
+	PackedStringArray names;
+	for (TerrainPath *pth : ts->find_paths()) {
+		if (pth->get_profile().ptr() != prof) continue;
+		const PackedStringArray z = pth->get_zone_names();
+		for (int i = 0; i < z.size(); i++)
+			if (!names.has(z[i])) names.push_back(z[i]);
+	}
+	p_property.hint = PROPERTY_HINT_ENUM_SUGGESTION;
+	p_property.hint_string = String(",").join(names);
+}
+
 // Property layout (groups and order) as before B5c, which renamed the groups; the original names were kept on request.
 void ScatterLayer::_bind_methods() {
 	SC_BIND(ScatterLayer, enabled, Variant::BOOL)
@@ -644,12 +660,13 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND_RANGE(ScatterLayer, path_distance, Variant::FLOAT, "0,100,0.1,or_greater,suffix:m")
 
 	ADD_GROUP("Along path", ""); // 1.1: used when the layer is in a TerrainPath's profile
+	SC_BIND(ScatterLayer, path_zone, Variant::STRING)
 	SC_BIND_RANGE(ScatterLayer, path_spacing, Variant::FLOAT, "0.1,100,0.1,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, path_start, Variant::FLOAT, "0,100,0.1,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, path_offset, Variant::FLOAT, "-20,50,0.05,or_less,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, path_offset_random, Variant::FLOAT, "0,20,0.05,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, path_jitter, Variant::FLOAT, "0,1,0.01")
-	SC_BIND_ENUM(ScatterLayer, path_sides, "Both sides,Left,Right,Centre line")
+	SC_BIND_ENUM(ScatterLayer, path_sides, "Both,Left,Right,Centre line")
 	SC_BIND(ScatterLayer, path_alternate, Variant::BOOL)
 	SC_BIND_ENUM(ScatterLayer, path_facing, "Random,Along the path,Toward the path,Away from the path")
 	SC_BIND_RANGE(ScatterLayer, path_yaw_offset_degrees, Variant::FLOAT, "-180,180,1,suffix:deg")

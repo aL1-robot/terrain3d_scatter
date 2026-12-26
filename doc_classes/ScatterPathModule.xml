@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterPathModule" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A mesh with its own place in the row of a [ScatterPathMesh]: a post, a gate, the end of a wall, a corner tower.
+	</brief_description>
+	<description>
+		Used in [member ScatterPathMesh.modules]. Between its start, its corners and its end, the path is filled with the Segment modules; they are stretched a little so that everything fits without gaps.
+		A fence needs two meshes: the panel in [member ScatterPathMesh.mesh] (or as a Segment module) and the post as a Joint module. Posts then also stand at both ends and at the corners.
+		With [member filters] (or a [member zone]) a Segment module stands only where they hold, and takes the place of the others there: a road section with a double line where one can't see ahead, a kerb for tight bends. The mesh that fills the rest is [member ScatterPathMesh.mesh], or the Segment modules without filters; without any the rest stays empty. Going along the path, the first module in the list whose filters hold is used. It changes where one module ends and the next begins, so with short modules it changes closer to the spot, and a part much shorter than a module can be missed.
+		For something that stands once per part of the path (a sign before a bend, a stop line at a crossing) choose the type Instance.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="deformation" type="int" setter="set_deformation" getter="get_deformation" default="0">
+			[b]Automatic[/b] (0): Joint, Corner and Instance modules keep their shape, a Gate stays straight and is made as long as its opening, the others bend.
+			[b]Deform[/b] (1): follows the curve and the slope, like a wall.
+			[b]Rigid[/b] (2): neither bent nor stretched; it stands upright at the lowest ground under it (posts, towers, a gate). The row comes right up to a Gate that keeps its shape, however wide the road is.
+			Only Segment modules that bend are stretched to fill the path; give a row at least one.
+		</member>
+		<member name="length" type="float" setter="set_length" getter="get_length" default="0.0">
+			How long the module is along the path, in metres: the mesh is stretched or squeezed to it. 0 = the mesh's own length; a Gate is then made as long as its opening. With a length of its own, the row comes right up to the gate, however wide the road is.
+		</member>
+		<member name="forward_axis" type="int" setter="set_forward_axis" getter="get_forward_axis" default="0">
+			Which axis of the mesh runs along the path. [b]Automatic[/b] (0): the longer of X and Z. [b]X[/b] (1), [b]Z[/b] (2). Set it for a module that is deeper than long.
+		</member>
+		<member name="mesh" type="Resource" setter="set_mesh" getter="get_mesh">
+			The module: a [Mesh], or a scene such as a [code].glb[/code], whose meshes are used together. It stands on Y = 0. A Start module has its free end at -X and joins the row at +X, an End module the other way round; on the right side of the path they are mirrored, so this holds there too. (With the length along Z: -Z and +Z.)
+		</member>
+		<member name="overlap" type="float" setter="set_overlap" getter="get_overlap" default="0.0">
+			How far, in metres, the next module in the row covers the end of this one ("next" in the path's direction). For a Start module: how far the first rail lies over it. Not for End and Gate modules, nothing follows them.
+			To put a post behind two rails that overlap, give the post an overlap too: a Joint module as long as its own overlap takes no room in the row.
+		</member>
+		<member name="placement" type="int" setter="set_placement" getter="get_placement" default="0">
+			Instance modules: where in every part of the path that its [member filters] and the row's own zone and filters leave: at its [b]Start[/b] (0), [b]Middle[/b] (1), [b]End[/b] (2), [b]Start and End[/b] (3), or at an [b]Interval[/b] (4, see [member spacing]). The mesh's origin stands there.
+			A mesh whose front is on its +X side faces those who arrive at a start on the right side of the path, and those who come the other way on the left side. On the centre line the one at the end (3) is turned round, so it faces those who come from there.
+		</member>
+		<member name="repeat" type="int" setter="set_repeat" getter="get_repeat" default="1">
+			Segment modules: how many of this one follow each other before the next Segment module has its turn. Nine panels and one gate: 9 and 1.
+		</member>
+		<member name="type" type="int" setter="set_type" getter="get_type" default="0">
+			Where the module goes. Of every type but Segment the first one in the list is used.
+			[b]Segment[/b] (0): fills the path. Several take turns, in the order of the list, beginning again after every corner. They replace [member ScatterPathMesh.mesh].
+			[b]Joint[/b] (1): one between every two Segment modules, and one at the start, the end and the corners when these have no module of their own (posts, pillars).
+			[b]Start[/b] (2): at the path's first point, and where each part that [member ScatterPathMesh.filters] leaves starts.
+			[b]End[/b] (3): at the path's last point, and where each of those parts ends.
+			[b]Corner[/b] (4): centred on every corner, facing half way between both directions (a corner post, pillar or tower). What counts as a corner: [member ScatterPathMesh.corner_angle].
+			[b]Instance[/b] (6): on its own, once per part of the path ([member placement]). It takes no room in the row, so signs and paint can be added to one, and a row can be made of Instances alone. Several can be used. With [member ScatterPathMesh.at_crossings] on Break none stands on the crossing road.
+			[b]Gate[/b] (5): in every opening a road or river makes ([member ScatterPathMesh.at_crossings]). For a gate every few panels, whatever crosses, use a Segment module.
+			On a closed path ([member TerrainPath.closed_loop]) Start and End are only used at openings and at the ends of filtered parts.
+		</member>
+		<member name="filters" type="ScatterPathFilter[]" setter="set_filters" getter="get_filters" default="[]">
+			Segment and Instance modules: only where these filters hold, such as a turn angle, a slope or a drop. They work one after the other, like those of a zone. With a [member zone] too they begin with that zone. Empty, and no zone: everywhere.
+		</member>
+		<member name="spacing" type="float" setter="set_spacing" getter="get_spacing" default="20.0">
+			Instance modules with an Interval: the distance between them. With [member ScatterPathMesh.scalable] it is changed a little, so that one stands at the start and one at the end of every part.
+		</member>
+		<member name="yaw_offset" type="float" setter="set_yaw_offset" getter="get_yaw_offset" default="0.0">
+			Instance modules: turned by this many degrees, counter-clockwise seen from above.
+		</member>
+		<member name="zone" type="String" setter="set_zone" getter="get_zone" default="&quot;&quot;">
+			Segment and Instance modules: only in this one of the path's zones ([member TerrainPath.zones]). Empty = everywhere, or only where the [member filters] hold.
+		</member>
+	</members>
+</class>

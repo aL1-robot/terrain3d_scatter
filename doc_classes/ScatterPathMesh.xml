@@ -4,9 +4,9 @@
 		A mesh repeated along a [TerrainPath] and bent to follow it: a wall, a kerb, a rail, a hedge, a pipe.
 	</brief_description>
 	<description>
-		Used in [member TerrainPath.path_meshes]. The mesh is placed end to end along the path, and every piece bends with the curve and the ground, without gaps or kinks between them. It is cut by itself where the line bends, so a plain box works as well as a finely divided model. Uprights stay vertical on a slope.
-		The mesh should stand on Y = 0 and be as long as one piece along X or Z. With the length along X, its +Z side faces the path, on both sides of it (with the length along Z, its -X side); turn it round with [member flip].
-		The meshes are built in the editor and saved with the scene, so a running game only draws them. They stand on the path's centre line unless [member sides] says otherwise. They do not change the terrain and do not keep scatter away. For posts between the panels, gates, ends and corners add [member pieces]. For separate objects at regular distances (trees, lamp posts) use a [ScatterProfile] in the path's [member TerrainArea.profile] instead.
+		Used in [member TerrainPath.path_meshes]. The mesh is placed end to end along the path, and every module bends with the curve and the ground, without gaps or kinks between them. It is cut by itself where the line bends, so a plain box works as well as a finely divided model. Uprights stay vertical on a slope.
+		The mesh should stand on Y = 0 and be as long as one module along X or Z. With the length along X, its +Z side faces the path, on both sides of it (with the length along Z, its -X side); turn it round with [member flip].
+		The meshes are built in the editor and saved with the scene, so a running game only draws them. They stand on the path's centre line unless [member sides] says otherwise. They do not change the terrain and do not keep scatter away. For posts between the panels, gates, ends and corners add [member modules]. For separate objects at regular distances (trees, lamp posts) use a [ScatterProfile] in the path's [member TerrainArea.profile] instead.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -21,16 +21,16 @@
 			The physics layers the meshes are on.
 		</member>
 		<member name="corner_angle" type="float" setter="set_corner_angle" getter="get_corner_angle" default="40.0">
-			With a Corner or Between piece in [member pieces]: how many degrees the path has to turn at one spot (within about a metre) to count as a corner. Wide bends are no corners, the meshes just follow them. For a real corner set the point's [b]Handles[/b] to Sharp.
+			With a Corner or Joint module in [member modules]: how many degrees the path has to turn at one spot (within about a metre) to count as a corner. Wide bends are no corners, the meshes just follow them. For a real corner set the point's [b]Handles[/b] to Sharp.
 		</member>
 		<member name="crossing_margin" type="float" setter="set_crossing_margin" getter="get_crossing_margin" default="0.5">
-			Metres left free on both sides of a road or river that crosses, beyond the edge of its flat part ([member TerrainPath.width]). Used when [member crossings] leaves an opening.
+			Metres left free on both sides of a road or river that crosses, beyond the edge of its flat part ([member TerrainPath.width]). Used when [member at_crossings] is Break.
 		</member>
-		<member name="crossings" type="int" setter="set_crossings" getter="get_crossings" default="1">
+		<member name="at_crossings" type="int" setter="set_at_crossings" getter="get_at_crossings" default="1">
 			What the meshes do where another path crosses them.
-			[b]Run on[/b] (0): nothing, they go straight across.
-			[b]Leave an opening[/b] (1): they stop at the edge of the road or river and go on behind it, each side with its own end (an End, Start or Between piece from [member pieces]). Add a Gate piece to close the opening with a gate. A row that ends on a road ends at its edge.
-			Only paths that are something on the ground count: those with [member TerrainPath.carve], paint, a road or water mesh, and rivers. Two fences that cross don't cut each other. With [member ground_mode] Path height, meshes more than 2 m above the ground run on over the road. The openings follow when the road is moved, made wider or deleted.
+			[b]Continue[/b] (0): nothing, they go straight across.
+			[b]Break[/b] (1): they stop at the edge of the road or river and go on behind it, each side with its own end (an End, Start or Joint module from [member modules]). Add a Gate module to close the opening with a gate. A row that ends on a road ends at its edge.
+			Only paths that are something on the ground count: those with [member TerrainPath.carve], paint, a road or water mesh, and rivers. Two fences that cross don't cut each other. With [member ground_mode] Path Height, meshes more than 2 m above the ground run on over the road. The openings follow when the road is moved, made wider or deleted.
 		</member>
 		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
 			Off: this mesh is not built.
@@ -39,21 +39,21 @@
 			Turns the meshes round, so their other side faces the path.
 		</member>
 		<member name="ground_mode" type="int" setter="set_ground_mode" getter="get_ground_mode" default="0">
-			[b]Follow the ground[/b] (0): the meshes go up and down with the terrain under them (kerbs, rails, hedges).
-			[b]Level pieces[/b] (1): every piece is level and stands at the lowest ground under it, so a wall goes down a slope in steps. Shorter pieces make smaller steps.
-			[b]Path height[/b] (2): at the height of the path's own curve, whatever the terrain does (a pipe in the air, the rail of a bridge). Use it with [member TerrainPath.height_mode] Follow curve.
+			[b]Conform to Terrain[/b] (0): the meshes go up and down with the terrain under them (kerbs, rails, hedges).
+			[b]Level Modules[/b] (1): every module is level and stands at the lowest ground under it, so a wall goes down a slope in steps. Shorter modules make smaller steps.
+			[b]Path Height[/b] (2): at the height of the path's own curve, whatever the terrain does (a pipe in the air, the rail of a bridge). Use it with [member TerrainPath.height_mode] Follow curve.
 		</member>
 		<member name="height_offset" type="float" setter="set_height_offset" getter="get_height_offset" default="0.0">
 			Metres up (+) or down (-). A little below 0 sinks the foot of a wall into uneven ground.
 		</member>
-		<member name="length_axis" type="int" setter="set_length_axis" getter="get_length_axis" default="0">
+		<member name="forward_axis" type="int" setter="set_forward_axis" getter="get_forward_axis" default="0">
 			Which axis of the mesh runs along the path. [b]Automatic[/b] (0): the longer of X and Z. [b]X[/b] (1), [b]Z[/b] (2).
 		</member>
 		<member name="material" type="Material" setter="set_material" getter="get_material">
 			Replaces the mesh's own materials. Empty = the mesh's own.
 		</member>
 		<member name="mesh" type="Resource" setter="set_mesh" getter="get_mesh">
-			The mesh of one piece: a [Mesh], or a scene such as a [code].glb[/code], whose meshes are used together. Not used when [member pieces] has Middle pieces.
+			The mesh of one module: a [Mesh], or a scene such as a [code].glb[/code], whose meshes are used together. Not used when [member modules] has Segment modules without filters; ones with filters ([member ScatterPathModule.filters]) take its place only where they hold.
 		</member>
 		<member name="mesh_scale" type="float" setter="set_mesh_scale" getter="get_mesh_scale" default="1.0">
 			Size of the mesh.
@@ -67,30 +67,33 @@
 			[b]Centre line[/b] (1): the middle of the path. The mesh stays at that distance, whatever the path's width.
 		</member>
 		<member name="overlap" type="float" setter="set_overlap" getter="get_overlap" default="0.0">
-			How far, in metres, the next piece in the row covers the end of this one: for models made to be bolted together, like the rails of a guard rail. Every piece then starts that much earlier. Where nothing follows, the piece ends at the end of the path. With [member stretch_to_fit] the overlap is stretched along with the mesh, so bolts still meet.
-			Only for [member mesh]; every piece in [member pieces] has an overlap of its own ([member ScatterPathPiece.overlap]). The model has to leave room for it: two that are exactly the same where they overlap flicker.
+			How far, in metres, the next module in the row covers the end of this one: for models made to be bolted together, like the rails of a guard rail. Every module then starts that much earlier. Where nothing follows, the module ends at the end of the path. With [member scalable] the overlap is stretched along with the mesh, so bolts still meet.
+			Only for [member mesh]; every module in [member modules] has an overlap of its own ([member ScatterPathModule.overlap]). The model has to leave room for it: two that are exactly the same where they overlap flicker.
 		</member>
-		<member name="piece_length" type="float" setter="set_piece_length" getter="get_piece_length" default="0.0">
-			How long one piece is along the path, in metres: the mesh is stretched or squeezed to it. 0 = the mesh's own length.
+		<member name="module_length" type="float" setter="set_module_length" getter="get_module_length" default="0.0">
+			How long one module is along the path, in metres: the mesh is stretched or squeezed to it. 0 = the mesh's own length.
 		</member>
-		<member name="pieces" type="ScatterPathPiece[]" setter="set_pieces" getter="get_pieces" default="[]">
-			Other meshes in the row, one [ScatterPathPiece] each: posts between the panels, a start, an end, corners, a gate every few panels. Empty = [member mesh] all along.
+		<member name="modules" type="ScatterPathModule[]" setter="set_modules" getter="get_modules" default="[]">
+			Other meshes in the row, one [ScatterPathModule] each: posts between the panels, a start, an end, corners, a gate every few panels, other panels where the path turns or climbs, single signs. Empty = [member mesh] all along.
 		</member>
 		<member name="sides" type="int" setter="set_sides" getter="get_sides" default="3">
-			On the [b]Centre line[/b] of the path (3), on [b]Both sides[/b] (0), or only [b]Left[/b] (1) or [b]Right[/b] (2) of it, seen in its direction from its first point to its last.
+			On the [b]Centre line[/b] of the path (3), on [b]Both[/b] sides (0), or only [b]Left[/b] (1) or [b]Right[/b] (2) of it, seen in its direction from its first point to its last.
 			With everything on the centre line, and a path that does not carve, paint or have a surface mesh, the editor does not draw the two lines of the path's width.
 		</member>
 		<member name="smoothing" type="float" setter="set_smoothing" getter="get_smoothing" default="1.0">
-			Follow the ground: metres along the path over which the ground's height is averaged. More = a calmer line over bumps, which then may stick out of the ground or hang over a dip. 0 = every bump.
+			Conform to Terrain: metres along the path over which the ground's height is averaged. More = a calmer line over bumps, which then may stick out of the ground or hang over a dip. 0 = every bump.
 		</member>
-		<member name="stretches" type="ScatterPathStretch[]" setter="set_stretches" getter="get_stretches" default="[]">
-			Only on these parts of the path, one [ScatterPathStretch] each: between two of its points, where the ground drops, on the outside of bends. Several add up; where they overlap or touch, the row runs on. Every part gets its own start and end (the Start, End or Between piece from [member pieces]). Empty = all along the path.
+		<member name="filters" type="ScatterPathFilter[]" setter="set_filters" getter="get_filters" default="[]">
+			Only on these parts of the path, one [ScatterPathFilter] each: between two of its points, where the ground drops, on the outside of bends. Several add up; where they overlap or touch, the row runs on. Every part gets its own start and end (the Start, End or Joint module from [member modules]). Empty = all along the path.
 		</member>
-		<member name="stretch_to_fit" type="bool" setter="set_stretch_to_fit" getter="get_stretch_to_fit" default="true">
-			On: the pieces are made slightly longer or shorter, all the same, so that they end exactly where the path ends. Off: they keep their length, and what is left at the end of the path stays empty.
+		<member name="scalable" type="bool" setter="set_scalable" getter="get_scalable" default="true">
+			On: the modules are made slightly longer or shorter, all the same, so that they end exactly where the path ends. Off: they keep their length, and what is left at the end of the path stays empty.
 		</member>
 		<member name="view_distance" type="float" setter="set_view_distance" getter="get_view_distance" default="0.0">
 			Metres from the camera beyond which the meshes are not drawn (measured per part of about 32 m). 0 = always drawn.
+		</member>
+		<member name="zone" type="String" setter="set_zone" getter="get_zone" default="&quot;&quot;">
+			Only in this one of the path's zones ([member TerrainPath.zones]). [member filters] then work on that zone: a Union adds more to it, a Difference takes something out. Every part gets its own start and end module. Empty = the whole path, or only the [member filters].
 		</member>
 	</members>
 </class>

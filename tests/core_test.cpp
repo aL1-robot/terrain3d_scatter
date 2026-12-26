@@ -22,6 +22,8 @@
 #include "../src/core/terrain_displacement_math.h"
 #include "../src/core/texture_rules.h"
 #include "../src/core/path_mesh.h"
+#include "../src/core/path_zone.h"
+#include "../src/core/path_zone.h"
 #include "../src/core/lake.h"
 #include "../src/core/river_join.h"
 #include <array>
@@ -5544,6 +5546,218 @@ int main() {
 		std::vector<int> empty_i;
 		CHECK(lod_level_error(pa, ia, empty_p, empty_i) > 3.f, "lod_level_error: a level that leaves the surface out is off by about the mesh's size");
 		CHECK(lod_level_error(pa, ia, pc, ic) == e, "lod_level_error: deterministic (fixed samples)");
+	}
+
+	{ // zones of a path (path_zone.h), the pieces of a row with rules, and those on their own
+		using namespace sc::zone;
+		auto same = [](const Spans &a, const Spans &b) {
+			bool ok = a.size() == b.size();
+			for (size_t i = 0; ok && i < a.size(); i++) ok = std::fabs(a[i].from - b[i].from) < 1e-6 && std::fabs(a[i].to - b[i].to) < 1e-6;
+			return ok;
+		};
+		CHECK(same(normalized({ { 20, 30 }, { -5, 4 }, { 28, 40 }, { 95, 120 } }, 100, false), { { 0, 4 }, { 20, 40 }, { 95, 100 } }), "zones: spans become a set, cut at the path's ends");
+		CHECK(same(normalized({ { 90, 110 } }, 100, true), { { 0, 10 }, { 90, 100 } }) && same(rejoined({ { 0, 10 }, { 90, 100 } }, 100, true), { { 90, 110 } }), "zones: on a closed path one runs on across the seam");
+		const Rule bends{ ADD, { { 10, 30 }, { 36, 50 } } }, road{ EXCEPT, { { 20, 24 } } }, low{ ONLY, { { 0, 40 } } };
+		CHECK(same(combined({ bends, road }, 100, false, 8.0), { { 10, 20 }, { 24, 50 } }), "zones: short gaps close, but never what an Except rule took out");
+		CHECK(same(combined({ road }, 100, false), { { 0, 20 }, { 24, 100 } }) && same(combined({ low }, 100, false), { { 0, 40 } }) && combined({}, 100, false).empty(), "zones: a list that begins by taking away begins with the whole path; an empty one is nowhere");
+		CHECK(same(combined({ bends, low }, 100, false), { { 10, 30 }, { 36, 40 } }) && same(combined({ bends, low }, 100, false, 0, 5), { { 10, 30 } }), "zones: Only keeps what both have; what is shorter than min_length goes");
+		CHECK(same(combined({ road, { ADD, { { 21, 23 } } } }, 100, false, 5.0), { { 0, 20 }, { 21, 23 }, { 24, 100 } }), "zones: a later Add takes back its part of an Except, and only that");
+		CHECK(same(combined({ { ADD, { { 0, 3 }, { 96, 100 } } } }, 100, true, 0, 5), { { 0, 3 }, { 96, 100 } }) && combined({ { ADD, { { 0, 3 }, { 96, 100 } } } }, 100, false, 0, 5).empty(), "zones: across the seam it is one part, as long as both together");
+		const Spans begin = { { 40, 60 } };
+		CHECK(same(combined({ { EXCEPT, { { 45, 50 } } } }, 100, false, 0, 0, &begin), { { 40, 45 }, { 50, 60 } }), "zones: a mesh's own rules work on its zone");
+		CHECK(holds({ { 10, 20 }, { 30, 40 } }, 35) && !holds({ { 10, 20 }, { 30, 40 } }, 25) && !holds({ { 10, 20 } }, 5) && !holds({}, 5), "zones: is a place in one");
+
+		// a straight 400 m road, every 0.5 m
+		std::vector<Pt> way;
+		for (int i = 0; i <= 800; i++) way.push_back({ 0.5 * i, 0.0, 0.f });
+		const std::vector<double> s = sc::bent::arc(way);
+		std::vector<float> flat(way.size(), 0.f), wide(way.size(), 8.f), hill, ramp;
+		auto hill_at = [](double x) { return (float)(12.0 * std::exp(-(x - 200.0) * (x - 200.0) / 800.0)); };
+		for (const Pt &p : way) {
+			hill.push_back(hill_at(p.x));
+			ramp.push_back(p.x < 100.0 ? 0.f : p.x < 200.0 ? (float)(0.1 * (p.x - 100.0)) : 10.f);
+		}
+		auto climbs = [&](const std::vector<float> &y, double lo, double hi, int way) {
+			const std::vector<double> g = slopes(y, s, false);
+			std::vector<uint8_t> on;
+			for (double v : g) on.push_back(within(v, lo, hi, way));
+			return runs(on, s, 0.0);
+		};
+		const Spans up = climbs(ramp, 0.08, 1e9, 0);
+		CHECK(up.size() == 1 && std::fabs(up[0].from - 100.0) < 5.0 && std::fabs(up[0].to - 200.0) < 5.0 && climbs(ramp, 0.12, 1e9, 0).empty(), "zones: steep where it climbs 10 %, not when 12 % is asked for");
+		CHECK(runs(short_sight(way, flat, wide, 100, 10, false, [](double, double) { return 0.f; }), s, 0).empty(), "zones: on a flat straight one sees far");
+		const Spans crest = runs(short_sight(way, hill, wide, 100, 10, false, [&](double x, double) { return hill_at(x); }), s, 0);
+		CHECK(crest.size() == 1 && crest[0].from > 90.0 && crest[0].to < 310.0 && crest[0].from < 170.0 && crest[0].to > 230.0, "zones: no view over a hilltop, from before it to after it");
+		std::vector<Pt> bend; // 100 m straight, a quarter circle of 40 m, 100 m straight
+		for (int i = 0; i < 200; i++) bend.push_back({ 0.5 * i, 0.0, 0.f });
+		for (int i = 0; i <= 126; i++) bend.push_back({ 100.0 + 40.0 * std::sin(i * 0.5 / 40.0), 40.0 - 40.0 * std::cos(i * 0.5 / 40.0), 0.f });
+		const Pt end = bend.back();
+		for (int i = 1; i <= 200; i++) bend.push_back({ end.x, end.z + 0.5 * i, 0.f });
+		const std::vector<float> bf(bend.size(), 0.f), bw(bend.size(), 8.f);
+		auto none = [](double, double) { return 0.f; };
+		const Spans round = combined({ { ADD, runs(short_sight(bend, bf, bw, 100, 5, false, none), sc::bent::arc(bend), 0) } }, sc::bent::arc(bend).back(), false, 10.0); // (half way round one just sees out both ways)
+		CHECK(round.size() == 1 && round[0].from > 20.0 && round[0].to < 243.0 && runs(short_sight(bend, bf, bw, 100, 0, false, none), sc::bent::arc(bend), 0).empty(), "zones: no view through a bend with something beside it, a free one on open ground");
+		double part = 0.0;
+		for (const Span &q : random_parts(20000, 20, 0.3, 7)) part += q.to - q.from;
+		CHECK(std::fabs(part / 20000 - 0.3) < 0.05 && same(random_parts(500, 20, 0.5, 3), random_parts(500, 20, 0.5, 3)) && random_parts(500, 20, 0, 3).empty() && random_parts(500, 20, 1, 3).size() == 25, "zones: a random share, the same every time");
+
+		CHECK(climbs(ramp, 0.08, 0.12, 2).size() == 1 && climbs(ramp, 0.08, 0.12, 1).empty() && climbs(ramp, 0.02, 0.05, 0).size() <= 2 && climbs(ramp, 0.02, 0.05, 0)[0].to < 106.0, "zones: a slope between two limits, uphill only or downhill only");
+
+		// turn angles: the quarter circle of 40 m, x then z = to the right; 20 m of it are 28.6 degrees
+		const std::vector<double> ta = turn_angles(bend, 20.0, false);
+		CHECK(std::fabs(ta[263] - 28.65) < 0.3 && ta[40] == 0.0 && std::fabs(turn_angles(bend, 400.0, false)[263] - 90.0) < 0.5, "turn angle: within so many metres, to the right is positive, the whole bend 90 degrees");
+		std::vector<Pt> back = bend, ring;
+		std::reverse(back.begin(), back.end());
+		CHECK(std::fabs(turn_angles(back, 20.0, false)[263] + 28.65) < 0.3, "turn angle: the same bend the other way is to the left");
+		for (int i = 0; i <= 200; i++) ring.push_back({ 20.0 * std::cos(i * 0.0314159265358979), 20.0 * std::sin(i * 0.0314159265358979), 0.f });
+		bool even = true;
+		for (double v : turn_angles(ring, 20.0, true)) even = even && std::fabs(v - 57.3) < 1.5;
+		CHECK(even && std::fabs(turn_angles(ring, 1000.0, true)[7] - 360.0) < 2.0, "turn angle: on a closed path no seam, a full circle is 360");
+
+		// pieces with rules in a row
+		using namespace sc::bent;
+		auto ids = [](const std::vector<Placed> &v) {
+			std::string o;
+			for (const Placed &q : v) o += (char)('a' + q.id);
+			return o;
+		};
+		auto gapless = [](const std::vector<Placed> &v, double from, double to) {
+			double at = from;
+			for (const Placed &q : v) {
+				if (std::fabs(q.from - at) > 1e-6) return false;
+				at += q.length;
+			}
+			return std::fabs(at - to) < 1e-6;
+		};
+		Set kit; // a: 10 m everywhere; b: 2 m between 40 and 60
+		kit.middle = { { 0, 10.0, true } };
+		kit.ruled = { { 1, 2.0, true } };
+		kit.holds = [](int, double a, double b) { return 0.5 * (a + b) >= 40.0 && 0.5 * (a + b) <= 60.0; };
+		std::vector<Placed> row = layout(100.0, {}, kit, true);
+		CHECK(ids(row) == "aaaabbbbbbbbbbaaaa" && gapless(row, 0, 100), "pieces with rules: they stand where their rules hold, the others everywhere else, no gaps");
+		kit.middle.push_back({ 2, 10.0, true });
+		CHECK(ids(layout(100.0, {}, kit, true)) == "acacbbbbbbbbbbacac", "pieces with rules: the others go on taking turns");
+		kit.ruled.push_back({ 3, 5.0, true });
+		kit.holds = [](int i, double a, double b) { const double m = 0.5 * (a + b); return i == 0 ? m >= 40.0 && m <= 50.0 : m >= 40.0 && m <= 60.0; };
+		CHECK(ids(layout(100.0, {}, kit, true)) == "acacbbbbbddacac", "pieces with rules: where several hold, the first in the list");
+		row = layout_open(100.0, {}, { { 44.0, 50.0 } }, kit, true, false);
+		CHECK(ids(row) == "acacbbddacac" && row[4].from >= 39.0 && row[6].from == 50.0, "pieces with rules: asked about places on the whole row, also behind an opening");
+		Set only;
+		only.ruled = { { 0, 3.0, true } };
+		only.between = { 1, 0.2, false };
+		only.holds = [](int, double a, double b) { return 0.5 * (a + b) <= 9.0; };
+		row = layout(10.0, {}, only, true);
+		CHECK(ids(row) == "ababa" && gapless(row, 0, 10), "pieces with rules: a row of nothing else is filled to its end, posts between them");
+		kit = Set();
+		kit.middle = { { 0, 10.0, true } };
+		CHECK(ids(layout(100.0, {}, kit, true)) == "aaaaaaaaaa", "pieces with rules: none, and the row is as before");
+
+		// pieces on their own
+		auto ats = [](const std::vector<SpotAt> &v) {
+			std::vector<double> o;
+			for (const SpotAt &q : v) o.push_back(q.at);
+			return o;
+		};
+		typedef std::vector<double> D;
+		CHECK(ats(spots(10, 50, SPOT_START, 5, true, false)) == D({ 10 }) && ats(spots(10, 50, SPOT_MIDDLE, 5, true, false)) == D({ 30 }) && ats(spots(10, 50, SPOT_END, 5, true, false)) == D({ 50 }), "spots: start, middle, end of a part");
+		const std::vector<SpotAt> both = spots(10, 50, SPOT_BOTH, 5, true, false);
+		CHECK(ats(both) == D({ 10, 50 }) && !both[0].end && both[1].end, "spots: at both, and which is the one at the end");
+		CHECK(ats(spots(0, 50, SPOT_EVERY, 12, true, false)) == D({ 0, 12.5, 25, 37.5, 50 }) && ats(spots(0, 50, SPOT_EVERY, 20, false, false)) == D({ 0, 20, 40 }), "spots: every few metres, evenly to the end or exactly");
+		CHECK(ats(spots(0, 60, SPOT_EVERY, 20, true, true)) == D({ 0, 20, 40 }) && ats(spots(0, 5, SPOT_EVERY, 20, true, false)) == D({ 2.5 }), "spots: round a closed path not twice at its seam; one in a short part");
+
+		// metres of the centre line on the line beside it, through a bend and across a closed path's seam
+		std::vector<Pt> c = bend;
+		const std::vector<double> bs = arc(bend);
+		for (size_t i = 0; i < c.size(); i++) c[i].cs = bs[i];
+		const std::vector<Pt> side = densify(offset_line(c, std::vector<float>(c.size(), 5.f)), 0.25);
+		const std::vector<double> ss = arc(side);
+		const double q0 = find_cs(side, ss, 100.0), q1 = find_cs(side, ss, 100.0 + 63.0);
+		CHECK(std::fabs(q0 - 100.0) < 0.3 && std::fabs(q1 - q0 - 63.0 * 45.0 / 40.0) < 0.5 && find_cs(side, ss, 500.0) < 0.0, "spots: found on a line 5 m beside the path, longer on the outside of the bend");
+		std::vector<Pt> flip = side;
+		std::reverse(flip.begin(), flip.end());
+		CHECK(std::fabs(find_cs(flip, arc(flip), 100.0) - (ss.back() - q0)) < 1e-6, "spots: also on a line that runs the other way");
+		std::vector<Pt> rc = ring;
+		const std::vector<double> rs = arc(ring);
+		for (size_t i = 0; i < rc.size(); i++) rc[i].cs = rs[i];
+		std::vector<float> rd(rc.size(), 2.f);
+		seam_on_straight(rc, rd, 2.0);
+		std::vector<Pt> rl = densify(offset_line(rc, rd), 0.25);
+		turn_line(rl, 33.0);
+		bool grows = std::fabs(rl.back().cs - rl.front().cs - rs.back()) < 1e-6;
+		for (size_t i = 1; i < rl.size(); i++) grows = grows && rl[i].cs >= rl[i - 1].cs - 1e-9 && rl[i].cs - rl[i - 1].cs < 0.6;
+		CHECK(grows, "spots: on a closed path the metres go on evenly past the seam, however often it is moved");
+
+		// a slab 7 m wide and a thin line on it, down a steep hairpin (radius 10 m, 25 %): the line must not sink in
+		std::vector<Pt> pin;
+		for (int i = 0; i <= 120; i++) pin.push_back({ 10.0 * std::sin(i * 0.025), 10.0 - 10.0 * std::cos(i * 0.025), (float)(-0.25 * 10.0 * i * 0.025) });
+		pin = simplify(densify(pin, 0.25), 0.02, true);
+		auto sheet = [](float z0, float z1, float y) {
+			Surf o;
+			o.pos = { 0, y, z0, 7, y, z0, 7, y, z1, 0, y, z1 };
+			o.nrm = { 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0 };
+			o.idx = { 0, 1, 2, 0, 2, 3 };
+			return o;
+		};
+		auto laid = [&](const Surf &m, double reach, double tol) {
+			Line l = make_line(pin, reach);
+			if (tol > 0.0) refine_twist(l, reach, tol);
+			Surf o;
+			Piece c;
+			c.size = 7.f;
+			const int n = (int)std::lround(l.length() / 7.0);
+			for (int i = 0; i < n; i++) {
+				c.length = l.length() / n;
+				c.from = i * c.length;
+				sc::bent::bend(m, l, c, o);
+			}
+			return o;
+		};
+		auto under = [](const Surf &road, const Surf &paint) { // how far the road is above the paint, at the middle of the paint's triangles and edges
+			double worst = -1.0;
+			for (size_t i = 0; i < paint.idx.size(); i += 3)
+				for (int e = 0; e < 4; e++) {
+					double p[3] = { 0, 0, 0 };
+					for (int k = 0; k < 3; k++)
+						for (int c = 0; c < 3; c++) p[c] += paint.pos[(size_t)paint.idx[i + k] * 3 + c] * (e == 3 ? 1.0 / 3.0 : k == e ? 0.0 : 0.5);
+					for (size_t q = 0; q < road.idx.size(); q += 3) {
+						const float *a = &road.pos[(size_t)road.idx[q] * 3], *b = &road.pos[(size_t)road.idx[q + 1] * 3], *c = &road.pos[(size_t)road.idx[q + 2] * 3];
+						const double d = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
+						if (std::fabs(d) < 1e-9) continue;
+						const double u = ((p[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (p[2] - a[2])) / d, v = ((b[0] - a[0]) * (p[2] - a[2]) - (p[0] - a[0]) * (b[2] - a[2])) / d;
+						if (u < 0.0 || v < 0.0 || u + v > 1.0) continue;
+						const double y = a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]) - p[1];
+						if (std::fabs(y) < 1.0) worst = std::max(worst, y);
+					}
+				}
+			return worst;
+		};
+		double sunk = -1.0, was = -1.0;
+		size_t many = 0, few = 0;
+		for (int way = 0; way < 2; way++) { // round to the right and to the left: the fold goes down in one, up in the other
+			if (way) for (Pt &q : pin) q.z = -q.z;
+			const Surf slab = laid(sheet(-3.5f, 3.5f, 0.05f), 3.5, 0.003), folded = laid(sheet(-3.5f, 3.5f, 0.05f), 3.5, 0.0);
+			many += slab.idx.size();
+			few += folded.idx.size();
+			for (float z : { -3.25f, 0.f, 1.7f }) {
+				const Surf line = laid(sheet(z - 0.06f, z + 0.06f, 0.055f), 3.31, 0.003);
+				sunk = std::max(sunk, under(slab, line));
+				was = std::max(was, under(folded, line));
+			}
+		}
+		printf("      (the road above the line: %.4f m, undivided %.4f m)\n", sunk, was);
+		CHECK(was > 0.02 && sunk < 0.0, "twist: a line 5 mm above a wide road stays above it down a steep hairpin (without the division it sinks in)");
+		Line gentle = make_line(pin, 0.2), same_line = gentle;
+		refine_twist(gentle, 0.2, 0.003);
+		std::vector<Pt> level = pin;
+		for (Pt &q : level) q.y = 0.f;
+		Line even_line = make_line(level, 3.5);
+		const size_t count = even_line.seg.size();
+		refine_twist(even_line, 3.5, 0.003);
+		CHECK(gentle.seg.size() == same_line.seg.size() && even_line.seg.size() == count && many < few * 25, "twist: narrow meshes and level roads stay as they were");
+		Surf arrow; // points along +X, its right side is +Z
+		arrow.pos = { 1, 0, 0, 0, 0, 1 };
+		const Surf quarter = rotated(arrow, 1.5707963267948966), half = rotated(arrow, 3.141592653589793);
+		CHECK(std::fabs(quarter.pos[2] + 1.f) < 1e-6f && std::fabs(quarter.pos[3] - 1.f) < 1e-6f && std::fabs(half.pos[0] + 1.f) < 1e-6f && std::fabs(half.pos[5] + 1.f) < 1e-6f, "spots: turned counter-clockwise seen from above");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

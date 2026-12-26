@@ -1950,6 +1950,17 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 		p_overlay->draw_string(font, p_pos, p_text, p_align, p_width, fsize, p_col);
 	};
 
+	// a path's zones: a line in the zone's colour beside every part, with its name
+	if (TerrainPath *zp = Object::cast_to<TerrainPath>(v)) {
+		static const Color COLORS[] = { Color(1.f, 0.45f, 0.35f), Color(1.f, 0.85f, 0.25f), Color(0.45f, 0.9f, 0.5f), Color(0.45f, 0.75f, 1.f), Color(0.85f, 0.55f, 1.f), Color(1.f, 0.65f, 0.85f) };
+		for (const TerrainPath::ZoneMark &m : zp->get_zone_marks()) {
+			const Color col = COLORS[m.zone % 6];
+			pen.open_line(m.line, col, 2.5f, true);
+			Vector2 s;
+			if (!m.line.empty() && to_screen(p_camera, m.line[m.line.size() / 2], s)) text(s + Vector2(6.f, -6.f), m.name, HORIZONTAL_ALIGNMENT_LEFT, -1.f, col);
+		}
+	}
+
 	// the points' numbers, when a stretch of a mesh along the path names them
 	if (TerrainPath *np = Object::cast_to<TerrainPath>(v)) {
 		if (!np->get_stretch_points().is_empty()) {

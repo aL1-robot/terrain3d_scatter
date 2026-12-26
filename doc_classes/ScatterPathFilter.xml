@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterPathFilter" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		A filter for where along a [TerrainPath] something is: at a drop, on a bend, near a crossing.
+	</brief_description>
+	<description>
+		Add it to a zone ([member ScatterPathZone.filters]) that several things share, to one mesh ([member ScatterPathMesh.filters]), or to one module of it ([member ScatterPathModule.filters]). With none there, the mesh runs all along the path.
+		Point numbers belong to the path. A copy of a path shares its zones, meshes and filters with the original: use [b]Make Unique (Recursive)[/b] on the copy's to set them apart.
+		For a filter of your own, extend this class with a script and write [method _get_spans]; with a [code]class_name[/code] it is in the list when you add a filter:
+		[codeblock]
+		@tool
+		class_name EveryHundredMetres extends ScatterPathFilter
+
+		func _get_spans(path: Node3D, _side: int) -&gt; PackedFloat32Array:
+			var spans: PackedFloat32Array = []
+			var at := 0.0
+			while at &lt; path.get_length():
+				spans.append_array([at, at + 10.0])
+				at += 100.0
+			return spans
+		[/codeblock]
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="_get_spans" qualifiers="virtual">
+			<return type="PackedFloat32Array" />
+			<param index="0" name="path" type="Node3D" />
+			<param index="1" name="side" type="int" />
+			<description>
+				Where the filter holds, instead of [member filter_type]: from, to, from, to and so on, in metres along the path's centre line. [param path] is the [TerrainPath]; [param side] the side that is asked for: 1 left, 2 right, 3 the centre line. The script needs [code]@tool[/code]. Call [code]emit_changed()[/code] when a setting of your own changes. Don't ask [param path] for its zones here.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="bend_radius" type="float" setter="set_bend_radius" getter="get_bend_radius" default="60.0">
+			Outer Curve: only bends tighter than this radius, in metres. Smaller = only the sharp ones. Straight: everything but those bends. Turns of less than 10 degrees in all don't count.
+		</member>
+		<member name="drop_distance" type="float" setter="set_drop_distance" getter="get_drop_distance" default="8.0">
+			Drop-off: how far beside the path to look for lower ground, in metres from the edge of its flat part.
+		</member>
+		<member name="drop_height" type="float" setter="set_drop_height" getter="get_drop_height" default="2.0">
+			Drop-off: how much lower than the middle of the path the ground beside it has to be, in metres.
+		</member>
+		<member name="end_shift" type="float" setter="set_end_shift" getter="get_end_shift" default="0.0">
+			Point Range: ends this many metres further along the path than the point (negative: before it).
+		</member>
+		<member name="padding" type="float" setter="set_padding" getter="get_padding" default="4.0">
+			Drops, bends and other spots that are found: starts this many metres before the spot and ends as many after it. Parts that then touch become one.
+		</member>
+		<member name="from_point" type="int" setter="set_from_point" getter="get_from_point" default="1">
+			Point Range: starts at this point of the path, counted from 1. The numbers are shown at the points in the viewport while the path is selected. It stays on the same point when points are moved, added or deleted there.
+		</member>
+		<member name="side" type="int" setter="set_side" getter="get_side" default="0">
+			[b]Both[/b] sides (0), only the left (1) or only the right (2), seen in the path's direction from its first point to its last. Only the sides the mesh is on count ([member ScatterPathMesh.sides]). Not used for a mesh on the centre line.
+		</member>
+		<member name="start_shift" type="float" setter="set_start_shift" getter="get_start_shift" default="0.0">
+			Point Range: starts this many metres further along the path than the point (negative: before it).
+		</member>
+		<member name="to_point" type="int" setter="set_to_point" getter="get_to_point" default="2">
+			Point Range: ends at this point of the path, counted from 1. On a closed path it may be lower than [member from_point]: the stretch then runs on past the first point.
+		</member>
+		<member name="filter_type" type="int" setter="set_filter_type" getter="get_filter_type" default="0">
+			[b]Point Range[/b] (0): from [member from_point] to [member to_point].
+			[b]Drop-off[/b] (1): where the ground beside the path falls away, beside every drop, on the side where it is (on both sides' drops for a mesh on the centre line). Follows the terrain when it changes.
+			[b]Outer Curve[/b] (2): on the outer side of tight bends. Follows the path when it is reshaped.
+			[b]Path Crossing[/b] (3): where a road or river crosses or joins, [member crossing_distance] before and after it. A road that joins from one side counts on that side only (and for what is on the centre line).
+			[b]Sight Distance[/b] (4): where one sees less than [member sight_distance] ahead or behind, over hilltops and through bends.
+			[b]Straight[/b] (5): no bends tighter than [member bend_radius].
+			[b]Slope[/b] (6): climbs or falls by [member slope_min] to [member slope_max], in [member slope_direction].
+			[b]Cut Slope[/b] (7): the ground beside the path rises by [member rise_height], on the side where it does.
+			[b]Water Proximity[/b] (8): beside a river or lake, on that side.
+			[b]Random[/b] (9): a part of the path here and there.
+			[b]Zone[/b] (10): where the path's [member zone] is.
+			[b]Entire Path[/b] (11): everywhere.
+			[b]Turn Angle[/b] (12): turns by [member turn_min] to [member turn_max] degrees within [member turn_sample_length] metres, seen from above. For the outer side of a bend only, add a second filter: Outer Curve, with the operation Intersection.
+		</member>
+		<member name="operation" type="int" setter="set_operation" getter="get_operation" default="0">
+			How it combines with the filters before it in the list. [b]Union[/b] (0): add this part. [b]Intersection[/b] (1): keep only what lies in it. [b]Difference[/b] (2): take it out. When the first filter of a list isn't a Union, they begin with the whole path.
+		</member>
+		<member name="crossing_distance" type="float" setter="set_crossing_distance" getter="get_crossing_distance" default="10.0">
+			Path Crossing: this many metres before and after the crossing road's edges.
+		</member>
+		<member name="crossing_kind" type="int" setter="set_crossing_kind" getter="get_crossing_kind" default="0">
+			Path Crossing: roads and rivers (0), only roads (1) or only rivers (2).
+		</member>
+		<member name="crossing_name" type="String" setter="set_crossing_name" getter="get_crossing_name" default="&quot;&quot;">
+			Path Crossing: only paths whose node has this name ([code]*[/code] stands for anything: [code]footpath*[/code]) or that are in the node group of this name. Empty = all.
+		</member>
+		<member name="random_length" type="float" setter="set_random_length" getter="get_random_length" default="20.0">
+			Random: about how long each part is, in metres.
+		</member>
+		<member name="random_seed" type="int" setter="set_random_seed" getter="get_random_seed" default="1">
+			Random: another number gives other parts.
+		</member>
+		<member name="random_ratio" type="float" setter="set_random_ratio" getter="get_random_ratio" default="50.0">
+			Random: how much of the path, in percent.
+		</member>
+		<member name="rise_distance" type="float" setter="set_rise_distance" getter="get_rise_distance" default="6.0">
+			Cut Slope: how far beside the path to look for higher ground, in metres from the edge of its flat part.
+		</member>
+		<member name="rise_height" type="float" setter="set_rise_height" getter="get_rise_height" default="2.0">
+			Cut Slope: how much higher than the path the ground beside it has to be, in metres.
+		</member>
+		<member name="sight_beside" type="float" setter="set_sight_beside" getter="get_sight_beside" default="10.0">
+			Sight Distance: how far beyond the path's edge one can look across a bend, in metres, before trees or walls are in the way. 0 = only the terrain counts.
+		</member>
+		<member name="sight_distance" type="float" setter="set_sight_distance" getter="get_sight_distance" default="100.0">
+			Sight Distance: how far one has to see along the path, in metres. Real roads forbid passing below about 150 m at 50 km/h.
+		</member>
+		<member name="slope_direction" type="int" setter="set_slope_direction" getter="get_slope_direction" default="0">
+			Slope: [b]Any[/b] (0), uphill or downhill, only uphill (1) or only downhill (2), going from the path's first point to its last.
+		</member>
+		<member name="slope_min" type="float" setter="set_slope_min" getter="get_slope_min" default="8.0">
+			Slope: climbs or falls by at least this many percent, measured over about 10 m.
+		</member>
+		<member name="slope_max" type="float" setter="set_slope_max" getter="get_slope_max" default="100.0">
+			Slope: and by no more than this many percent. 100 = no limit. A steep climb is less steep where it begins and ends, so those parts can lie between the limits too.
+		</member>
+		<member name="turn_direction" type="int" setter="set_turn_direction" getter="get_turn_direction" default="0">
+			Turn Angle: [b]Any[/b] (0), left or right, only left (1) or only right (2), going from the path's first point to its last.
+		</member>
+		<member name="turn_sample_length" type="float" setter="set_turn_sample_length" getter="get_turn_sample_length" default="20.0">
+			Turn Angle: the metres of path the turn is measured over, half of them before the spot and half after it. 15 degrees within 20 m is a bend with a radius of about 76 m, 90 degrees one of about 13 m.
+		</member>
+		<member name="turn_max" type="float" setter="set_turn_max" getter="get_turn_max" default="180.0">
+			Turn Angle: turns by no more than this many degrees. 180 = no limit. A tight bend turns less where it begins and ends, so those parts can lie between the limits too.
+		</member>
+		<member name="turn_min" type="float" setter="set_turn_min" getter="get_turn_min" default="15.0">
+			Turn Angle: turns by at least this many degrees. With 0 and a small [member turn_max]: the straight parts.
+		</member>
+		<member name="water_distance" type="float" setter="set_water_distance" getter="get_water_distance" default="15.0">
+			Water Proximity: how far from the path's edge, in metres.
+		</member>
+		<member name="zone" type="String" setter="set_zone" getter="get_zone" default="&quot;&quot;">
+			Zone: its name.
+		</member>
+	</members>
+</class>

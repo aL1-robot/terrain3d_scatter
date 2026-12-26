@@ -563,6 +563,16 @@ struct LayerParams {
 	float path_spacing = 4.f, path_offset = 0.5f, path_offset_random = 0.f, path_jitter = 0.f, path_yaw_offset = 0.f, path_start = 0.f;
 	int path_sides = 0, path_facing = 1;
 	bool path_alternate = false;
+	// path_zone: spots only in these parts of the path. along_on: per side (left, right, centre line) from, to, from, to ...
+	// as shares of its length, in order.
+	std::string path_zone;
+	bool along_zoned = false;
+	std::vector<float> along_on[3];
+	bool in_zone(int p_side, float p_share) const {
+		if (!along_zoned) return true;
+		const std::vector<float> &v = along_on[p_side];
+		return (std::upper_bound(v.begin(), v.end(), p_share) - v.begin()) & 1; // inside a part: an odd number of ends before it
+	}
 	bool along_paths() const { return (bool)along; }
 	// how far from the path's centre line a spot can stand (m)
 	float along_reach() const {
@@ -1283,6 +1293,13 @@ inline uint64_t hash_layer(const LayerParams &L) {
 		r.vec(L.along->s); // the path's centre line (PathSample is plain floats)
 		r.word(L.along->seed);
 		if (L.along->loop) r.word(0x6c6f6f70ull);
+		if (L.along_zoned) {
+			r.word(0x7a6f6e65ull);
+			for (const std::vector<float> &v : L.along_on) {
+				r.word(v.size());
+				r.vec(v);
+			}
+		}
 	}
 	if (L.sink_slope > 0.f) r.f(L.sink_slope), r.word(0x73696e6b736cull); // only when used: other layers keep their key
 	if (L.wind_on) { // W1: only when on, so the keys of every layer without wind stay as they were
@@ -1628,6 +1645,7 @@ private:
 							if (side) break;
 							sgn = -1.f;
 						} else sgn = side ? -1.f : 1.f;
+						if (!L.in_zone(centre ? 2 : sgn > 0.f ? 0 : 1, s / std::max(1e-6f, P.length()))) continue;
 						const uint64_t h = hash_i(base, k, side + 1);
 						const float d = sgn == 0.f ? 0.f : hw + L.path_offset + L.path_offset_random * (u01(h, 21) * 2.f - 1.f);
 						const float x = cx + nx * sgn * d, z = cz + nz * sgn * d;

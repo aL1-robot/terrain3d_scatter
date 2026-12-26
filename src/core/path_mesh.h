@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -23,10 +24,11 @@ struct Pt {
 	float y = 0.f; // height
 	bool corner = false; // a real corner (sharpen_corners): a corner piece may stand here
 	float on = 1.f; // m inside the stretches the mesh is wanted on, < 0 = outside (stretch_margin)
+	double cs = 0.0; // m along the centre line it was made from (kept in step by everything done to the line; on a closed one it goes on past the seam)
 };
 
 inline Pt between(const Pt &a, const Pt &b, double u) {
-	return { a.x + (b.x - a.x) * u, a.z + (b.z - a.z) * u, (float)(a.y + (b.y - a.y) * u), false, (float)(a.on + (b.on - a.on) * u) };
+	return { a.x + (b.x - a.x) * u, a.z + (b.z - a.z) * u, (float)(a.y + (b.y - a.y) * u), false, (float)(a.on + (b.on - a.on) * u), a.cs + (b.cs - a.cs) * u };
 }
 
 // Puts the real corners back into a sampled centre line: samples half a metre apart chop a sharp corner into two weaker
@@ -86,6 +88,7 @@ inline void sharpen_corners(std::vector<Pt> &r_cl, std::vector<float> &r_d, doub
 // (the least turning within p_reach metres), so everything done to it as a line with two ends meets there without a kink.
 // Not on a corner, nor where an offset line has loops to cut off.
 inline void seam_on_straight(std::vector<Pt> &r_cl, std::vector<float> &r_d, double p_reach) {
+	const double round = r_cl.empty() ? 0.0 : r_cl.back().cs - r_cl.front().cs;
 	std::vector<Pt> c;
 	std::vector<float> d;
 	for (size_t i = 0; i < r_cl.size(); i++) {
@@ -118,15 +121,20 @@ inline void seam_on_straight(std::vector<Pt> &r_cl, std::vector<float> &r_d, dou
 			at = i;
 		}
 	}
-	const Pt &a = c[at], &b = c[(at + 1) % n];
-	const Pt mid = between(a, b, 0.5);
+	auto on_from = [&](int i) { // point i, the ones past the old seam one round further
+		Pt q = c[(size_t)(i % n)];
+		if (i >= n) q.cs += round;
+		return q;
+	};
+	Pt mid = between(on_from(at), on_from(at + 1), 0.5);
 	const float md = 0.5f * (d[at] + d[(at + 1) % n]);
 	r_cl.assign(1, mid);
 	r_d.assign(1, md);
 	for (int k = 1; k <= n; k++) {
-		r_cl.push_back(c[(at + k) % n]);
+		r_cl.push_back(on_from(at + k));
 		r_d.push_back(d[(at + k) % n]);
 	}
+	mid.cs += round;
 	r_cl.push_back(mid);
 	r_d.push_back(md);
 }
@@ -149,7 +157,7 @@ inline std::vector<Pt> offset_line(const std::vector<Pt> &p_cl, const std::vecto
 	if (dmax < 1e-5f) return c;
 	std::vector<Pt> o;
 	auto angle = [&](int i) { return std::atan2(c[i + 1].z - c[i].z, c[i + 1].x - c[i].x); }; // of segment i
-	auto add = [&](int i, double a) { o.push_back({ c[i].x + std::sin(a) * d[i], c[i].z - std::cos(a) * d[i], c[i].y, false, c[i].on }); };
+	auto add = [&](int i, double a) { o.push_back({ c[i].x + std::sin(a) * d[i], c[i].z - std::cos(a) * d[i], c[i].y, false, c[i].on, c[i].cs }); };
 	const double PI2 = 6.283185307179586;
 	for (int i = 0; i < n; i++) {
 		if (i == 0 || i == n - 1) {
@@ -161,7 +169,7 @@ inline std::vector<Pt> offset_line(const std::vector<Pt> &p_cl, const std::vecto
 		turn -= PI2 * std::round(turn / PI2);
 		if (c[i].corner && std::fabs(turn) < 2.1) { // both sides' lines meet here
 			const double h = a + 0.5 * turn, m = d[i] / std::cos(0.5 * turn);
-			o.push_back({ c[i].x + std::sin(h) * m, c[i].z - std::cos(h) * m, c[i].y, true, c[i].on });
+			o.push_back({ c[i].x + std::sin(h) * m, c[i].z - std::cos(h) * m, c[i].y, true, c[i].on, c[i].cs });
 			continue;
 		}
 		const int steps = (int)std::ceil(std::fabs(turn) / 0.175); // about 10 degrees
@@ -242,10 +250,15 @@ inline void turn_line(std::vector<Pt> &r_p, double p_s) {
 	const Pt &a = r_p[k], &b = r_p[k + 1];
 	Pt at = between(a, b, u);
 	if ((p_s - s[k]) < 1e-6) at = a;
+	const double round = r_p.back().cs - r_p.front().cs;
 	std::vector<Pt> o;
 	o.push_back(at);
 	for (int i = k + 1; i < n - 1; i++) o.push_back(r_p[i]);
-	for (int i = 0; i <= k; i++) o.push_back(r_p[i]);
+	for (int i = 0; i <= k; i++) {
+		o.push_back(r_p[i]);
+		o.back().cs += round;
+	}
+	at.cs += round;
 	if (std::hypot(o.back().x - at.x, o.back().z - at.z) > 1e-6) o.push_back(at);
 	r_p.swap(o);
 }
@@ -414,6 +427,37 @@ inline Line make_line(const std::vector<Pt> &p_points, double p_reach, bool p_lo
 	return l;
 }
 
+// Where the line climbs and turns at once, a flat piece as wide as p_reach to both sides is a twisted surface, and two
+// triangles from one point of the line to the next fold it along a diagonal: a road rises centimetres above or below the
+// lines painted on it. Such segments are divided until the fold is less than p_tol metres. The surface itself stays the
+// same (what lies between two points is what was there before), so meshes of any width on the same line agree.
+inline void refine_twist(Line &l, double p_reach, double p_tol) {
+	Line o;
+	for (size_t i = 0; i < l.seg.size(); i++) {
+		const Line::Seg &g = l.seg[i];
+		const double fold = 0.5 * std::fabs((double)g.slope) * p_reach * std::hypot(g.mx1 - g.mx0, g.mz1 - g.mz0);
+		const int k = std::min(64, std::max(1, (int)std::ceil(fold / p_tol)));
+		const Pt a = l.p[i], b = l.p[i + 1];
+		for (int j = 0; j < k; j++) {
+			const double u = (double)j / k, w = (double)(j + 1) / k;
+			o.p.push_back(j ? between(a, b, u) : a);
+			o.s.push_back(j ? l.s[i] + (l.s[i + 1] - l.s[i]) * u : l.s[i]);
+			Line::Seg q = g;
+			if (k > 1) {
+				auto mix = [](double x, double y, double t) { return x + (y - x) * t; };
+				q.mx0 = mix(g.mx0, g.mx1, u), q.mz0 = mix(g.mz0, g.mz1, u), q.mx1 = mix(g.mx0, g.mx1, w), q.mz1 = mix(g.mz0, g.mz1, w);
+				q.ax = mix(g.ax, g.bx, u), q.az = mix(g.az, g.bz, u), q.bx = mix(g.ax, g.bx, w), q.bz = mix(g.az, g.bz, w);
+				q.sa = (float)mix(g.sa, g.sb, u), q.sb = (float)mix(g.sa, g.sb, w);
+			}
+			o.seg.push_back(q);
+		}
+	}
+	if (o.seg.size() == l.seg.size()) return;
+	o.p.push_back(l.p.back());
+	o.s.push_back(l.s.back());
+	l = std::move(o);
+}
+
 // A closed line goes on past its end for p_by metres, round from its start: a piece may lie across its seam.
 inline void wrap_line(Line &l, double p_by) {
 	const double total = l.length();
@@ -450,6 +494,11 @@ struct Set {
 	std::vector<Item> middle; // in turn, again from the first after the last and in every stretch
 	Item between, start, end, corner; // between: one between every two middles
 	Item gate; // in the openings (layout_open); flex: as long as the opening
+	// Middles with rules: wherever the rules of one hold, it stands there instead of the others (the first in the list).
+	// holds(i, from, to): whether those of ruled[i] do where a piece from..to would stand, metres along the row.
+	std::vector<Item> ruled;
+	std::function<bool(int, double, double)> holds;
+	bool fills() const { return !middle.empty() || !ruled.empty(); }
 };
 struct Placed {
 	int id;
@@ -461,16 +510,17 @@ struct Placed {
 // corner piece doesn't reach out at its other side. A between piece may be passed altogether (a post behind the rails).
 inline void limit_overlaps(Set &S) {
 	double least = 1e9;
-	for (Item &m : S.middle) {
-		m.over = std::min(0.9 * m.length, std::max(0.0, m.over));
-		least = std::min(least, m.length - m.over);
-	}
-	S.between.over = std::min(S.between.length + (S.middle.empty() ? 0.0 : 0.5 * least), std::max(0.0, S.between.over));
+	for (std::vector<Item> *v : { &S.middle, &S.ruled })
+		for (Item &m : *v) {
+			m.over = std::min(0.9 * m.length, std::max(0.0, m.over));
+			least = std::min(least, m.length - m.over);
+		}
+	S.between.over = std::min(S.between.length + (!S.fills() ? 0.0 : 0.5 * least), std::max(0.0, S.between.over));
 	for (Item *e : { &S.start, &S.corner }) e->over = std::min(e->length, std::max(0.0, e->over));
 }
 
-// p_wrap: a closed line, its last piece runs on over the first.
-inline std::vector<Placed> layout(double p_line, const std::vector<double> &p_corners, const Set &S, bool p_stretch, bool p_wrap = false) {
+// p_wrap: a closed line, its last piece runs on over the first. p_at: where it begins along the row Set::holds is asked about.
+inline std::vector<Placed> layout(double p_line, const std::vector<double> &p_corners, const Set &S, bool p_stretch, bool p_wrap = false, double p_at = 0.0) {
 	std::vector<Placed> o;
 	const size_t MOST = 200000;
 	Item first = S.start, last = S.end;
@@ -481,20 +531,32 @@ inline std::vector<Placed> layout(double p_line, const std::vector<double> &p_co
 	// next piece, this long)
 	auto fill = [&](double a, double b, double p_room) {
 		const double len = b - a;
-		if (S.middle.empty() || len < 0.01) return a;
+		if (!S.fills() || len < 0.01) return a;
 		const double gap = S.between.id >= 0 ? S.between.length - S.between.over : 0.0;
-		auto mid = [&](size_t i) -> const Item & { return S.middle[i % S.middle.size()]; };
+		std::vector<const Item *> seq; // with rules: which one was chosen for every place
+		size_t turn = 0; // of the ones without
+		auto choose = [&](double p_from) -> const Item * {
+			for (size_t i = 0; i < S.ruled.size(); i++)
+				if (S.holds((int)i, p_at + p_from, p_at + p_from + S.ruled[i].length)) return &S.ruled[i];
+			if (!S.middle.empty()) return &S.middle[turn++ % S.middle.size()];
+			for (size_t i = 0; i < S.ruled.size(); i++) // (the row is only where one of them holds: this is the end of such a part)
+				if (S.holds((int)i, p_at + p_from, p_at + std::min(b, p_from + S.ruled[i].length))) return &S.ruled[i];
+			return seq.empty() ? &S.ruled[0] : seq.back();
+		};
+		auto mid = [&](size_t i) -> const Item & { return S.ruled.empty() ? S.middle[i % S.middle.size()] : *seq[i]; };
 		auto step = [](const Item &m) { return m.length - m.over; };
 		auto tail = [&](const Item &m) { return std::max(0.0, m.over - p_room); }; // of the last one: nothing lies over it
 		bool any_flex = false, any_over = false;
-		for (const Item &m : S.middle) {
-			any_flex = any_flex || m.flex;
-			any_over = any_over || m.over > 0.0;
-		}
+		for (const std::vector<Item> *v : { &S.middle, &S.ruled })
+			for (const Item &m : *v) {
+				any_flex = any_flex || m.flex;
+				any_over = any_over || m.over > 0.0;
+			}
 		const bool stretch = p_stretch && any_flex;
 		size_t k = 0;
 		double total = 0.0, flex = 0.0;
 		while (k < MOST) { // stretched: as many as come closest to the length; else as many as fit
+			if (!S.ruled.empty()) seq.push_back(choose(a + total + (k ? gap : 0.0)));
 			const Item &m = mid(k);
 			const double next = total + (k ? gap : 0.0) + step(m), end = next + tail(m);
 			if (stretch ? k > 0 && std::fabs(end - len) > std::fabs(total + tail(mid(k - 1)) - len) + 1e-9 : end > len + 1e-4 * m.length) break;
@@ -521,7 +583,7 @@ inline std::vector<Placed> layout(double p_line, const std::vector<double> &p_co
 		if (stretch && k == 1 && flex <= 0.0 && total > len + 1e-6) return a; // keeps its shape and doesn't fit
 		const double f = stretch && flex > 0.0 ? (len - (total - flex)) / flex : 1.0;
 		double at = a;
-		if (stretch && S.middle.size() == 1 && S.between.id < 0 && !any_over) { // one mesh all along: by its number, not added up (rounding)
+		if (stretch && S.ruled.empty() && S.middle.size() == 1 && S.between.id < 0 && !any_over) { // one mesh all along: by its number, not added up (rounding)
 			const double l = len / (double)k;
 			for (size_t i = 0; i < k; i++) o.push_back({ S.middle[0].id, a + (double)i * l, l, 0 });
 			return b;
@@ -552,8 +614,49 @@ inline std::vector<Placed> layout(double p_line, const std::vector<double> &p_co
 			at = b - S.corner.over;
 		}
 	at = fill(at, stop, last.id >= 0 ? last.length : p_wrap ? (first.id >= 0 ? first.length : 1e9) : 0.0);
-	if (last.id >= 0) o.push_back({ last.id, p_stretch || S.middle.empty() ? stop : at, last.length, 3 }); // right after the last middle
+	if (last.id >= 0) o.push_back({ last.id, p_stretch || !S.fills() ? stop : at, last.length, 3 }); // right after the last middle
 	return o;
+}
+
+// ---- pieces that stand on their own, once per part of the path
+enum SpotPlace { SPOT_START = 0, SPOT_MIDDLE = 1, SPOT_END = 2, SPOT_BOTH = 3, SPOT_EVERY = 4 };
+struct SpotAt {
+	double at; // m along the centre line
+	bool end; // the one at the end, of SPOT_BOTH
+};
+// p_from..p_to: the part. SPOT_EVERY: about every p_every metres (p_even: from its start to its end, evenly; else
+// exactly, from its start). p_round: the part is a whole closed path, where the end is the start again.
+inline std::vector<SpotAt> spots(double p_from, double p_to, int p_place, double p_every, bool p_even, bool p_round) {
+	std::vector<SpotAt> o;
+	const double l = p_to - p_from;
+	if (!(l >= 0.0)) return o;
+	if (p_place == SPOT_MIDDLE) o.push_back({ p_from + 0.5 * l, false });
+	if (p_place == SPOT_START || p_place == SPOT_BOTH) o.push_back({ p_from, false });
+	if (p_place == SPOT_END || p_place == SPOT_BOTH) o.push_back({ p_to, p_place == SPOT_BOTH });
+	if (p_place != SPOT_EVERY) return o;
+	const double q = std::min(100000.0, l / std::max(0.1, p_every));
+	const int n = p_even ? (int)std::llround(q) : (int)std::floor(q + 1e-6);
+	if (n == 0) return { { p_from + (p_even ? 0.5 * l : 0.0), false } };
+	const double step = p_even ? l / n : p_every;
+	for (int i = 0; i <= n; i++)
+		if (!p_round || i * step < l - 0.5 * step) o.push_back({ p_from + i * step, false });
+	return o;
+}
+
+// Where on the line p_cs metres of its centre line are; < 0: that part was cut off, or lies beyond its ends. p_s: arc(p).
+inline double find_cs(const std::vector<Pt> &p, const std::vector<double> &p_s, double p_cs) {
+	const int n = (int)p.size();
+	if (n < 2) return -1.0;
+	const bool up = p[(size_t)n - 1].cs > p[0].cs;
+	int lo = 0, hi = n - 1; // the last point before it
+	if (up ? p_cs < p[0].cs - 1e-6 || p_cs > p[(size_t)hi].cs + 1e-6 : p_cs > p[0].cs + 1e-6 || p_cs < p[(size_t)hi].cs - 1e-6) return -1.0;
+	while (hi - lo > 1) {
+		const int m = (lo + hi) / 2;
+		if (up ? p[(size_t)m].cs <= p_cs : p[(size_t)m].cs >= p_cs) lo = m;
+		else hi = m;
+	}
+	const double d = p[(size_t)hi].cs - p[(size_t)lo].cs;
+	return p_s[(size_t)lo] + (p_s[(size_t)hi] - p_s[(size_t)lo]) * (std::fabs(d) > 1e-9 ? std::min(1.0, std::max(0.0, (p_cs - p[(size_t)lo].cs) / d)) : 0.0);
 }
 
 // ---- where other paths cross the line
@@ -708,6 +811,33 @@ inline std::vector<Gap> off_gaps(const std::vector<Pt> &p, bool p_loop) {
 	return o;
 }
 
+// How many degrees the line turns within p_within metres around every point, seen from above in its direction: > 0 to
+// the right, < 0 to the left. A hairpin counts as 180 and a full circle as 360. At an open line's ends: what is left of it.
+inline std::vector<double> turn_angles(const std::vector<Pt> &p, double p_within, bool p_loop) {
+	const int n = (int)p.size(), m = p_loop ? n - 1 : n;
+	std::vector<double> o((size_t)n, 0.0);
+	if (n < 3) return o;
+	const double step = arc(p).back() / (n - 1);
+	const int w = std::min(m / 2, std::max(1, (int)std::lround(0.5 * std::max(0.0, p_within) / std::max(1e-6, step))));
+	std::vector<double> sum((size_t)(p_loop ? 3 * m : m) + 1, 0.0); // the turns at the points, added up
+	for (int i = 0; i + 1 < (int)sum.size(); i++) {
+		double t = 0.0;
+		if (p_loop || (i > 0 && i + 1 < n)) {
+			const Pt &a = p[(size_t)((i + m - 1) % m)], &b = p[(size_t)(i % m)], &c = p[(size_t)((i + 1) % m)];
+			const double ax = b.x - a.x, az = b.z - a.z, bx = c.x - b.x, bz = c.z - b.z;
+			t = std::atan2(ax * bz - az * bx, ax * bx + az * bz);
+		}
+		sum[(size_t)i + 1] = sum[(size_t)i] + t;
+	}
+	for (int i = 0; i < m; i++) { // half of the outermost turns: they are shared with the metres beyond
+		const int a = p_loop ? i + m - w : std::max(0, i - w), b = p_loop ? i + m + w : std::min(m - 1, i + w);
+		const double whole = sum[(size_t)b + 1] - sum[(size_t)a], first = sum[(size_t)a + 1] - sum[(size_t)a], last = sum[(size_t)b + 1] - sum[(size_t)b];
+		o[(size_t)i] = (whole - 0.5 * (first + last)) * 57.29577951308232;
+	}
+	if (p_loop) o[(size_t)n - 1] = o[0];
+	return o;
+}
+
 // Where the line bends more tightly than p_radius metres: 1 = its left side is the outside there, -1 = its right side,
 // 0 = no bend. Turns of less than 10 degrees in all don't count. Points evenly spaced.
 inline std::vector<int> bend_outsides(const std::vector<Pt> &p, double p_radius, bool p_loop) {
@@ -782,7 +912,7 @@ inline std::vector<Placed> layout_open(double p_line, const std::vector<double> 
 		std::vector<double> c;
 		for (double s : p_corners)
 			if (s > a && s < b) c.push_back(s - a);
-		for (Placed q : layout(b - a, c, S, p_stretch)) {
+		for (Placed q : layout(b - a, c, S, p_stretch, false, a)) {
 			q.from += a;
 			o.push_back(q);
 		}
@@ -970,6 +1100,23 @@ inline void place(const Surf &m, const Piece &c, double p_x, double p_z, double 
 	}
 	r_out.extra.insert(r_out.extra.end(), m.extra.begin(), m.extra.end());
 	for (int i : m.idx) r_out.idx.push_back(first + i);
+}
+
+// The surface turned round the upright axis through its origin (radians, counter-clockwise seen from above).
+inline Surf rotated(const Surf &m, double p_angle) {
+	Surf o = m;
+	const double c = std::cos(p_angle), s = std::sin(p_angle);
+	auto turn = [&](std::vector<float> &v, size_t p_stride) {
+		for (size_t i = 0; i + 2 < v.size(); i += p_stride) {
+			const double x = v[i], z = v[i + 2];
+			v[i] = (float)(x * c + z * s);
+			v[i + 2] = (float)(z * c - x * s);
+		}
+	};
+	turn(o.pos, 3);
+	turn(o.nrm, 3);
+	turn(o.tan, 4);
+	return o;
 }
 
 // The surface seen in a mirror across its length: x runs the other way between p_lo and p_hi.

@@ -20,7 +20,9 @@
 #include <godot_cpp/classes/surface_tool.hpp>
 
 #include "core/river_curtain.h"
+#include "core/path_zone.h"
 #include "path_meshes.h"
+#include "path_zones.h"
 #include "terrain_area.h"
 
 using namespace godot;
@@ -321,6 +323,20 @@ private:
 	struct PathMeshJob *path_mesh_job = nullptr; // while it is built
 	void run_path_mesh_part(int p_index); // (worker threads)
 	void queue_path_meshes();
+	// Zones (path_zones.cpp)
+	Array zones; // ScatterPathZone
+	PackedStringArray zone_names_shown; // what the dropdowns list
+	static uint32_t zones_epoch; // counts what can change any path's zones: a path, a lake or a zone's filter changed
+	mutable std::map<std::pair<String, int>, sc::zone::Spans> zone_cache;
+	mutable uint32_t zone_cache_epoch = 0;
+	mutable std::vector<double> zone_arc; // m along the centre line at each of its points
+	uint64_t layer_zones_used = 0; // layer_zones_key when its layers were last placed (0 = not yet)
+	const sc::zone::Spans &zone_spans(const String &p_zone, int p_side) const;
+	double share_along(const Vector3 &p_position, float &r_beside) const;
+	uint64_t layer_zones_key(PathZones &r_zones) const;
+	void on_zone_changed();
+	uint64_t zone_marks_key = ~0ull, zone_marks_usec = 0, zone_marks_cost = 0;
+	bool zone_marks_due = false;
 	bool quick_path_meshes = false; // rebuild_path_meshes makes the quick version (preview_path_meshes)
 	int64_t path_mesh_quick = 0; // what the shown quick version was built from (0 = the finished ones are shown)
 	uint64_t path_mesh_built_usec = 0;
@@ -681,15 +697,46 @@ public:
 	void queue_moving_path_meshes() { queue_path_meshes(); } // the path changed and no run follows
 	void preview_path_meshes(); // quick, without LODs, while the path is being dragged
 	bool shows_edges() const; // the editor draws the lines of the path's width
-	// Crossings (ScatterPathMesh.crossings): a road or river makes openings in the meshes of the paths it crosses
+	// Crossings (ScatterPathMesh.at_crossings): a road or river makes openings in the meshes of the paths it crosses
 	bool makes_openings() const { return get_enabled() && (changes_ground() || mesh_type != 0 || path_mode == 1); }
-	// ScatterPathMesh.stretches between two points: the points they name, start and end in turn. Part of the curve data, so
+	// ScatterPathMesh.filters between two points: the points they name, start and end in turn. Part of the curve data, so
 	// they stay on their points when one is added or deleted, and undo puts them back.
 	PackedInt32Array get_stretch_points() const;
 	void set_stretch_points(const PackedInt32Array &v);
 	static PackedInt32Array moved_stretch_points(PackedInt32Array p_points, int p_index, bool p_added);
 	bool opens_at_crossings() const;
 	bool has_path_meshes() const { return !path_meshes.is_empty() || path_mesh_data.is_valid(); }
+	void set_zones(const Array &v);
+	Array get_zones() const { return zones; }
+	PackedStringArray get_zone_names() const;
+	PackedStringArray missing_zones() const;
+	bool uses_rules() const; // something an older plugin doesn't know (plugin_version.h, 6)
+	void rename_zone(const String &p_old, const String &p_new, const ScatterPathZone *p_zone); // what refers to it follows
+	std::vector<Ref<ScatterPathFilter>> all_filters() const; // of its meshes and their modules, then of its zones
+	float others_reach() const;
+	// For scripts: metres along the centre line, from and to in turn; whether a place on the path is in a zone
+	PackedFloat32Array get_zone_spans(const String &p_zone, int p_side = 3) const;
+	bool is_in_zone(const String &p_zone, const Vector3 &p_position) const;
+	PackedStringArray get_zones_at(const Vector3 &p_position) const;
+	void refresh_zones();
+	static void note_change() { zones_epoch++; }
+	// Layers along the path with a path_zone
+	bool has_layer_zones() const;
+	std::vector<float> layer_zone_parts(PathZones &r_zones, const String &p_zone, int p_side) const;
+	void note_layer_zones(PathZones &r_zones) { layer_zones_used = layer_zones_key(r_zones); }
+	bool layer_zones_moved();
+	struct ZoneMark { // one part of a zone, drawn beside the path in the viewport
+		int zone, side;
+		String name;
+		std::vector<Vector3> line;
+	};
+	const std::vector<ZoneMark> &get_zone_marks();
+	bool are_zone_marks_due() const { return zone_marks_due; }
+
+private:
+	std::vector<ZoneMark> zone_marks;
+
+public:
 	Dictionary get_path_mesh_stats() const { return path_mesh_stats; }
 	void _on_sim_result_changed(); // undo / redo of a simulation
 	void cancel_simulation();

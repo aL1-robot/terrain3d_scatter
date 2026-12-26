@@ -113,7 +113,7 @@ static void redraw_label_buttons() {
 		EditorResourcePicker *p = Object::cast_to<EditorResourcePicker>((Object *)pickers[i]);
 		const Ref<Resource> r = p ? p->get_edited_resource() : Ref<Resource>();
 		if (r.is_valid() && (Object::cast_to<ScatterTextureOverride>(r.ptr()) || Object::cast_to<ScatterRule>(r.ptr()) || Object::cast_to<ScatterCollisionEntry>(r.ptr()) ||
-									Object::cast_to<ScatterAreaRule>(r.ptr()) || Object::cast_to<ScatterPathRule>(r.ptr()) || Object::cast_to<ScatterPathMesh>(r.ptr()) || Object::cast_to<ScatterPathPiece>(r.ptr()) || Object::cast_to<ScatterPathStretch>(r.ptr()) || Object::cast_to<ScatterPaintLayer>(r.ptr()) || Object::cast_to<ScatterTextureOverrideMask>(r.ptr())))
+									Object::cast_to<ScatterAreaRule>(r.ptr()) || Object::cast_to<ScatterPathRule>(r.ptr()) || Object::cast_to<ScatterPathMesh>(r.ptr()) || Object::cast_to<ScatterPathModule>(r.ptr()) || Object::cast_to<ScatterPathFilter>(r.ptr()) || Object::cast_to<ScatterPathZone>(r.ptr()) || Object::cast_to<ScatterPaintLayer>(r.ptr()) || Object::cast_to<ScatterTextureOverrideMask>(r.ptr())))
 			p->set_edited_resource(r); // redraws the button's text from resource_name
 	}
 }
@@ -297,7 +297,7 @@ std::vector<ScatterWarning> scatter_layer_warnings(const ScatterLayer *p_layer, 
 			w.push_back({ "path_facing", "yaw_random is 1, so the rotation is fully random and path_facing has no effect. Lower yaw_random (0 = exactly as path_facing, 0.05 = about 9 degrees either way)." });
 		}
 		if (p_layer->get_path_alternate() && p_layer->get_path_sides() != 0) {
-			w.push_back({ "path_alternate", "path_alternate only works with path_sides set to Both sides. For a layer on one side use path_start: half of path_spacing puts it between the other side's." });
+			w.push_back({ "path_alternate", "path_alternate only works with path_sides set to Both. For a layer on one side use path_start: half of path_spacing puts it between the other side's." });
 		}
 		if (p_layer->get_min_spacing() > 0.f && p_layer->get_min_spacing() > p_layer->get_path_spacing()) {
 			w.push_back({ "min_spacing", "min_spacing is larger than path_spacing, so some of the spots along the path are dropped. Lower min_spacing to keep every spot." });

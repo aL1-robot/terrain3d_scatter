@@ -1057,6 +1057,7 @@ void TerrainPath::_notification(int p_what) {
 		show_mesh();
 		if (path_mesh_data.is_valid() && path_mesh_data->get_path().get_file() == String("scatter_mesh_bent_") + get_area_uid() + ".res") path_mesh_written = path_mesh_data;
 		show_path_meshes();
+		if (const Callable cb = callable_mp(this, &TerrainPath::refresh_zones); !is_connected("volume_changed", cb)) connect("volume_changed", cb);
 		if (!path_meshes.is_empty()) queue_path_meshes(); // nothing is built when the saved ones are still right
 		// nothing saved yet (older scene or a new path): build it once the terrain is loaded
 		if (mesh_type != 0 && surface_mesh.is_null() && Engine::get_singleton()->is_editor_hint()) call_deferred("rebuild_surface_mesh");
@@ -2016,7 +2017,7 @@ uint64_t TerrainPath::mesh_inputs() const {
 	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
 	// its own settings; not what is made from them, and what only the scatter, the sounds or the walls read
 	h.word(settings_fingerprint(this, 0, [](const String &n) {
-		static const std::set<String> skip = { "script", "surface_mesh", "path_mesh_data", "path_meshes", "profile", "strokes", "baked_bounds" };
+		static const std::set<String> skip = { "script", "surface_mesh", "path_mesh_data", "path_meshes", "zones", "profile", "strokes", "baked_bounds" };
 		return skip.count(n) || n.ends_with("material") || n.begins_with("sound_") || n.begins_with("metadata/");
 	}));
 	h.word((uint64_t)Variant(get_global_transform()).hash());
@@ -4613,6 +4614,8 @@ PackedStringArray TerrainPath::_get_configuration_warnings() const {
 		w.push_back(String("The simulated river overflows its channel: ") + String::num_int64((int64_t)std::lround(100.f * sim_spill)) +
 				" % of the water spills out (red marks in the viewport). Deepen or widen the river, or lower sim_discharge.");
 	}
+	const PackedStringArray missing = missing_zones();
+	if (!missing.is_empty()) w.push_back(String("No zone of this path is called '") + String("', '").join(missing) + "': what is set to it is not placed. Pick another zone, or add one with that name in Zones.");
 	return w;
 }
 
@@ -4750,6 +4753,15 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_layer_rules"), &TerrainPath::get_layer_rules);
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "layer_rules", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPathRule"), "set_layer_rules", "get_layer_rules");
 	ClassDB::bind_method(D_METHOD("get_path_layer_choices"), &TerrainPath::get_path_layer_choices);
+	ADD_GROUP("Zones", "");
+	ClassDB::bind_method(D_METHOD("set_zones", "zones"), &TerrainPath::set_zones);
+	ClassDB::bind_method(D_METHOD("get_zones"), &TerrainPath::get_zones);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "zones", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPathZone"), "set_zones", "get_zones");
+	ClassDB::bind_method(D_METHOD("get_zone_names"), &TerrainPath::get_zone_names);
+	ClassDB::bind_method(D_METHOD("get_zone_spans", "zone", "side"), &TerrainPath::get_zone_spans, DEFVAL(3));
+	ClassDB::bind_method(D_METHOD("is_in_zone", "zone", "global_position"), &TerrainPath::is_in_zone);
+	ClassDB::bind_method(D_METHOD("get_zones_at", "global_position"), &TerrainPath::get_zones_at);
+	ClassDB::bind_method(D_METHOD("refresh_zones"), &TerrainPath::refresh_zones);
 	ADD_GROUP("Meshes along the path", "");
 	ClassDB::bind_method(D_METHOD("set_path_meshes", "meshes"), &TerrainPath::set_path_meshes);
 	ClassDB::bind_method(D_METHOD("get_path_meshes"), &TerrainPath::get_path_meshes);

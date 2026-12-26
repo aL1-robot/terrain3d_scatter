@@ -85,6 +85,41 @@
 				The centre line in world space about every [param spacing] metres (heights are the curve's own).
 			</description>
 		</method>
+		<method name="get_zone_names" qualifiers="const">
+			<return type="PackedStringArray" />
+			<description>
+				The names of its [member zones].
+			</description>
+		</method>
+		<method name="get_zone_spans" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<param index="0" name="zone" type="String" />
+			<param index="1" name="side" type="int" default="3" />
+			<description>
+				The parts of the path that are in a zone: from, to, from, to and so on, in metres along the centre line as seen from above (like [method get_length]). [param side]: 1 left, 2 right, 3 where it holds for either.
+			</description>
+		</method>
+		<method name="is_in_zone" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="zone" type="String" />
+			<param index="1" name="global_position" type="Vector3" />
+			<description>
+				Whether a place on the path (or on its shoulder) is in one of its zones, whatever the side: is the car where passing is forbidden? In a game the zones are worked out at the first question and then kept; call [method refresh_zones] when the terrain or a road changed since.
+			</description>
+		</method>
+		<method name="get_zones_at" qualifiers="const">
+			<return type="PackedStringArray" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				The names of all zones this place on the path is in (see [method is_in_zone]).
+			</description>
+		</method>
+		<method name="refresh_zones">
+			<return type="void" />
+			<description>
+				Works the zones out again at the next question, for a game that changes the terrain or its roads.
+			</description>
+		</method>
 		<method name="get_length" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -291,8 +326,11 @@
 		<member name="layer_rules" type="ScatterPathRule[]" setter="set_layer_rules" getter="get_layer_rules" default="[]">
 			Scatter layers that behave differently near this path, one [ScatterPathRule] each (like a layer's [member ScatterLayer.avoid] rules): keep trees further from the river, grow reeds only along it. Layers without a rule here follow their own [member ScatterLayer.path_rule] (Avoid uses [member clearance], [member edge_density] and [member edge_scale]).
 		</member>
+		<member name="zones" type="ScatterPathZone[]" setter="set_zones" getter="get_zones" default="[]">
+			Named parts of the path, found by filters: where a guard rail belongs, where one can't see far enough to pass, around crossings. The path's meshes and layers can be limited to one. Shown beside the selected path in the viewport.
+		</member>
 		<member name="path_meshes" type="ScatterPathMesh[]" setter="set_path_meshes" getter="get_path_meshes" default="[]">
-			Meshes repeated along this path and bent to follow it, one [ScatterPathMesh] each: walls, kerbs, rails, hedges, pipes. They are built in the editor after every change of the path, the ground or their settings, and saved with the scene (with a data folder, in a file of their own in it). They run along the whole path, or only along parts of it ([member ScatterPathMesh.stretches]: a guard rail beside a drop); where a road or river crosses it they leave an opening ([member ScatterPathMesh.crossings]), which a Gate piece can close.
+			Meshes repeated along this path and bent to follow it, one [ScatterPathMesh] each: walls, kerbs, rails, hedges, pipes. They are built in the editor after every change of the path, the ground or their settings, and saved with the scene (with a data folder, in a file of their own in it). They run along the whole path, or only along parts of it ([member ScatterPathMesh.filters]: a guard rail beside a drop); where a road or river crosses it they leave an opening ([member ScatterPathMesh.at_crossings]), which a Gate module can close.
 		</member>
 		<member name="path_mesh_data" type="ScatterPathMeshData" setter="set_path_mesh_data" getter="get_path_mesh_data">
 			What was built from [member path_meshes]. Saved with the scene, not shown.

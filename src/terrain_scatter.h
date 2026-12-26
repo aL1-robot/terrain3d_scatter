@@ -560,6 +560,9 @@ private:
 	uint64_t moving_usec = 0; // their last change
 	double moving_mesh_ms = 0.0; // what their meshes took in the last run
 	bool meshes_due = false;
+	bool zone_check = false; // look whether the layers in a path's zone still stand in it (check_layer_zones)
+	int zone_reruns = 0;
+	void check_layer_zones();
 	bool paths_moving() const;
 	void update_meshes(); // of the paths and lakes, from the ground as it is now
 	void sculpt_region_colors(Snapshot &r_snap, Object *p_data, int p_rx, int p_rz);

@@ -1397,7 +1397,7 @@ bool TerrainScatter::path_needs_run(TerrainPath *p_path, const AABB &p_area) {
 	return false;
 }
 
-// The fences and walls that open where this path crosses them (ScatterPathMesh.crossings) are rebuilt once it stops
+// The fences and walls that open where this path crosses them (ScatterPathMesh.at_crossings) are rebuilt once it stops
 // changing. p_all: also this node's own, which a run would rebuild at its end anyway.
 void TerrainScatter::queue_crossed_meshes(TerrainPath *p_path, const AABB &p_area, bool p_all) {
 	if (!is_inside_tree() || !Engine::get_singleton()->is_editor_hint() || p_area.size == Vector3()) return;
@@ -1407,7 +1407,7 @@ void TerrainScatter::queue_crossed_meshes(TerrainPath *p_path, const AABB &p_are
 		if (!p || p == p_path || !p->opens_at_crossings()) continue;
 		TerrainScatter *ts = p->get_scatter();
 		if (!ts || (ts == this && !p_all) || ts->get_terrain() != get_terrain()) continue;
-		const AABB b = p->get_bounds();
+		const AABB b = p->get_bounds().grow(p->others_reach());
 		if (b.position.x > p_area.position.x + p_area.size.x || b.position.x + b.size.x < p_area.position.x || b.position.z > p_area.position.z + p_area.size.z || b.position.z + b.size.z < p_area.position.z) continue;
 		ts->mesh_paths.insert(p->get_instance_id());
 		ts->mesh_paths_timer = debounce_seconds;
@@ -1419,6 +1419,11 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 	Object *terrain = get_terrain();
 	if (!v || !terrain) return;
 	TerrainPath *pth = Object::cast_to<TerrainPath>(v);
+	TerrainPath::note_change(); // (what zones are made from)
+	if (v->is_lake()) { // zones beside water
+		const AABB now = v->get_bounds(), was = v->get_baked_bounds();
+		queue_crossed_meshes(nullptr, was.size == Vector3() ? now : now.size == Vector3() ? was : now.merge(was), !auto_update || paused);
+	}
 	const auto rec = volume_records.find(v->get_instance_id());
 	if (pth && rec != volume_records.end() && pth->changes_ground()) rec->second.ground = true;
 	const bool live = pth && path_preview_while_dragging && Engine::get_singleton()->is_editor_hint();
@@ -1460,6 +1465,7 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 	const bool ground = !pth || rec == volume_records.end() || rec->second.ground;
 	if (pth && !ground && rules == 0 && (all.size == Vector3() || !path_needs_run(pth, all))) {
 		if (pth->has_path_meshes()) queue_meshes();
+		queue_crossed_meshes(pth, all, true); // no run follows that would do the paths it crosses
 		v->set_baked_bounds(nb);
 		return;
 	}
@@ -1734,6 +1740,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.path_sides = L.path_sides;
 		p.path_start = std::max(0.f, L.path_start);
 		p.path_alternate = L.path_alternate;
+		p.path_zone = std::string(L.path_zone.utf8().get_data());
 		p.path_facing = L.path_facing;
 		p.path_yaw_offset = (float)Math::deg_to_rad((double)L.path_yaw_offset_degrees);
 		// F1 / D2: the outline of each variant (mesh_ids order), when a mound or paint follows the object
@@ -2584,6 +2591,15 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 				for (sc::LayerParams &L : vs->scene.layers) {
 					L.along = p_along;
 					reach = std::max(reach, L.along_reach() + 0.5f * L.path_jitter * L.path_spacing);
+				}
+				if (TerrainPath *pth = Object::cast_to<TerrainPath>(p_area); pth && pth->has_layer_zones()) {
+					PathZones zones(*pth);
+					for (sc::LayerParams &L : vs->scene.layers) {
+						if (L.path_zone.empty()) continue;
+						L.along_zoned = true;
+						for (int side = 0; side < 3; side++) L.along_on[side] = pth->layer_zone_parts(zones, String::utf8(L.path_zone.c_str()), side + 1);
+					}
+					if (!stream_build) pth->note_layer_zones(zones);
 				}
 				vs->scene.region = sc::build_corridor_mask(*p_along, reach + 1.f);
 				if (!vs->scene.region) return;
@@ -3887,6 +3903,21 @@ void TerrainScatter::update_meshes() {
 	}
 	for (TerrainArea *v : TerrainArea::lakes())
 		if (v->get_scatter() == this) v->rebuild_lake_mesh();
+	zone_check = true;
+}
+
+// Layers in a zone of a path (ScatterLayer.path_zone) were placed for the ground before the run, and a road that crosses
+// may have moved since: where a zone is elsewhere now, they are placed again. Twice at most: it settles at once unless a
+// zone depends on what the layers themselves do to the ground.
+void TerrainScatter::check_layer_zones() {
+	zone_check = false;
+	bool again = false;
+	for (TerrainPath *p : find_paths()) {
+		if (!p->layer_zones_moved()) continue;
+		again = true;
+		if (zone_reruns < 2) on_volume_changed(p);
+	}
+	zone_reruns = again && zone_reruns < 2 ? zone_reruns + 1 : 0;
 }
 
 void TerrainScatter::finish_run() {
@@ -3953,11 +3984,13 @@ void TerrainScatter::_process(double p_delta) {
 		ids.swap(mesh_paths);
 		for (TerrainPath *p : find_paths())
 			if (ids.count(p->get_instance_id())) p->rebuild_path_meshes();
+		zone_check = true;
 	}
 	process_removals(); // N1
 	const bool moving = paths_moving();
 	if (!moving && !moving_paths.empty()) moving_paths.clear();
 	if (meshes_due && !moving && !is_busy() && dirty.empty()) update_meshes(); // (else the coming run does it)
+	if (zone_check && !moving && !is_busy() && dirty.empty() && auto_update && !paused && (Engine::get_singleton()->is_editor_hint() || terrain_changes_seen())) check_layer_zones();
 	// debounce terrain/volume edits into pending cells (held while paused)
 	const uint64_t now_usec = Time::get_singleton()->get_ticks_usec();
 	if (moving && !dirty.empty() && is_busy()) dirty_timer -= (float)p_delta; // (the next one starts right after this run)
@@ -5309,8 +5342,12 @@ void TerrainScatter::mark_rules_dirty(const char *p_reason) {
 // The data version this node's saved data needs (plugin_version.h): a scene without texture overrides stays readable and
 // editable by the plugin versions before them.
 int TerrainScatter::wanted_data_version() const {
+	// zones, and modules with filters: an older plugin would place them all along the path, and lose the filters on saving
+	if (is_inside_tree())
+		for (TerrainPath *pth : find_paths())
+			if (pth->uses_rules()) return T3DS_DATA_VERSION;
 	for (const TerrainArea *l : TerrainArea::lakes())
-		if (is_inside_tree() && l->get_scatter() == this) return T3DS_DATA_VERSION;
+		if (is_inside_tree() && l->get_scatter() == this) return T3DS_DATA_VERSION_NO_ZONES;
 	auto masks = [](const Ref<ScatterProfile> &p) {
 		if (p.is_null()) return false;
 		const Array ls = p->get_layers();

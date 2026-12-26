@@ -316,6 +316,7 @@ protected:
                                                                                                                   \
 	public:                                                                                                       \
 		Dictionary values; /* every setting the scene set, by name */                                             \
+		Ref<Resource> now; /* what it became (scatter_upgrade_path_items) */                                      \
                                                                                                                   \
 	protected:                                                                                                    \
 		static void _bind_methods() {}                                                                            \
@@ -341,10 +342,14 @@ protected:
 	};
 SCATTER_LEGACY_RESOURCE(ScatterTextureRule)
 SCATTER_LEGACY_RESOURCE(ScatterTextureRuleMask)
+SCATTER_LEGACY_RESOURCE(ScatterPathStretch) // ScatterPathFilter (path_meshes.h)
+SCATTER_LEGACY_RESOURCE(ScatterPathPiece) // ScatterPathModule
 #undef SCATTER_LEGACY_RESOURCE
 // p_items with every ScatterTextureRule / ScatterTextureRuleMask replaced by a ScatterTextureOverride / ...Mask with the same
 // settings and name. Returns p_items itself when there is none (the usual case).
 Array scatter_upgrade_overrides(const Array &p_items);
+// The same for ScatterPathStretch and ScatterPathPiece (path_meshes.cpp); some of their settings were renamed too.
+Array scatter_upgrade_path_items(const Array &p_items);
 
 class ScatterProfile;
 
@@ -500,7 +505,7 @@ public:
 	int get_path_rule() const { return path_rule; }
 	SC_PROP(float, path_distance, 3.f)
 	// 1.1 Along path (only for a layer in a TerrainPath's profile): spacing along the centre line, distance beyond the edge (+ random), jitter along the path (share
-	// of the spacing), start (metres to the first one), alternate (Both sides: the right side half a spacing further), sides (0 Both, 1 Left, 2 Right, 3 Centre line), facing (0 Random, 1 Along, 2 Toward, 3 Away)
+	// of the spacing), start (metres to the first one), alternate (Both: the right side half a spacing further), sides (0 Both, 1 Left, 2 Right, 3 Centre line), facing (0 Random, 1 Along, 2 Toward, 3 Away)
 	SC_PROP(float, path_spacing, 4.f)
 	SC_PROP(float, path_start, 0.f)
 	SC_PROP(float, path_offset, 0.5f)
@@ -510,6 +515,7 @@ public:
 	SC_PROP(bool, path_alternate, false)
 	SC_PROP(int, path_facing, 1)
 	SC_PROP(float, path_yaw_offset_degrees, 0.f)
+	SC_PROP(String, path_zone, String()) // only in this zone of the path (TerrainPath.zones); empty = all along it
 
 	// C1: collision for this layer's instances (empty = none, e.g. grass). Read by a TerrainCollider. Changing it does NOT
 	// re-scatter anything; it only tells the collider (signal collision_changed).
@@ -593,6 +599,7 @@ public:
 
 protected:
 	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const; // path_zone: a dropdown of the zones of the paths it is along
 };
 
 class ScatterProfile : public Resource {

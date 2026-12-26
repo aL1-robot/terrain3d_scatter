@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterPathZone" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		A named part of a [TerrainPath], found by filters.
+	</brief_description>
+	<description>
+		Add it to [member TerrainPath.zones]. A zone says [i]where[/i], once; anything along the path can then use it by its name: the meshes ([member ScatterPathMesh.zone]) and their modules ([member ScatterPathModule.zone]), the layers of the path's profile ([member ScatterLayer.path_zone]), other zones, and scripts ([method TerrainPath.is_in_zone]). It follows the path, the terrain and the roads and rivers around it when they change.
+		While the path is selected, the viewport shows every zone as a coloured line beside the path, with its name.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="merge_distance" type="float" setter="set_merge_distance" getter="get_merge_distance" default="10.0">
+			Gaps shorter than this many metres are closed, so a guard rail isn't broken for a few metres. What a [b]Difference[/b] filter takes out stays open however short it is.
+		</member>
+		<member name="min_length" type="float" setter="set_min_length" getter="get_min_length" default="0.0">
+			Parts shorter than this many metres are left out.
+		</member>
+		<member name="preset" type="int" setter="set_preset" getter="get_preset" default="0">
+			Fills in the name and the filters for a common use; change them as you like. [b]Guard Rail[/b]: drops of more than 2.4 m within 7 m of the road, the outside of bends, not at crossing roads. [b]No Passing[/b]: where one can't see 100 m ahead. [b]Passing[/b]: everywhere but in a zone called "no passing". [b]Crossing[/b]: 5 m before and after every road that crosses or joins.
+		</member>
+		<member name="filters" type="ScatterPathFilter[]" setter="set_filters" getter="get_filters" default="[]">
+			Where the zone is: the filters work one after the other, each adds a part, keeps only what it covers, or takes it out ([member ScatterPathFilter.operation]). When the first one isn't a Union, they begin with the whole path.
+		</member>
+		<member name="zone_name" type="String" setter="set_zone_name" getter="get_zone_name" default="&quot;zone&quot;">
+			What the path's meshes and layers call it. When it is renamed, they follow.
+		</member>
+	</members>
+</class>

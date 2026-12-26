@@ -1293,6 +1293,7 @@ void ScatterEditorPlugin::_process(double p_delta) {
 			if (const TerrainPath *p = Object::cast_to<TerrainPath>(v)) {
 				h.word(p->get_bank_version());
 				h.word(p->get_stretch_points().is_empty());
+				if (p->are_zone_marks_due()) h.word(Time::get_singleton()->get_ticks_usec()); // (drawn from before a change)
 			}
 			now = h.h;
 		}
