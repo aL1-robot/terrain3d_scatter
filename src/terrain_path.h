@@ -28,6 +28,7 @@
 using namespace godot;
 
 namespace sc {
+struct PathBanks;
 struct RiverSim;
 struct StepMark;
 }
@@ -139,6 +140,7 @@ private:
 	// width per point (adds to width x width_curve, in metres)
 	PackedFloat32Array point_width_offsets; // one per curve point; missing = 0
 	PackedInt32Array point_handle_modes; // P2: one per curve point (HandleMode); missing = from the point's tangents
+	PackedFloat32Array point_banks[4]; // PointBank: one per curve point; < 0 or missing = the path's own bank_angle / shoulder_width
 	PackedFloat32Array point_depth_offsets; // P8: one per curve point, m deeper (+) or shallower (-); missing = 0
 	PackedInt32Array point_steps; // one per curve point (StepMode); missing = Auto
 	// a Fall point's own fall: height, plunge pool depth and length (m), one per curve point; < 0 or missing = automatic
@@ -448,7 +450,29 @@ public:
 	float get_steep_narrowing() const { return steep_narrowing; }
 	float use_steep_narrowing() const { return steep_narrowing; }
 	// P5: metres beyond the shoulder that the laid-back bank (bank_angle) may reach; 0 when bank_angle is off
-	float get_slope_reach() const;
+	float path_slope_reach() const;
+	float get_slope_reach() const; // the furthest, points with their own bank angle included
+	// The ground beside the path at a point, per side: its bank angle (degrees, 0 = no limit) and shoulder width (m)
+	enum PointBank { BANK_ANGLE_LEFT = 0, BANK_ANGLE_RIGHT = 1, BANK_SHOULDER_LEFT = 2, BANK_SHOULDER_RIGHT = 3, BANK_COUNT = 4 };
+	static constexpr float POINT_BANK_REACH = 40.f; // m: a point's own bank angle may spread its side this far beyond the shoulder
+	float get_point_bank(int p_index, int p_which) const; // -1 = the path's own
+	float get_point_bank_used(int p_index, int p_which) const;
+	void set_point_bank(int p_index, int p_which, float p_value);
+	bool has_point_banks(int p_from = 0) const; // any point with its own (from this PointBank on)
+	float widest_shoulder() const;
+	bool banks_along(int p_count, std::vector<sc::PathBanks> &r_out) const; // false: no point has its own
+	float get_point_bank_angle(int p_index, int p_side) const { return get_point_bank_used(p_index, p_side == 2 ? BANK_ANGLE_RIGHT : BANK_ANGLE_LEFT); }
+	void set_point_bank_angle(int p_index, int p_side, float p_degrees) { set_point_bank(p_index, p_side == 2 ? BANK_ANGLE_RIGHT : BANK_ANGLE_LEFT, p_degrees); }
+	float get_point_shoulder_width(int p_index, int p_side) const { return get_point_bank_used(p_index, p_side == 2 ? BANK_SHOULDER_RIGHT : BANK_SHOULDER_LEFT); }
+	void set_point_shoulder_width(int p_index, int p_side, float p_width) { set_point_bank(p_index, p_side == 2 ? BANK_SHOULDER_RIGHT : BANK_SHOULDER_LEFT, p_width); }
+	void set_point_banks_array(int p_which, const PackedFloat32Array &v);
+#define SP_POINT_BANKS(NAME, WHICH) \
+	void set_##NAME(const PackedFloat32Array &v) { set_point_banks_array(WHICH, v); } \
+	PackedFloat32Array get_##NAME() const { return point_banks[WHICH]; }
+	SP_POINT_BANKS(point_bank_angles_left, BANK_ANGLE_LEFT)
+	SP_POINT_BANKS(point_bank_angles_right, BANK_ANGLE_RIGHT)
+	SP_POINT_BANKS(point_shoulder_widths_left, BANK_SHOULDER_LEFT)
+	SP_POINT_BANKS(point_shoulder_widths_right, BANK_SHOULDER_RIGHT)
 	void set_downhill(bool v) { downhill = v; notify_changed(); update_gizmos(); }
 	bool get_downhill() const { return downhill; }
 	bool use_downhill() const { return downhill; }
@@ -843,6 +867,7 @@ public:
 
 	Array get_curve_data() const override;
 	static constexpr int CURVE_DATA_STRETCHES = 21; // get_stretch_points (0-20: one value per point)
+	static constexpr int CURVE_DATA_BANKS = 22; // 22-25: PointBank, one value per point each
 	// Also recomputes the tangents of Auto points from their neighbours (5th entry: handle modes).
 	void set_curve_data(const Array &p_data) override;
 	void on_shape_reset() override;

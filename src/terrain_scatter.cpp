@@ -2167,6 +2167,7 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 		q.sh = std::max(0.f, p_path->get_shoulder_width());
 		r_def.s.push_back(q);
 	}
+	p_path->banks_along(n, r_def.banks); // points with their own bank angle or shoulder (empty: none)
 	r_def.carve = p_path->get_carve();
 	r_def.river = p_path->get_path_mode() == 1; // rivers that meet merge their channels
 	r_def.depth = p_path->get_depth();
@@ -2174,7 +2175,7 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 	r_def.step_reach = unstepped.empty() ? -1.f : p_path->get_step_width();
 	if (p_path->use_bank_angle() > 0.f) { // P5: banks no steeper than this
 		r_def.bank_slope = std::tan(std::min(89.f, p_path->use_bank_angle()) * 0.017453293f);
-		r_def.slope_reach = p_path->get_slope_reach();
+		r_def.slope_reach = p_path->path_slope_reach();
 	}
 	Ref<Curve> bc = p_path->get_bank_curve();
 	if (bc.is_valid() && bc->get_point_count() > 0) {
@@ -5346,8 +5347,8 @@ void TerrainScatter::mark_rules_dirty(const char *p_reason) {
 // The data version this node's saved data needs (plugin_version.h): a scene without texture overrides stays readable and
 // editable by the plugin versions before them.
 int TerrainScatter::wanted_data_version() const {
-	// zones, modules with filters and layers that fill a path: an older plugin would place them all along the path or in
-	// rows, and lose the settings on saving
+	// zones, modules with filters, layers that fill a path and points with their own banks: an older plugin would place
+	// them all along the path or in rows, carve the path's own banks, and lose the settings on saving
 	if (is_inside_tree())
 		for (TerrainPath *pth : find_paths())
 			if (pth->uses_rules()) return T3DS_DATA_VERSION;

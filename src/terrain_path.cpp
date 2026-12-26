@@ -163,7 +163,7 @@ float TerrainPath::get_bounds_margin() const {
 			else along = std::max(along, std::fabs(l->get_path_offset()) + l->get_path_offset_random() + 0.5f * l->get_path_jitter() * l->get_path_spacing() + 2.f);
 		}
 	}
-	return 0.5f * (width * m + po) + curl_reach() + std::max({ road_flat_reach() + shoulder_width + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach(), rules_reach(), along }) + 1.f;
+	return 0.5f * (width * m + po) + curl_reach() + std::max({ road_flat_reach() + widest_shoulder() + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach(), rules_reach(), along }) + 1.f;
 }
 
 // The mesh is mesh_extra_width wider than the path, and the terrain is drawn in triangles between its vertices: one under the
@@ -183,6 +183,87 @@ void TerrainPath::set_mesh_extra_width(float v) {
 }
 
 float TerrainPath::get_slope_reach() const {
+	const float own = path_slope_reach();
+	for (int w = BANK_ANGLE_LEFT; w <= BANK_ANGLE_RIGHT; w++)
+		for (int i = 0; i < point_banks[w].size(); i++)
+			if (point_banks[w][i] > 0.f) return std::max(own, POINT_BANK_REACH);
+	return own;
+}
+
+float TerrainPath::get_point_bank(int p_index, int p_which) const {
+	if (p_which < 0 || p_which >= BANK_COUNT || p_index < 0 || p_index >= point_banks[p_which].size()) return -1.f;
+	const float v = point_banks[p_which][p_index];
+	return v >= 0.f ? v : -1.f;
+}
+
+float TerrainPath::get_point_bank_used(int p_index, int p_which) const {
+	const float v = get_point_bank(p_index, p_which);
+	return v >= 0.f ? v : std::max(0.f, p_which <= BANK_ANGLE_RIGHT ? use_bank_angle() : shoulder_width);
+}
+
+// No point has its own: nothing to save.
+static PackedFloat32Array banks_or_none(const PackedFloat32Array &p_v) {
+	for (int i = 0; i < p_v.size(); i++)
+		if (p_v[i] >= 0.f) return p_v;
+	return PackedFloat32Array();
+}
+
+void TerrainPath::set_point_bank(int p_index, int p_which, float p_value) {
+	if (p_index < 0 || p_which < 0 || p_which >= BANK_COUNT || !std::isfinite(p_value)) return;
+	PackedFloat32Array &a = point_banks[p_which];
+	while (a.size() <= p_index) a.push_back(-1.f);
+	a.set(p_index, p_value < 0.f ? -1.f : p_which <= BANK_ANGLE_RIGHT ? std::min(89.f, p_value) : p_value);
+	a = banks_or_none(a);
+	notify_changed();
+	update_gizmos();
+}
+
+void TerrainPath::set_point_banks_array(int p_which, const PackedFloat32Array &v) {
+	point_banks[p_which] = banks_or_none(v);
+	notify_changed();
+	update_gizmos();
+}
+
+bool TerrainPath::has_point_banks(int p_from) const {
+	for (int w = p_from; w < BANK_COUNT; w++)
+		for (int i = 0; i < point_banks[w].size(); i++)
+			if (point_banks[w][i] >= 0.f) return true;
+	return false;
+}
+
+float TerrainPath::widest_shoulder() const {
+	float m = shoulder_width;
+	for (int w = BANK_SHOULDER_LEFT; w < BANK_COUNT; w++)
+		for (int i = 0; i < point_banks[w].size(); i++) m = std::max(m, (float)point_banks[w][i]);
+	return m;
+}
+
+bool TerrainPath::banks_along(int p_count, std::vector<sc::PathBanks> &r_out) const {
+	r_out.clear();
+	const Ref<Curve3D> c = get_curve();
+	if (!has_point_banks() || c.is_null() || p_count < 2) return false;
+	const int n = (int)c->get_point_count();
+	const float reach = path_slope_reach();
+	r_out.resize((size_t)p_count);
+	for (int side = 0; side < 2; side++) {
+		PackedFloat32Array angle, far, shoulder; // what each point has, blended to the next like the widths
+		for (int i = 0; i < n; i++) {
+			const float a = get_point_bank_used(i, BANK_ANGLE_LEFT + side);
+			angle.push_back(a > 0.f ? std::min(89.f, a) : 89.9f); // (0: no limit)
+			far.push_back(get_point_bank(i, BANK_ANGLE_LEFT + side) > 0.f ? POINT_BANK_REACH : reach);
+			shoulder.push_back(get_point_bank_used(i, BANK_SHOULDER_LEFT + side));
+		}
+		const std::vector<float> a = blend_point_values(angle, p_count), f = blend_point_values(far, p_count), s = blend_point_values(shoulder, p_count);
+		for (int i = 0; i < p_count; i++) {
+			r_out[i].slope[side] = std::tan(a[i] * 0.017453293f);
+			r_out[i].reach[side] = std::max(0.f, f[i]);
+			r_out[i].sh[side] = std::max(0.f, s[i]);
+		}
+	}
+	return true;
+}
+
+float TerrainPath::path_slope_reach() const {
 	if (use_bank_angle() <= 0.f) return 0.f;
 	// enough for the deepest cut the path allows (max_cut + depth) plus a margin, at the bank angle; at most 40 m
 	const float t = std::tan(std::min(89.f, use_bank_angle()) * 0.017453293f);
@@ -263,6 +344,11 @@ Array TerrainPath::get_curve_data() const {
 		a.push_back(v);
 	}
 	a.push_back(get_stretch_points()); // 21: not one per point
+	for (int w = 0; w < BANK_COUNT; w++) { // 22-25: the banks of each side
+		PackedFloat32Array v;
+		for (int i = 0; i < n; i++) v.push_back(get_point_bank(i, w));
+		a.push_back(v);
+	}
 	return a;
 }
 
@@ -564,6 +650,8 @@ void TerrainPath::set_curve_data(const Array &p_data) {
 	for (int w = STEP_VALUE_THROW; w < STEP_VALUE_COUNT; w++) // 12-20: a Waterfall point's sheet (older data: fewer)
 		if (p_data.size() > 12 + w - STEP_VALUE_THROW) step_values(w) = p_data[12 + w - STEP_VALUE_THROW];
 	if (p_data.size() > CURVE_DATA_STRETCHES) set_stretch_points(p_data[CURVE_DATA_STRETCHES]);
+	for (int w = 0; w < BANK_COUNT; w++)
+		if (p_data.size() > CURVE_DATA_BANKS + w) point_banks[w] = banks_or_none(p_data[CURVE_DATA_BANKS + w]);
 	Array d = p_data;
 	if (p_data.size() >= 3) {
 		// P2: Auto points follow their neighbours, so dragging one point bends the curve smoothly around it
@@ -2036,7 +2124,7 @@ uint64_t TerrainPath::mesh_inputs() const {
 	const PackedVector3Array cl = get_centerline(4.f);
 	float reach = 0.f;
 	for (float w : widths_along(std::max((int64_t)2, cl.size()))) reach = std::max(reach, 0.5f * w);
-	reach += shoulder_width + std::max(0.f, get_slope_reach()) + mesh_extra_width + road_flat_reach() + 10.f;
+	reach += widest_shoulder() + std::max(0.f, get_slope_reach()) + mesh_extra_width + road_flat_reach() + 10.f;
 	h.word(ts->ground_print(cl, reach));
 	for (TerrainArea *l : lakes_near()) {
 		h.word(l->get_instance_id());
@@ -2255,7 +2343,7 @@ void TerrainPath::build_surface_mesh() {
 				const float pb = preview_build ? (ts ? ts->get_base_height(Vector3(pcl[kj].x, 0.f, pcl[kj].z)) : NAN) - par->get_depth() : H(pcl[kj].x, pcl[kj].z, pfb);
 				main_lvl = (std::isfinite(pb) ? pb : pfb) + (preview_build ? 0.f : pdd[kj]) + par->get_water_level();
 			}
-			const float reach = phw[kj] + std::max(0.f, par->get_shoulder_width()) + 1.f; // as far as the main water can spread
+			const float reach = phw[kj] + std::max(0.f, par->widest_shoulder()) + 1.f; // as far as the main water can spread
 			const float tuck = 0.015f; // under the main surface at its edge (no visible step), deeper toward its middle
 			// the first row (from the mouth up) outside the main river's water
 			int e = n - 1;
@@ -2305,7 +2393,7 @@ void TerrainPath::build_surface_mesh() {
 	if (water && !preview_build && along[n - 1] > 1e-3f) {
 		std::vector<float> cap(n); // the level at which a row spills: the lower of the highest ground on each side
 		for (int i = 0; i < n; i++) {
-			const float reach = 0.5f * ws[i] + shoulder_width + 1.f;
+			const float reach = 0.5f * ws[i] + widest_shoulder() + 1.f;
 			float top[2] = { -1e30f, -1e30f };
 			for (int side = 0; side < 2; side++) {
 				const float sg = side == 0 ? 1.f : -1.f;
@@ -2369,7 +2457,7 @@ void TerrainPath::build_surface_mesh() {
 			el[i] = er[i] = hw + mesh_extra_width;
 			continue;
 		}
-		const float reach = hw + shoulder_width + 1.f;
+		const float reach = hw + widest_shoulder() + 1.f;
 		for (int side = 0; side < 2; side++) {
 			const float sg = side == 0 ? 1.f : -1.f;
 			float e = reach;
@@ -2732,6 +2820,8 @@ String TerrainPath::compute_sim_signature() const {
 	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
 	// (only when they differ from the defaults, so simulations made before these settings stay valid)
 	s += String::num(use_max_cut(), 3) + String::num(use_bank_angle(), 3) + String::num(use_smoothing_length(), 3) + String::num(use_steep_narrowing(), 3) + String::num((int)use_downhill() + 2 * (int)keep_cliffs + 4 * (int)seat_low + 8 * use_bed_shape());
+	if (has_point_banks()) // points with their own banks
+		for (int w = 0; w < BANK_COUNT; w++) s += "banks:" + UtilityFunctions::var_to_str(point_banks[w]);
 	if (path_mode == 1 && bend_asymmetry > 0.f) s += "bend:" + String::num(bend_asymmetry, 3); // the bed leans in bends
 	if (sim_resolution != 0.f || sim_corridor != 6.f || sim_roughness != 0.f || sim_source_width != 1.f || sim_solver != 0)
 		s += "sim:" + String::num(sim_resolution, 3) + "," + String::num(sim_corridor, 3) + "," + String::num(sim_roughness, 4) + "," + String::num(sim_source_width, 3) + "," + String::num(sim_solver);
@@ -3065,7 +3155,7 @@ bool TerrainPath::start_simulation() {
 		for (int i = 0; i < n; i++) {
 			m.xs[i] = m.cl[i].x;
 			m.zs[i] = m.cl[i].z;
-			m.rad[i] = 0.5f * m.ws[i] + m.p->shoulder_width + std::min(10.f, m.p->get_slope_reach()) + std::max(0.f, m.p->sim_corridor);
+			m.rad[i] = 0.5f * m.ws[i] + m.p->widest_shoulder() + std::min(10.f, m.p->get_slope_reach()) + std::max(0.f, m.p->sim_corridor);
 			x0 = std::min(x0, m.xs[i] - m.rad[i]);
 			x1 = std::max(x1, m.xs[i] + m.rad[i]);
 			z0 = std::min(z0, m.zs[i] - m.rad[i]);
@@ -3730,6 +3820,11 @@ void TerrainPath::reverse_path() {
 			after.push_back(v);
 		}
 	}
+	for (int w = CURVE_DATA_BANKS; w + 1 < after.size() && w < CURVE_DATA_BANKS + BANK_COUNT; w += 2) { // seen the other way, left is right
+		const Variant left = after[w];
+		after[w] = after[w + 1];
+		after[w + 1] = left;
+	}
 	set_curve_data(after);
 	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
 	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
@@ -3755,7 +3850,7 @@ void TerrainPath::compute_bank_report() {
 	const std::vector<float> ws = widths_along(n);
 	const bool simulated = uses_simulated_levels() && sim_levels.size() == n;
 	auto H = [&](float x, float z) { return ts->get_terrain_height(Vector3(x, 0.f, z)); };
-	const float reach_extra = shoulder_width + std::min(10.f, get_slope_reach()) + 2.f;
+	const float reach_extra = widest_shoulder() + std::min(10.f, get_slope_reach()) + 2.f;
 	const std::vector<float> dd_bank = bed_offsets_along(n); // P8 + plunge pools
 	bank.resize(n);
 	for (int i = 0; i < n; i++) {
@@ -4789,6 +4884,18 @@ void TerrainPath::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_depth_offsets", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_depth_offsets", "get_point_depth_offsets");
 	ClassDB::bind_method(D_METHOD("get_point_depth_offset", "index"), &TerrainPath::get_point_depth_offset);
 	ClassDB::bind_method(D_METHOD("set_point_depth_offset", "index", "offset"), &TerrainPath::set_point_depth_offset);
+#define SP_BIND_POINT_BANKS(NAME) \
+	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &TerrainPath::set_##NAME); \
+	ClassDB::bind_method(D_METHOD("get_" #NAME), &TerrainPath::get_##NAME); \
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, #NAME, PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_" #NAME, "get_" #NAME);
+	SP_BIND_POINT_BANKS(point_bank_angles_left)
+	SP_BIND_POINT_BANKS(point_bank_angles_right)
+	SP_BIND_POINT_BANKS(point_shoulder_widths_left)
+	SP_BIND_POINT_BANKS(point_shoulder_widths_right)
+	ClassDB::bind_method(D_METHOD("get_point_bank_angle", "index", "side"), &TerrainPath::get_point_bank_angle);
+	ClassDB::bind_method(D_METHOD("set_point_bank_angle", "index", "side", "degrees"), &TerrainPath::set_point_bank_angle);
+	ClassDB::bind_method(D_METHOD("get_point_shoulder_width", "index", "side"), &TerrainPath::get_point_shoulder_width);
+	ClassDB::bind_method(D_METHOD("set_point_shoulder_width", "index", "side", "width"), &TerrainPath::set_point_shoulder_width);
 	ClassDB::bind_method(D_METHOD("set_point_steps", "value"), &TerrainPath::set_point_steps);
 	ClassDB::bind_method(D_METHOD("get_point_steps"), &TerrainPath::get_point_steps);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "point_steps", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_steps", "get_point_steps");

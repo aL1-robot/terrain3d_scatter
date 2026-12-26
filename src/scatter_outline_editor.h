@@ -82,6 +82,9 @@ public:
 	// P8: the selected path point's depth offset
 	bool get_selected_depth_offset(float &r_offset) const;
 	void set_selected_depth_offset(float p_offset);
+	bool get_selected_bank_value(int p_which, float &r_value, bool &r_own) const; // TerrainPath::PointBank
+	void set_selected_bank_value(int p_which, float p_value);
+	void reset_selected_banks(); // back to the path's own
 	bool get_selected_flow_speed(float &r_speed) const;
 	void set_selected_flow_speed(float p_speed);
 	// stepped bed: the selected path point's step mode (TerrainPath::StepMode), -1 without a point

@@ -121,6 +121,9 @@ private:
 	SpinBox *point_width = nullptr;
 	Label *point_depth_label = nullptr; // P8: depth offset of the selected path point
 	SpinBox *point_depth = nullptr;
+	Label *point_bank_label[4] = {}; // the ground beside the selected path point, per side
+	SpinBox *point_bank[4] = {}; // TerrainPath::PointBank
+	Button *reset_banks_button = nullptr;
 	Label *point_speed_label = nullptr; // the current's speed at the selected point
 	SpinBox *point_speed = nullptr;
 	OptionButton *step_mode = nullptr; // stepped bed: Auto / Fall / No fall / Waterfall at the selected point
@@ -160,6 +163,8 @@ private:
 	void on_widen_pressed();
 	void on_point_depth_changed(double p_value);
 	void on_point_speed_changed(double p_value);
+	void on_point_bank_changed(double p_value, int p_which);
+	void on_reset_banks_pressed();
 	void on_step_value_changed(double p_value, int p_which);
 	void on_step_mode_selected(int p_index);
 	OptionButton *sound_mode = nullptr; // river sound at the selected point: Auto / Calm / Rapids / Fall / Silent

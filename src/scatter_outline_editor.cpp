@@ -820,6 +820,34 @@ void ScatterOutlineEditor::set_selected_depth_offset(float p_offset) {
 	redraw();
 }
 
+bool ScatterOutlineEditor::get_selected_bank_value(int p_which, float &r_value, bool &r_own) const {
+	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
+	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return false;
+	r_value = p->get_point_bank_used(selected, p_which);
+	r_own = p->get_point_bank(selected, p_which) >= 0.f;
+	return true;
+}
+
+void ScatterOutlineEditor::set_selected_bank_value(int p_which, float p_value) {
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
+	if (!p || !std::isfinite(p_value) || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
+	const Array before = p->get_curve_data();
+	p->set_point_bank(selected, p_which, std::max(0.f, p_value));
+	static const char *names[] = { "Path point bank angle left", "Path point bank angle right", "Path point shoulder width left", "Path point shoulder width right" };
+	commit(names[std::min(3, std::max(0, p_which))], before, p->get_curve_data(), UndoRedo::MERGE_ENDS);
+	redraw();
+}
+
+void ScatterOutlineEditor::reset_selected_banks() {
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
+	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
+	const Array before = p->get_curve_data();
+	for (int w = 0; w < TerrainPath::BANK_COUNT; w++)
+		if (p->get_point_bank(selected, w) >= 0.f) p->set_point_bank(selected, w, -1.f);
+	commit("Reset path point banks", before, p->get_curve_data());
+	redraw();
+}
+
 bool ScatterOutlineEditor::get_selected_flow_speed(float &r_speed) const {
 	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return false;
@@ -1104,7 +1132,20 @@ Array ScatterOutlineEditor::with_point(const Array &p_before, int p_at, const Ve
 		const int old = a.size();
 		a.resize(n);
 		for (int i = old; i < n; i++) a.set(i, -1.f);
-		a.insert(p_at, -1.f);
+		float o = -1.f;
+		const TerrainPath *pth = Object::cast_to<TerrainPath>(line);
+		const int bank = e - TerrainPath::CURVE_DATA_BANKS;
+		if (pth && n > 0 && bank >= 0 && bank < TerrainPath::BANK_COUNT) { // between points with banks of their own: their average
+			const int i0 = std::max(0, std::min(n - 1, p_at - 1)), i1 = wrap ? p_at % n : std::max(0, std::min(n - 1, p_at));
+			if (a[i0] >= 0.f || a[i1] >= 0.f) {
+				auto used = [&](int i) {
+					const float v = a[i] >= 0.f ? (float)a[i] : pth->get_point_bank_used(-1, bank); // (-1: the path's own)
+					return bank <= TerrainPath::BANK_ANGLE_RIGHT && v <= 0.f ? 89.f : v; // (an angle of 0 is no limit)
+				};
+				o = 0.5f * (used(i0) + used(i1));
+			}
+		}
+		a.insert(p_at, o);
 		after.push_back(a);
 	}
 	return after;
@@ -2044,6 +2085,18 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 			ol.push_back(tri[0]);
 			p_overlay->draw_colored_polygon(tri, kc);
 			p_overlay->draw_polyline(ol, Color(0, 0, 0, 0.7f), 1.f, true);
+		}
+		if (const TerrainPath *pth = Object::cast_to<TerrainPath>(v); pth && pth->get_carve()) { // which side is left (Banks in Path tools)
+			Vector3 w;
+			Vector2 nrm, sp;
+			float width = 0.f;
+			if (pth->point_frame(selected, w, nrm, width))
+				for (int side = 0; side < 2; side++) {
+					const float off = (side == 0 ? -1.f : 1.f) * (0.5f * width + 0.5f); // (point_frame's normal points right)
+					Vector3 q(w.x + nrm.x * off, 0.f, w.z + nrm.y * off);
+					q.y = keeps_heights() ? w.y : draped_y(q.x, q.z, w.y);
+					if (to_screen(p_camera, q, sp)) text(sp + Vector2(-20.f, -10.f), side == 0 ? "L" : "R", HORIZONTAL_ALIGNMENT_CENTER, 40.f, Color(1.f, 0.85f, 0.45f));
+				}
 		}
 		Vector3 kw;
 		Vector2 ks;

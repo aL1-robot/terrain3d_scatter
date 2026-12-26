@@ -27,6 +27,7 @@
 #include "../src/core/lake.h"
 #include "../src/core/river_join.h"
 #include <array>
+#include <functional>
 #include <map>
 #include <chrono>
 #include <cstdio>
@@ -1659,6 +1660,114 @@ int main() {
 		}
 		CHECK(s_plain > 2.f && s_cut <= tan40 * 1.05f && s_fill <= tan40 * 1.05f && flat_ok < 1e-4f,
 				"P5 bank_angle: cuts and embankments beside the path no steeper than the bank angle, the path itself unchanged");
+		{ // points with their own bank angle and shoulder width, per side (left of +X is -z)
+			auto with = [&](std::function<PathBanks(int)> f) {
+				PathField o = laid;
+				for (int i = 0; i < (int)o.paths[0].s.size(); i++) o.paths[0].banks.push_back(f(i));
+				o.build();
+				return o;
+			};
+			auto tn = [](float deg) { return std::tan(deg * 0.017453293f); };
+			auto side_steepest = [&](const PathField &f, float x, float sg) {
+				float m = 0.f, prev = 10.f + f.carve(x, sg * 2.f, 10.f, tmp);
+				for (float d = 2.1f; d <= 50.f; d += 0.1f) {
+					const float h = 10.f + f.carve(x, sg * d, 10.f, tmp);
+					m = std::max(m, std::fabs(h - prev) / 0.1f);
+					prev = h;
+				}
+				return m;
+			};
+			PathBanks as_path; as_path.sh[0] = as_path.sh[1] = 3.f; as_path.slope[0] = as_path.slope[1] = tan40; as_path.reach[0] = as_path.reach[1] = 20.f;
+			const PathField same = with([&](int) { return as_path; });
+			bool equal = true;
+			for (float x = -30.f; x <= 230.f; x += 3.7f)
+				for (float z = -30.f; z <= 30.f; z += 1.3f)
+					for (float g : { 10.f, -6.f, 0.5f }) equal = equal && std::fabs(same.carve(x, z, g, tmp) - laid.carve(x, z, g, tmp)) < 1e-4f;
+			CHECK(equal, "point banks: the path's own values at every point give the path's own banks");
+			PathBanks lr = as_path; lr.slope[0] = tn(20.f); lr.slope[1] = tn(70.f); lr.sh[1] = 1.f; lr.reach[0] = lr.reach[1] = 45.f;
+			const PathField two = with([&](int) { return lr; });
+			const float sl = side_steepest(two, 100.f, -1.f), sr = side_steepest(two, 100.f, 1.f);
+			printf("      point banks: left %.1f deg (wanted 20), right %.1f deg (wanted 70)\n", std::atan(sl) * 57.29578f, std::atan(sr) * 57.29578f);
+			CHECK(std::fabs(std::atan(sl) * 57.29578f - 20.f) < 1.f && std::fabs(std::atan(sr) * 57.29578f - 70.f) < 1.5f, "point banks: a gentle bank on the left, a steep one on the right");
+			// only the middle point (x 100) is gentler: exactly there, back to the path's own at its neighbours (x 60 and 140)
+			const PathField one = with([&](int i) {
+				PathBanks b = as_path;
+				const float u = std::max(0.f, 1.f - std::fabs(5.f * i - 100.f) / 40.f), e = u * u * (3.f - 2.f * u);
+				b.slope[0] = tn(40.f - 20.f * e); b.reach[0] = 20.f + 25.f * e;
+				return b;
+			});
+			const float at = side_steepest(one, 100.f, -1.f), half = side_steepest(one, 80.f, -1.f), away = side_steepest(one, 60.f, -1.f), other = side_steepest(one, 100.f, 1.f);
+			CHECK(at < half && half < away && std::fabs(away - side_steepest(laid, 60.f, -1.f)) < 1e-3f && std::fabs(other - side_steepest(laid, 100.f, 1.f)) < 1e-3f,
+					"point banks: strongest at the point, the path's own again at the next points, the other side untouched");
+			{ // a hairpin (legs 24 m apart) with one gentle point on a leg: no cliff between the legs, no stretch skipped
+				auto hairpin = [&](bool own) {
+					PathField o;
+					PathDef P = laid.paths[0];
+					P.s.clear();
+					for (int i = 0; i <= 217; i++) {
+						PathSample q = laid.paths[0].s[0];
+						const float d = (float)i, arc = 3.1415927f * 12.f;
+						if (d < 90.f) { q.x = d; q.z = 0.f; }
+						else if (d < 90.f + arc) { const float t = (d - 90.f) / 12.f; q.x = 90.f + 12.f * std::sin(t); q.z = 12.f - 12.f * std::cos(t); }
+						else { q.x = 90.f - (d - 90.f - arc); q.z = 24.f; }
+						P.s.push_back(q);
+						PathBanks b = as_path;
+						b.reach[0] = b.reach[1] = 3.f;
+						const float u = std::max(0.f, 1.f - std::fabs(d - 60.f) / 25.f), e = u * u * (3.f - 2.f * u);
+						b.slope[0] += (tn(20.f) - b.slope[0]) * e; b.slope[1] += (tn(20.f) - b.slope[1]) * e;
+						b.reach[0] += 37.f * e; b.reach[1] += 37.f * e;
+						if (own) P.banks.push_back(b);
+					}
+					P.slope_reach = 3.f;
+					o.paths.push_back(P);
+					o.build();
+					return o;
+				};
+				const PathField pl = hairpin(false), ow = hairpin(true);
+				float worst = 0.f, far = 0.f, changed = 0.f; // worst: what the point adds may not jump within a millimetre
+				auto D = [&](float x, float z) { return ow.carve(x, z, 14.f, tmp) - pl.carve(x, z, 14.f, tmp); };
+				for (float x = 0.f; x <= 110.f; x += 0.5f) {
+					float prev = D(x, -50.f);
+					for (float z = -50.f; z <= 70.f; z += 0.1f) {
+						const float d1 = D(x, z);
+						if (std::fabs(d1 - prev) > worst) { // a steep slope or a jump? halve the interval
+							float lo = z - 0.1f, hi = z, dl = prev, dh = d1;
+							for (int k = 0; k < 7; k++) {
+								const float c = 0.5f * (lo + hi), dc = D(x, c);
+								if (std::fabs(dc - dl) > std::fabs(dh - dc)) { hi = c; dh = dc; } else { lo = c; dl = dc; }
+							}
+							worst = std::max(worst, std::fabs(dh - dl));
+						}
+						prev = d1;
+						if (z < -10.f && x > 30.f && x < 90.f) changed = std::max(changed, std::fabs(d1));
+						if (x < 25.f && z < 0.f) far = std::max(far, std::fabs(d1));
+					}
+				}
+				printf("      point banks, hairpin: largest jump the point adds %.3f m; changes up to %.2f m, beyond the next point %.3f m\n", worst, changed, far);
+				CHECK(worst < 0.1f && changed > 2.f && far < 0.05f, "point banks: no cliff between two stretches of a hairpin");
+			}
+			// round the open end one side turns into the other without a step
+			float jump = 0.f, plain_jump = 0.f;
+			for (float r : { 4.f, 8.f, 15.f, 25.f })
+				for (int k = 0; k < 720; k++) {
+					auto h = [&](const PathField &f, int q) { const float a_ = 1.5707963f + 3.1415927f * q / 720.f; return f.carve(r * std::cos(a_), r * std::sin(a_), 10.f, tmp); };
+					jump = std::max(jump, std::fabs(h(two, k + 1) - h(two, k)));
+					plain_jump = std::max(plain_jump, std::fabs(h(laid, k + 1) - h(laid, k)));
+				}
+			printf("      point banks: largest step round the end %.3f m (same on both sides: %.3f)\n", jump, plain_jump);
+			CHECK(jump < 0.15f, "point banks: no step in the ground behind an open end");
+			// the shoulder paint follows its side's width
+			PathField pt = two; pt.paths[0].banks.clear();
+			for (size_t i = 0; i < pt.paths[0].s.size(); i++) { PathBanks b = as_path; b.sh[0] = 8.f; b.sh[1] = 1.f; pt.paths[0].banks.push_back(b); }
+			pt.paths[0].n_shoulder = 1; pt.paths[0].shoulder_tex[0] = 5; pt.build();
+			int tl, tr; float wl, wr;
+			pt.paint(100.f, -5.f, tl, wl, tmp);
+			pt.paint(100.f, 5.f, tr, wr, tmp);
+			CHECK(tl == 5 && wl > 0.f && tr == -1, "point banks: the shoulder's paint is as wide as its side's shoulder");
+			Hasher h0, h1, h2;
+			hash_path(h0, laid.paths[0]); hash_path(h1, two.paths[0]); hash_path(h2, one.paths[0]);
+			CHECK(h0.h != h1.h && h1.h != h2.h, "point banks: in the path's key");
+		}
 
 		std::vector<float> xs, yf, ys2, zs;
 		for (int i = 0; i < 20; i++) { xs.push_back((float)i); zs.push_back(0.f); yf.push_back(0.f); ys2.push_back(0.25f * i); }

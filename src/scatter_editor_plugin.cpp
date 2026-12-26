@@ -342,6 +342,8 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	HFlowContainer *point_flow = add_outline_section("Point", true);
 	HBoxContainer *height_box = add_outline_line(point_flow); // Height [field] [To ground]
 	GridContainer *point_grid = add_outline_grid(point_flow); // Width, Depth, Speed
+	HFlowContainer *banks_flow = add_outline_section("Banks", true);
+	GridContainer *banks_grid = add_outline_grid(banks_flow); // angle and shoulder, left and right
 	HFlowContainer *step_flow = add_outline_section("Step", true);
 	GridContainer *step_grid = add_outline_grid(step_flow); // the Fall's or the Waterfall's values
 	HFlowContainer *sound_flow = add_outline_section("Sound", true);
@@ -439,6 +441,32 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	point_speed_label->set_tooltip_text(point_speed->get_tooltip_text());
 	point_speed->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_speed_changed));
 	point_grid->add_child(point_speed);
+	{ // the ground beside the path at the selected point
+		static const char *labels[] = { "Angle L", "Angle R", "Shoulder L", "Shoulder R" };
+		static const char *angle_tip = "Bank angle on this side at the selected point: how steep the ground beside the path may get here (0 = no limit); on a hillside the hill's own slope adds to it. Dim = the path's own bank_angle. It blends smoothly to the next points. Low: a gentle slope, which takes more room (up to 40 m beyond the shoulder). High: a rock wall; also lower the shoulder, which keeps a wall from being steep.";
+		static const char *shoulder_tip = "Shoulder width on this side at the selected point: how far beside the path the ground blends back into your terrain. Dim = the path's own shoulder_width. It blends smoothly to the next points.";
+		for (int k = 0; k < 4; k++) {
+			const bool angle = k <= TerrainPath::BANK_ANGLE_RIGHT;
+			const String tip = String(angle ? angle_tip : shoulder_tip) + "\nL and R: left and right in the path's direction, as marked at the point in the viewport.";
+			point_bank_label[k] = outline_field_label(labels[k], tip);
+			banks_grid->add_child(point_bank_label[k]);
+			point_bank[k] = memnew(SpinBox);
+			point_bank[k]->set_min(0.0);
+			point_bank[k]->set_max(angle ? 89.0 : 100.0);
+			point_bank[k]->set_step(angle ? 0.5 : 0.1);
+			point_bank[k]->set_allow_greater(!angle);
+			point_bank[k]->set_suffix(angle ? String::utf8("°") : String("m"));
+			point_bank[k]->set_custom_minimum_size(Vector2(110, 0));
+			point_bank[k]->set_tooltip_text(tip);
+			point_bank[k]->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_bank_changed).bind(k));
+			banks_grid->add_child(point_bank[k]);
+		}
+		reset_banks_button = memnew(Button);
+		reset_banks_button->set_text("Reset banks");
+		reset_banks_button->set_tooltip_text("Give the selected point the path's own bank_angle and shoulder_width again, on both sides.");
+		reset_banks_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_reset_banks_pressed));
+		banks_flow->add_child(reset_banks_button);
+	}
 	// stepped bed: what the river does at the selected point
 	step_mode = memnew(OptionButton);
 	step_mode->add_item("Auto", 0);
@@ -795,6 +823,18 @@ void ScatterEditorPlugin::on_point_depth_changed(double p_value) {
 	update_overlays();
 }
 
+void ScatterEditorPlugin::on_point_bank_changed(double p_value, int p_which) {
+	if (outline) outline->set_selected_bank_value(p_which, (float)p_value);
+	update_overlays();
+	refresh_outline_toolbar();
+}
+
+void ScatterEditorPlugin::on_reset_banks_pressed() {
+	if (outline) outline->reset_selected_banks();
+	update_overlays();
+	refresh_outline_toolbar();
+}
+
 void ScatterEditorPlugin::on_point_speed_changed(double p_value) {
 	if (outline) outline->set_selected_flow_speed((float)p_value);
 }
@@ -1078,6 +1118,21 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		point_speed->set_visible(spp && spp->get_mesh_type() == 2);
 		point_speed->set_editable(has_speed && !spp->has_simulation());
 		if (has_speed && !point_speed->get_line_edit()->has_focus()) point_speed->set_value_no_signal(std::round(fs * 100.0) / 100.0);
+		const bool banks = spp && spp->get_carve();
+		bool any_own = false;
+		for (int k = 0; k < 4; k++) {
+			float bv = 0.f;
+			bool own = false;
+			const bool has = banks && has_point && outline->get_selected_bank_value(k, bv, own);
+			point_bank_label[k]->set_visible(banks);
+			point_bank[k]->set_visible(banks);
+			point_bank[k]->set_editable(has);
+			point_bank[k]->set_modulate(Color(1, 1, 1, own ? 1.f : 0.55f)); // dim: the path's own value
+			if (has && !point_bank[k]->get_line_edit()->has_focus()) point_bank[k]->set_value_no_signal(std::round(bv * 100.0) / 100.0);
+			any_own = any_own || own;
+		}
+		reset_banks_button->set_visible(banks);
+		reset_banks_button->set_disabled(!any_own);
 		const bool water = spp && spp->get_mesh_type() == 2;
 		sound_mode->set_visible(water);
 		marker_button->set_visible(water);

@@ -22,7 +22,8 @@ const char *t3ds_build_stamp(); // "built <date time>, commit <hash>[ + uncommit
 //   with a lake is marked 5.
 // 6: a path's zones (TerrainPath.zones), and filters of its meshes and their modules that only came with them. An older
 //   plugin would place what they limit all along the path, and drop them on saving. Also layers that fill a path's area
-//   (ScatterLayer.path_distribution): it would place them in rows. Only a scene that uses one of these is marked 6.
+//   (ScatterLayer.path_distribution): it would place them in rows; and points with a bank angle or
+//   shoulder width of their own (TerrainPath.point_bank_angles_left ...): it would carve them away. Only a scene that uses one of these is marked 6.
 constexpr int T3DS_DATA_VERSION = 6;
 constexpr int T3DS_DATA_VERSION_NO_ZONES = 5;
 constexpr int T3DS_DATA_VERSION_NO_LAKES = 4;

@@ -43,6 +43,14 @@ struct PathSample {
 	float wl = NAN, wh = 0.f, wr = 0.f;
 };
 
+// The ground beside the path at one sample, for a path whose points have their own (TerrainPath.point_bank_angles_left and
+// the ones after it). [0] left, [1] right (PathHit::side -1, +1).
+struct PathBanks {
+	float sh[2] = { 2.f, 2.f }; // shoulder width (m)
+	float slope[2] = { 1.f, 1.f }; // tan(bank angle); a large number = no limit
+	float reach[2] = { 0.f, 0.f }; // m beyond the shoulder the laid-back bank may reach (as PathDef::slope_reach)
+};
+
 // What one path does to one scatter layer around it (TerrainPath.layer_rules); layers without one follow their own
 // ScatterLayer.path_rule. Distances are from the path's edge (the flat part, a river's channel).
 enum PathLayerMode {
@@ -70,6 +78,8 @@ struct PathDef {
 	// blends from the unstepped slope (PathSample::ys) instead of carrying every step out as a terrace. < 0 = all of it
 	float step_reach = -1.f;
 	float slope_reach = 0.f; // P5: metres beyond the shoulder the laid-back bank may reach
+	bool own_banks() const { return !banks.empty() && banks.size() == s.size(); }
+	std::vector<PathBanks> banks; // one per sample when points have their own (instead of sh, bank_slope and slope_reach); empty = none has
 	float flat = 0.f; // m beyond the edge the ground keeps the edge's height, before the shoulder: under a road mesh's edges
 	// paint
 	int center_tex[4] = { -1, -1, -1, -1 }, n_center = 0;
@@ -146,8 +156,22 @@ struct PathDef {
 	float reach() const {
 		float m = 0.f;
 		for (const PathSample &p : s) m = std::max(m, p.hw + p.sh);
+		if (own_banks()) {
+			float b = 0.f; // (the reach beyond the shoulder is added below)
+			for (size_t i = 0; i < s.size(); i++)
+				for (int k = 0; k < 2; k++) b = std::max(b, s[i].hw + banks[i].sh[k] + banks[i].reach[k]);
+			m = std::max(m, b - extra_reach());
+		}
 		return std::max(m + std::max(0.f, clearance) + std::max(0.f, edge_noise) + 0.5f * std::max(0.f, center_falloff) + extra_reach() + wall_reach + flat,
 				wetness > 0.f ? m + wet_reach : 0.f); // (m >= hw: generous)
+	}
+	float full_reach = 0.f; // reach(), for paths with own_banks (PathField::build)
+	// whether sample p_i has anything else than the path's own banks
+	bool has_own(int p_i) const {
+		const PathBanks &b = banks[p_i];
+		for (int k = 0; k < 2; k++)
+			if (b.sh[k] != s[p_i].sh || b.slope[k] != bank_slope || b.reach[k] != extra_reach()) return true;
+		return false;
 	}
 	float extra_reach() const { return bank_slope > 0.f ? std::max(0.f, slope_reach) : 0.f; }
 	// Laid-back channel walls (0.9.0). Inside the channel the profile climbs from the bed to the edge; on a narrow, deep
@@ -157,9 +181,9 @@ struct PathDef {
 	// and depth and the channel's edge moves out by wall_ext. Gentle enough walls are left exactly as they were.
 	// wall_m: the profile's steepest rise per unit of t. wall_reach: the largest wall_ext along the path.
 	float wall_t0 = 0.f, wall_m = 0.f, wall_reach = 0.f;
-	float wall_ext(float p_hw, float p_depth) const {
-		if (bank_slope <= 0.f || wall_m <= 0.f || p_hw <= 1e-4f) return 0.f;
-		const float k = p_depth * wall_m / (p_hw * bank_slope); // how much steeper than allowed
+	float wall_ext(float p_hw, float p_depth, float p_slope) const {
+		if (p_slope <= 0.f || wall_m <= 0.f || p_hw <= 1e-4f) return 0.f;
+		const float k = p_depth * wall_m / (p_hw * p_slope); // how much steeper than allowed
 		return k > 1.f ? (k - 1.f) * (1.f - wall_t0) * p_hw : 0.f;
 	}
 	// the depth a wall at this side of the channel climbs: outer banks of bends scour up to SCOUR deeper
@@ -169,7 +193,7 @@ struct PathDef {
 	}
 	void update_wall() {
 		wall_t0 = wall_m = wall_reach = 0.f;
-		if (bank_slope <= 0.f) return;
+		if (bank_slope <= 0.f && !own_banks()) return;
 		constexpr int K = 128;
 		const float b0 = bank_at(0.f);
 		bool flat = true;
@@ -182,7 +206,11 @@ struct PathDef {
 			prev = b;
 		}
 		if (wall_t0 >= 1.f) wall_m = 0.f; // no wall at all
-		for (const PathSample &p : s) wall_reach = std::max(wall_reach, wall_ext(p.hw, (std::fabs(depth) + std::fabs(p.dd)) * (1.f + SCOUR * std::min(1.f, std::fabs(p.bend)))));
+		for (size_t i = 0; i < s.size(); i++) {
+			const PathSample &p = s[i];
+			const float gentlest = own_banks() ? std::min(banks[i].slope[0], banks[i].slope[1]) : bank_slope;
+			wall_reach = std::max(wall_reach, wall_ext(p.hw, (std::fabs(depth) + std::fabs(p.dd)) * (1.f + SCOUR * std::min(1.f, std::fabs(p.bend))), gentlest));
+		}
 	}
 	float bank_at(float t) const {
 		t = std::min(1.f, std::max(0.f, t));
@@ -453,7 +481,8 @@ inline std::vector<float> steep_width_factors(const std::vector<float> &p_x, con
 struct PathHit {
 	int path = -1;
 	float d = 0.f; // lateral distance from the centre line (>= 0)
-	float y = 0.f, hw = 0.f, sh = 0.f; // interpolated at the nearest point
+	float y = 0.f, hw = 0.f, sh = 0.f; // interpolated at the nearest point (sh: of this side, PathDef::banks)
+	float slope = 0.f, reach = 0.f; // PathDef::bank_slope and extra_reach, or what this side has here (PathDef::banks)
 	float ys = NAN; // PathSample::ys, interpolated
 	float dd = 0.f; // P8: extra depth, interpolated
 	float side = 1.f; // which side of the centre line (x, z) is on: +1 or -1 (PathSample::bend)
@@ -543,6 +572,7 @@ struct PathField {
 			paths[p].update_wall();
 			paths[p].update_arc(); // 1.1
 			const PathDef &P = paths[p];
+			if (P.own_banks()) paths[p].full_reach = P.reach();
 			float hw = 0.f;
 			for (const PathSample &q : P.s) hw = std::max(hw, q.hw);
 			const float r = std::max(P.reach(), hw + P.rules_reach()); // (the layer rules may reach further than the carve)
@@ -554,6 +584,44 @@ struct PathField {
 					for (int bx = bx0; bx <= bx1; bx++) grid[key(bx, bz)].push_back({ p, i });
 			}
 		}
+	}
+
+	// (x, z) seen from the point u (0..1) along a segment, d away. p_own: with the points' own banks (PathDef::banks).
+	PathHit hit_on(int p_path, int p_seg, float u, float d, float x, float z, bool p_own) const {
+		const PathDef &P = paths[p_path];
+		const PathSample &a = P.s[p_seg], &b = P.s[p_seg + 1];
+		const float vx = b.x - a.x, vz = b.z - a.z, len2 = vx * vx + vz * vz;
+		const float px = a.x + vx * u, pz = a.z + vz * u;
+		PathHit h;
+		h.path = p_path;
+		h.d = d;
+		h.y = a.y + (b.y - a.y) * u;
+		h.ys = a.ys + (b.ys - a.ys) * u; // NaN when not stepped
+		h.hw = a.hw + (b.hw - a.hw) * u;
+		h.sh = a.sh + (b.sh - a.sh) * u;
+		h.slope = P.bank_slope;
+		h.reach = P.extra_reach();
+		if (p_own && P.own_banks()) {
+			// 0 left, 1 right; round an open end, where one side turns into the other, from one to the other
+			const float c = d > 1e-5f && len2 > 1e-12f ? (vx * (z - pz) - vz * (x - px)) / (std::sqrt(len2) * d) : 0.f;
+			const float r = std::min(1.f, std::max(0.f, 0.5f + 0.6f * c)); // (one side alone up to 34 degrees off: the corners between samples)
+			const PathBanks &ba = P.banks[p_seg], &bb = P.banks[p_seg + 1];
+			auto at = [&](const float *p_a, const float *p_b) {
+				const float l = p_a[0] + (p_b[0] - p_a[0]) * u, q = p_a[1] + (p_b[1] - p_a[1]) * u;
+				return l + (q - l) * r;
+			};
+			h.sh = at(ba.sh, bb.sh);
+			h.slope = at(ba.slope, bb.slope);
+			h.reach = at(ba.reach, bb.reach);
+		}
+		h.dd = a.dd + (b.dd - a.dd) * u;
+		h.side = vx * (z - pz) - vz * (x - px) >= 0.f ? 1.f : -1.f;
+		h.bend = a.bend + (b.bend - a.bend) * u;
+		h.along = P.s.size() > 1 ? (p_seg + u) / (float)(P.s.size() - 1) : 0.f;
+		h.wl = std::isnan(a.wl) ? b.wl : std::isnan(b.wl) ? a.wl : a.wl + (b.wl - a.wl) * u;
+		h.wh = a.wh + (b.wh - a.wh) * u;
+		h.wr = a.wr + (b.wr - a.wr) * u;
+		return h;
 	}
 
 	// The nearest point of every path within its reach of (x, z), in path order.
@@ -572,8 +640,12 @@ struct PathField {
 			u = std::min(1.f, std::max(0.f, u));
 			const float px = a.x + vx * u, pz = a.z + vz * u;
 			const float d = std::sqrt((x - px) * (x - px) + (z - pz) * (z - pz));
-			const float hw = a.hw + (b.hw - a.hw) * u, sh = a.sh + (b.sh - a.sh) * u;
-			if (d > hw + std::max(sh + std::max(P.clearance + P.edge_noise + P.extra_reach() + P.wall_reach + P.flat, p_wet && P.wetness > 0.f ? P.wet_reach : 0.f), P.rules_reach())) continue;
+			if (P.own_banks()) { // the nearest stretch counts, also where another one's bank reaches further (carve blends them)
+				if (d > P.full_reach) continue;
+			} else {
+				const float hw = a.hw + (b.hw - a.hw) * u, sh = a.sh + (b.sh - a.sh) * u;
+				if (d > hw + std::max(sh + std::max(P.clearance + P.edge_noise + P.extra_reach() + P.wall_reach + P.flat, p_wet && P.wetness > 0.f ? P.wet_reach : 0.f), P.rules_reach())) continue;
+			}
 			PathHit *h = nullptr;
 			for (PathHit &e : r_out)
 				if (e.path == ps.first) h = &e;
@@ -581,20 +653,8 @@ struct PathField {
 			if (!h) {
 				r_out.push_back(PathHit());
 				h = &r_out.back();
-				h->path = ps.first;
 			}
-			h->d = d;
-			h->y = a.y + (b.y - a.y) * u;
-			h->ys = a.ys + (b.ys - a.ys) * u; // NaN when not stepped
-			h->hw = hw;
-			h->sh = sh;
-			h->dd = a.dd + (b.dd - a.dd) * u;
-			h->side = vx * (z - pz) - vz * (x - px) >= 0.f ? 1.f : -1.f;
-			h->bend = a.bend + (b.bend - a.bend) * u;
-			h->along = P.s.size() > 1 ? (ps.second + u) / (float)(P.s.size() - 1) : 0.f;
-			h->wl = std::isnan(a.wl) ? b.wl : std::isnan(b.wl) ? a.wl : a.wl + (b.wl - a.wl) * u;
-			h->wh = a.wh + (b.wh - a.wh) * u;
-			h->wr = a.wr + (b.wr - a.wr) * u;
+			*h = hit_on(ps.first, ps.second, u, d, x, z, true);
 		}
 		std::sort(r_out.begin(), r_out.end(), [](const PathHit &l, const PathHit &r) { return l.path < r.path; });
 	}
@@ -646,8 +706,8 @@ struct PathField {
 		// one path's cross-section over ground p_h
 		auto one = [&](const PathHit &e, const PathDef &P, float p_h) {
 			// a wall too steep for the bank angle is laid back: the channel's edge moves out by ext (0: as before)
-			const float ext = P.wall_reach > 0.f ? P.wall_ext(e.hw, P.wall_depth(e.dd, e.side, e.bend)) : 0.f;
-			if (e.d >= e.hw + ext + P.flat + e.sh + P.extra_reach()) return p_h;
+			const float ext = P.wall_reach > 0.f ? P.wall_ext(e.hw, P.wall_depth(e.dd, e.side, e.bend), e.slope) : 0.f;
+			if (e.d >= e.hw + ext + P.flat + e.sh + e.reach) return p_h;
 			if (e.d <= e.hw + ext) {
 				float t = e.hw > 1e-6f ? e.d / e.hw : 0.f;
 				if (ext > 0.f && t > P.wall_t0) t = P.wall_t0 + (e.d - P.wall_t0 * e.hw) / (e.hw + ext / (1.f - P.wall_t0)); // the wall, stretched
@@ -662,14 +722,49 @@ struct PathField {
 				edge += (e.ys - e.y) * t;
 			}
 			float sh = e.sh;
-			if (P.bank_slope > 0.f) {
+			if (e.slope > 0.f) {
 				// P5: the shoulder's steepest point (a smoothstep: 1.5 x height / width) no steeper than the bank angle, so
 				// a deep cut is laid back and an embankment spreads its foot out, both still soft
-				sh = std::min(e.sh + P.extra_reach(), std::max(e.sh, 1.5f * std::fabs(p_h - edge) / P.bank_slope));
+				sh = std::min(e.sh + e.reach, std::max(e.sh, 1.5f * std::fabs(p_h - edge) / e.slope));
 			}
 			if (d >= e.hw + sh) return p_h;
 			const float w = 1.f - smoothstep(e.hw, e.hw + sh, d);
 			return p_h + (edge - p_h) * w;
+		};
+		// Points with their own banks: the path's own banks as ever, plus what the points change. In a bend or a hairpin a
+		// spot can lie beside two stretches with different banks; taking only the nearest one would leave a cliff where
+		// they meet, so every stretch that faces the spot counts, the less the further away it is than the nearest.
+		auto cut = [&](const PathHit &e, const PathDef &P, float p_h) {
+			if (!P.own_banks()) return one(e, P, p_h);
+			const int last = (int)P.s.size() - 2;
+			const bool closed = std::fabs(P.s[0].x - P.s[last + 1].x) + std::fabs(P.s[0].z - P.s[last + 1].z) < 1e-3f;
+			const float m = 0.5f + 0.5f * std::max(0.f, e.d - e.hw);
+			float sum = 0.f, all = 0.f, near_d = 1e30f, near_u = 0.f;
+			int near_i = 0;
+			const auto it = grid.find(key((int)std::floor(x / bucket), (int)std::floor(z / bucket)));
+			if (it == grid.end()) return p_h;
+			for (const auto &ps : it->second) {
+				if (ps.first != e.path) continue;
+				const int i = ps.second;
+				const PathSample &a = P.s[i], &b = P.s[i + 1];
+				const float vx = b.x - a.x, vz = b.z - a.z, len2 = vx * vx + vz * vz;
+				const float u = len2 > 1e-12f ? std::min(1.f, std::max(0.f, ((x - a.x) * vx + (z - a.z) * vz) / len2)) : 0.f;
+				const float ox = x - a.x - vx * u, oz = z - a.z - vz * u, d = std::sqrt(ox * ox + oz * oz);
+				if (d < near_d) {
+					near_d = d;
+					near_u = u;
+					near_i = i;
+				}
+				if (d >= e.d + m || d >= P.full_reach) continue;
+				const bool end = !closed && ((i == 0 && u <= 0.f) || (i == last && u >= 1.f));
+				const float along = end || d < 1e-5f || len2 < 1e-12f ? 0.f : std::fabs(ox * vx + oz * vz) / (std::sqrt(len2) * d); // 0: straight beside it
+				const float f = std::max(0.f, 1.f - along * along * 25.f), g = 1.f - std::max(0.f, d - e.d) / m;
+				const float w = (f * f + 1e-6f) * g * g * (1.f - d / P.full_reach);
+				all += w;
+				if (P.has_own(i) || P.has_own(i + 1)) sum += w * (one(hit_on(e.path, i, u, d, x, z, true), P, p_h) - one(hit_on(e.path, i, u, d, x, z, false), P, p_h));
+			}
+			if (near_d >= 1e30f) return p_h;
+			return one(hit_on(e.path, near_i, near_u, near_d, x, z, false), P, p_h) + (all > 0.f ? sum / all : 0.f);
 		};
 		// rivers that meet merge: each cuts the same ground and the deepest cut wins, so a tributary joins the main channel
 		// instead of filling it in; a road over a river (later in order) still wins: a ford
@@ -682,12 +777,12 @@ struct PathField {
 				if (!in_rivers) {
 					river_ground = h;
 					in_rivers = true;
-					h = one(e, P, river_ground);
+					h = cut(e, P, river_ground);
 				} else {
-					h = std::min(h, one(e, P, river_ground));
+					h = std::min(h, cut(e, P, river_ground));
 				}
 			} else {
-				h = one(e, P, h);
+				h = cut(e, P, h);
 				in_rivers = false;
 			}
 		}

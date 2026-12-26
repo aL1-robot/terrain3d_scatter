@@ -148,6 +148,40 @@
 				Sets the width offset of curve point [param index]: positive widens the path there, negative narrows it.
 			</description>
 		</method>
+		<method name="get_point_bank_angle" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="side" type="int" />
+			<description>
+				The bank angle at curve point [param index], in degrees: its own, or the path's [member bank_angle]. [param side]: 1 left, 2 right.
+			</description>
+		</method>
+		<method name="set_point_bank_angle">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="side" type="int" />
+			<param index="2" name="degrees" type="float" />
+			<description>
+				Sets the bank angle of curve point [param index] on one side ([param side]: 1 left, 2 right). -1 = the path's [member bank_angle] again. See [member point_bank_angles_left].
+			</description>
+		</method>
+		<method name="get_point_shoulder_width" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="side" type="int" />
+			<description>
+				The shoulder width at curve point [param index], in metres: its own, or the path's [member shoulder_width]. [param side]: 1 left, 2 right.
+			</description>
+		</method>
+		<method name="set_point_shoulder_width">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="side" type="int" />
+			<param index="2" name="width" type="float" />
+			<description>
+				Sets the shoulder width of curve point [param index] on one side ([param side]: 1 left, 2 right). -1 = the path's [member shoulder_width] again. See [member point_shoulder_widths_left].
+			</description>
+		</method>
 		<method name="add_branch">
 			<return type="TerrainPath" />
 			<param index="0" name="near" type="Vector3" />
@@ -164,7 +198,7 @@
 			Metres: width of the flat part (the road surface, the river channel).
 		</member>
 		<member name="shoulder_width" type="float" setter="set_shoulder_width" getter="get_shoulder_width" default="3.0">
-			Metres on each side over which the path blends back into your terrain.
+			Metres on each side over which the path blends back into your terrain. A point can have its own on each side: Shoulder L and Shoulder R in the Path tools panel.
 		</member>
 		<member name="closed_loop" type="bool" setter="set_closed_loop" getter="get_closed_loop" default="false">
 			Joins the last point to the first: a fence or wall round a yard, a ring road. Everything goes on across the joint without a seam: the carving, the paint, the road mesh, objects along the path and [member path_meshes]. Needs at least 3 points, and the same value at both ends of [member width_curve] if there is one. Not for rivers and paths with a water mesh: while the path is one, it is open.
@@ -335,6 +369,18 @@
 		<member name="path_mesh_data" type="ScatterPathMeshData" setter="set_path_mesh_data" getter="get_path_mesh_data">
 			What was built from [member path_meshes]. Saved with the scene, not shown.
 		</member>
+		<member name="point_bank_angles_left" type="PackedFloat32Array" setter="set_point_bank_angles_left" getter="get_point_bank_angles_left" default="PackedFloat32Array()">
+			Bank angle per curve point, in degrees, on the left of the path (seen in its direction): how steep the ground beside the path may get there, instead of [member bank_angle] (on a hillside the hill's own slope adds to it). 0 = no limit; -1 or no entry = the path's [member bank_angle]. It blends smoothly to the next points. Where another stretch of the path runs close by, as in a hairpin, the two share the ground between them. Low angles spread the side out up to 40 m beyond the shoulder, whatever [member max_cut] is; for a steep wall also lower the shoulder ([member point_shoulder_widths_left]). Edit it with [b]Angle L[/b] in the Path tools panel (it is saved, but not listed in the inspector). Adding or deleting points in the viewport keeps it in step.
+		</member>
+		<member name="point_bank_angles_right" type="PackedFloat32Array" setter="set_point_bank_angles_right" getter="get_point_bank_angles_right" default="PackedFloat32Array()">
+			Like [member point_bank_angles_left], on the right of the path.
+		</member>
+		<member name="point_shoulder_widths_left" type="PackedFloat32Array" setter="set_point_shoulder_widths_left" getter="get_point_shoulder_widths_left" default="PackedFloat32Array()">
+			Shoulder width per curve point, in metres, on the left of the path (seen in its direction), instead of [member shoulder_width]. -1 or no entry = the path's [member shoulder_width]. It blends smoothly to the next points, and the shoulder's textures follow it. Edit it with [b]Shoulder L[/b] in the Path tools panel (it is saved, but not listed in the inspector).
+		</member>
+		<member name="point_shoulder_widths_right" type="PackedFloat32Array" setter="set_point_shoulder_widths_right" getter="get_point_shoulder_widths_right" default="PackedFloat32Array()">
+			Like [member point_shoulder_widths_left], on the right of the path.
+		</member>
 		<member name="point_width_offsets" type="PackedFloat32Array" setter="set_point_width_offsets" getter="get_point_width_offsets" default="PackedFloat32Array()">
 			Width offset per curve point in metres (+ wider, - narrower), added to [member width] x [member width_curve] and blended smoothly between points. Edit it in the viewport (the round knob on the edge of the selected point, or Ctrl+wheel over a point) or with [b]Width[/b] in the Path tools panel (it is saved, but not listed in the inspector). Points without an entry use 0. Adding or deleting points in the viewport keeps it in step.
 		</member>
@@ -373,7 +419,7 @@
 			Rivers only. How much the bed leans in bends, as a real river's does: the outer bank is scoured up to 50 % deeper with a steeper bank, the inner bank rises into a shallow point bar (gravel that may stand out of the water). How much a bend leans also depends on how tight it is for the river's width: fully at a radius of 2.5 widths, a quarter at 10 widths, not at all on straight reaches. The centre line keeps its depth, so the water level does not change. [code]0[/code] = the same cross-section all along. Simulate again after changing it.
 		</member>
 		<member name="bank_angle" type="float" setter="set_bank_angle" getter="get_bank_angle" default="40.0">
-			Degrees. The ground beside the path is never steeper than this: where the height difference to your terrain is large, the shoulder widens (a cut is laid back, an embankment spreads out), still with a soft profile. About 35 to 45 degrees is what loose ground holds. The channel's own walls (from the bed up to its edge) are held to it too: on a narrow, deep channel the wall is laid back outward, so the bed keeps its width and depth and the channel gets a little wider at the top, instead of a vertical face whose texture a heightmap terrain stretches. Walls already gentler than this are unchanged. 0 = off (the shoulder width alone, which can give near-vertical walls).
+			Degrees. The ground beside the path is never steeper than this: where the height difference to your terrain is large, the shoulder widens (a cut is laid back, an embankment spreads out), still with a soft profile. About 35 to 45 degrees is what loose ground holds. The channel's own walls (from the bed up to its edge) are held to it too: on a narrow, deep channel the wall is laid back outward, so the bed keeps its width and depth and the channel gets a little wider at the top, instead of a vertical face whose texture a heightmap terrain stretches. Walls already gentler than this are unchanged. 0 = off (the shoulder width alone, which can give near-vertical walls). How far out a side may spread depends on [member max_cut], so a very deep cut can stay steeper; raise it there. A point can have its own angle on each side: Angle L and Angle R in the Path tools panel.
 		</member>
 		<member name="steep_narrowing" type="float" setter="set_steep_narrowing" getter="get_steep_narrowing" default="0.0">
 			Narrower on steep stretches: width x 1 / (1 + steep_narrowing x 2 x grade). At 1, a 25 % grade gives two thirds of the width. Choosing River sets 0.5.
