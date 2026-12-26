@@ -21,7 +21,8 @@ const char *t3ds_build_stamp(); // "built <date time>, commit <hash>[ + uncommit
 // 5 (0.10.0): lakes (TerrainArea mode 5): an older plugin would take one for a patch and fill in its basin. Only a scene
 //   with a lake is marked 5.
 // 6: a path's zones (TerrainPath.zones), and filters of its meshes and their modules that only came with them. An older
-//   plugin would place what they limit all along the path, and drop them on saving. Only a scene that uses them is marked 6.
+//   plugin would place what they limit all along the path, and drop them on saving. Also layers that fill a path's area
+//   (ScatterLayer.path_distribution): it would place them in rows. Only a scene that uses one of these is marked 6.
 constexpr int T3DS_DATA_VERSION = 6;
 constexpr int T3DS_DATA_VERSION_NO_ZONES = 5;
 constexpr int T3DS_DATA_VERSION_NO_LAKES = 4;

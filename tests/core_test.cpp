@@ -1441,6 +1441,137 @@ int main() {
 			LayerParams h1 = g, h2 = g; h2.path_spacing = 9.f; h2.path_offset = 2.f; h2.path_facing = 3;
 			LayerParams a1 = A, a2 = A; auto moved_path = std::make_shared<PathDef>(*A.along); moved_path->s[3].z += 1.f; a2.along = moved_path;
 			CHECK(hash_layer(h1) == hash_layer(h2) && hash_layer(a1) != hash_layer(a2), "1.1 along a path: other layers' cache keys unchanged; moving the path changes its layers' key");
+			{ // Fill: the density grid over the path's area
+				LayerParams F = g; F.along = A.along; F.path_fill = true; F.density = 4.f; F.path_facing = 1;
+				auto fill = [&](LayerParams L, const PathField &pf, std::vector<Instance> &out) {
+					L.make_strip();
+					out.clear();
+					run_along(L, pf, out, build_corridor_mask(*L.along, L.along_reach() + 1.f)); // as TerrainScatter builds the path's scene
+				};
+				// cells x 32..192, z 96..160: 160 m of a path 6 m wide
+				std::vector<Instance> bed, verge, all_, leftv, dense;
+				fill(F, f2, bed);
+				LayerParams V = F; V.path_fill_area = 1; V.path_verge = 2.f;
+				fill(V, f2, verge);
+				LayerParams W = V; W.path_fill_area = 2;
+				fill(W, f2, all_);
+				LayerParams VL = V; VL.path_sides = 1;
+				fill(VL, f2, leftv);
+				auto lateral = [](const std::vector<Instance> &v, float a, float b) {
+					bool ok = !v.empty();
+					for (auto &in : v) { const float d = std::fabs(in.gz - 128.f); ok = ok && d >= a - 1e-3f && d <= b + 1e-3f; }
+					return ok;
+				};
+				auto near_count = [](size_t n, float want) { return std::fabs((float)n - want) < 0.05f * want; };
+				printf("      fill: path %zu (want 3840), verges %zu (2560), both %zu (6400), left verge %zu (1280)\n", bed.size(), verge.size(), all_.size(), leftv.size());
+				CHECK(lateral(bed, 0.f, 3.f) && lateral(verge, 3.f, 5.f) && lateral(all_, 0.f, 5.f), "path fill: stays on the path, on its verges, on both");
+				CHECK(near_count(bed.size(), 3840.f) && near_count(verge.size(), 2560.f) && all_.size() == bed.size() + verge.size(), "path fill: the layer's density per square metre; path and verges together = each alone");
+				bool one_side = near_count(leftv.size(), 1280.f);
+				for (auto &in : leftv) one_side = one_side && in.gz < 128.f;
+				CHECK(one_side, "path fill: only the left half");
+				// the whole width is covered evenly, across cell borders too, and nothing comes twice
+				int bins[6] = {}, tens[16] = {};
+				std::set<std::pair<long, long>> places;
+				for (auto &in : bed) {
+					bins[std::min(5, std::max(0, (int)(in.gz - 125.f)))]++;
+					tens[std::min(15, std::max(0, (int)((in.gx - 32.f) / 10.f)))]++;
+					places.insert({ std::lround(in.gx * 1000.f), std::lround(in.gz * 1000.f) });
+				}
+				CHECK(*std::min_element(bins, bins + 6) > 540 && *std::max_element(bins, bins + 6) < 740 && *std::min_element(tens, tens + 16) > 200 && *std::max_element(tens, tens + 16) < 280 &&
+								places.size() == bed.size(),
+						"path fill: even across and along the path, none twice");
+				// the same places as an ordinary layer has there: it is the same grid
+				std::vector<Instance> plain_;
+				LayerParams O = F; O.along = nullptr; O.path_fill = false; O.path_rule = 1;
+				run_along(O, PathField(), plain_);
+				std::set<std::pair<float, float>> grid_;
+				for (auto &in : plain_) if (std::fabs(in.gz - 128.f) <= 3.f) grid_.insert({ in.gx, in.gz });
+				bool same = grid_.size() == bed.size();
+				for (auto &in : bed) same = same && grid_.count({ in.gx, in.gz });
+				CHECK(same, "path fill: the density grid's own spots, all of those on the path");
+				// clumps and min_spacing
+				LayerParams C = F; C.clump_amount = 1.f; C.clump_radius = 1.5f; C.clump_spacing = 6.f;
+				fill(C, f2, dense);
+				int cb[80] = {};
+				for (auto &in : dense) cb[std::min(79, std::max(0, (int)((in.gx - 32.f) / 2.f)))]++;
+				float var = 0.f;
+				for (int c : cb) { const float d = c - dense.size() / 80.f; var += d * d / 80.f; }
+				CHECK(!dense.empty() && lateral(dense, 0.f, 3.f) && var > 4.f * dense.size() / 80.f, "path fill: clumps make patches along the path");
+				LayerParams M = F; M.min_spacing = 0.8f;
+				fill(M, f2, dense);
+				float closest = 1e9f;
+				for (size_t i = 0; i < dense.size(); i++) for (size_t j = i + 1; j < dense.size(); j++) closest = std::min(closest, std::hypot(dense[i].gx - dense[j].gx, dense[i].gz - dense[j].gz));
+				CHECK(dense.size() > 500 && closest >= 0.8f - 1e-3f, "path fill: min_spacing kept, across cells too");
+				// zones: the path's own zone on it, each side's on its verge
+				const float len = A.along->length(), x0_ = A.along->s[0].x;
+				LayerParams Z = W; Z.along_zoned = true;
+				Z.along_on[2] = { (60.f - x0_) / len, (90.f - x0_) / len };
+				Z.along_on[0] = { (100.f - x0_) / len, (120.f - x0_) / len };
+				fill(Z, f2, dense);
+				bool zok = !dense.empty(); int nb = 0, nl = 0;
+				for (auto &in : dense) {
+					if (std::fabs(in.gz - 128.f) <= 3.f) { nb++; zok = zok && in.gx > 59.99f && in.gx < 90.01f; }
+					else { nl++; zok = zok && in.gz < 128.f && in.gx > 99.99f && in.gx < 120.01f; }
+				}
+				CHECK(zok && nb > 600 && nl > 100, "path fill: only in the zone: the centre line's on the path, each side's on its verge");
+				// facing
+				LayerParams T = V; T.yaw_random = 0.f; T.path_facing = 2;
+				fill(T, f2, dense);
+				bool fok = !dense.empty();
+				for (auto &in : dense) fok = fok && std::fabs(in.b[8] - (in.gz < 128.f ? 1.f : -1.f)) < 1e-3f;
+				T.path_facing = 1;
+				fill(T, f2, dense);
+				for (auto &in : dense) fok = fok && std::fabs(in.b[6] - 1.f) < 1e-3f;
+				CHECK(fok, "path fill: facing toward the path and along it");
+				// edge preference measures from the filled area's edge
+				LayerParams E = F; E.edge = 2; E.edge_band = 2.f;
+				fill(E, f2, dense);
+				int mid = 0, rim = 0;
+				for (auto &in : dense) { const float d = std::fabs(in.gz - 128.f); if (d < 1.f) mid++; else if (d > 2.f) rim++; }
+				CHECK(mid > 1100 && rim < mid / 2 && rim > 0, "path fill: away from the edge thins out toward the path's edges");
+				// a crossing road stays clear
+				fill(W, fc, dense);
+				bool xok = dense.size() < all_.size();
+				for (auto &in : dense) xok = xok && std::fabs(in.gx - 100.f) >= 2.f;
+				CHECK(xok, "path fill: kept off the bed of a crossing path");
+				// a short, widening, open path: cut straight across at its ends, as wide as it is there; and a closed ring
+				PathDef sh = *A.along;
+				PathSample proto = sh.s[0];
+				sh.s.clear();
+				for (int i = 0; i <= 40; i++) { PathSample q = proto; q.x = 80.f + i; q.z = 128.f; q.hw = 2.f + 0.1f * i; sh.s.push_back(q); }
+				sh.loop = false; sh.update_arc();
+				LayerParams S = F; S.along = std::make_shared<PathDef>(sh);
+				PathField none;
+				fill(S, none, dense);
+				bool sok = near_count(dense.size(), 4.f * 320.f);
+				float lo = 1e9f, hi = -1e9f;
+				for (auto &in : dense) {
+					lo = std::min(lo, in.gx); hi = std::max(hi, in.gx);
+					sok = sok && std::fabs(in.gz - 128.f) <= 2.f + 0.1f * (in.gx - 80.f) + 1e-3f;
+				}
+				CHECK(sok && lo >= 80.f && hi <= 120.f && lo < 81.f && hi > 119.f, "path fill: follows a changing width, cut straight at the ends");
+				PathDef ring = sh;
+				ring.s.clear();
+				for (int i = 0; i <= 256; i++) { PathSample q = proto; const float a_ = 6.2831853f * (i % 256) / 256.f; q.x = 112.f + 20.f * std::cos(a_); q.z = 128.f + 20.f * std::sin(a_); ring.s.push_back(q); }
+				ring.loop = true; ring.update_arc();
+				S.along = std::make_shared<PathDef>(ring);
+				fill(S, none, dense);
+				bool rok = near_count(dense.size(), 4.f * 3.1415927f * (23.f * 23.f - 17.f * 17.f));
+				int seam = 0;
+				for (auto &in : dense) {
+					const float r_ = std::hypot(in.gx - 112.f, in.gz - 128.f);
+					rok = rok && r_ > 16.98f && r_ < 23.02f;
+					if (in.gx > 112.f && std::fabs(in.gz - 128.f) < 2.f) seam++; // 6 x 4 m across the seam
+				}
+				CHECK(rok && seam > 75 && seam < 117, "path fill: a closed path is filled all the way round, its seam too");
+				// keys: only a layer that fills has the new values in its key
+				LayerParams r1 = A, r2 = A; r2.path_fill_area = 2; r2.path_verge = 7.f;
+				LayerParams p1 = F, p2 = F, v2 = V; p2.path_verge = 7.f; v2.path_verge = 7.f;
+				LayerParams f0 = F; f0.path_fill = false;
+				CHECK(hash_layer(r1) == hash_layer(r2) && hash_layer(p1) == hash_layer(p2) && hash_layer(F) != hash_layer(f0) && hash_layer(F) != hash_layer(V) &&
+								hash_layer(V) != hash_layer(v2) && hash_layer(V) != hash_layer(W),
+						"path fill: in the layer's key only when it fills");
+			}
 		}
 		std::vector<float> hy = { 0, 10, 0, 10, 0, 10, 0, 10, 0 };
 		smooth_heights(hy, 2);

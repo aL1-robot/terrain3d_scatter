@@ -652,6 +652,11 @@ const std::vector<TerrainPath::ZoneMark> &TerrainPath::get_zone_marks() {
 
 bool TerrainPath::uses_rules() const {
 	if (!zones.is_empty()) return true;
+	if (const Ref<ScatterProfile> p = get_profile(); p.is_valid()) {
+		const Array layers = p->get_layers();
+		for (int i = 0; i < layers.size(); i++)
+			if (const Ref<ScatterLayer> l = layers[i]; l.is_valid() && l->fills_path()) return true;
+	}
 	for (int i = 0; i < path_meshes.size(); i++) {
 		const Ref<ScatterPathMesh> r = path_meshes[i];
 		if (r.is_null()) continue;

@@ -1738,6 +1738,9 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.path_offset_random = std::max(0.f, L.path_offset_random);
 		p.path_jitter = std::min(1.f, std::max(0.f, L.path_jitter));
 		p.path_sides = L.path_sides;
+		p.path_fill = L.fills_path();
+		p.path_fill_area = L.path_fill_area;
+		p.path_verge = std::max(0.f, L.path_verge_width);
 		p.path_start = std::max(0.f, L.path_start);
 		p.path_alternate = L.path_alternate;
 		p.path_zone = std::string(L.path_zone.utf8().get_data());
@@ -2590,7 +2593,8 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 				float reach = 0.f;
 				for (sc::LayerParams &L : vs->scene.layers) {
 					L.along = p_along;
-					reach = std::max(reach, L.along_reach() + 0.5f * L.path_jitter * L.path_spacing);
+					L.make_strip(); // layers that fill the path's area
+					reach = std::max(reach, L.along_reach() + (L.path_fill ? 0.f : 0.5f * L.path_jitter * L.path_spacing));
 				}
 				if (TerrainPath *pth = Object::cast_to<TerrainPath>(p_area); pth && pth->has_layer_zones()) {
 					PathZones zones(*pth);
@@ -5342,7 +5346,8 @@ void TerrainScatter::mark_rules_dirty(const char *p_reason) {
 // The data version this node's saved data needs (plugin_version.h): a scene without texture overrides stays readable and
 // editable by the plugin versions before them.
 int TerrainScatter::wanted_data_version() const {
-	// zones, and modules with filters: an older plugin would place them all along the path, and lose the filters on saving
+	// zones, modules with filters and layers that fill a path: an older plugin would place them all along the path or in
+	// rows, and lose the settings on saving
 	if (is_inside_tree())
 		for (TerrainPath *pth : find_paths())
 			if (pth->uses_rules()) return T3DS_DATA_VERSION;

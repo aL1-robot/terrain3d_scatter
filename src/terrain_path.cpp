@@ -158,7 +158,9 @@ float TerrainPath::get_bounds_margin() const {
 		const Array ls = prof->get_layers();
 		for (int i = 0; i < ls.size(); i++) {
 			Ref<ScatterLayer> l = ls[i];
-			if (l.is_valid()) along = std::max(along, std::fabs(l->get_path_offset()) + l->get_path_offset_random() + 0.5f * l->get_path_jitter() * l->get_path_spacing() + 2.f);
+			if (l.is_null()) continue;
+			if (l->fills_path()) along = std::max(along, (l->get_path_fill_area() != 0 ? l->get_path_verge_width() : 0.f) + 2.f);
+			else along = std::max(along, std::fabs(l->get_path_offset()) + l->get_path_offset_random() + 0.5f * l->get_path_jitter() * l->get_path_spacing() + 2.f);
 		}
 	}
 	return 0.5f * (width * m + po) + curl_reach() + std::max({ road_flat_reach() + shoulder_width + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach(), rules_reach(), along }) + 1.f;

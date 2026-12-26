@@ -534,7 +534,16 @@ void ScatterLayer::_rename_in_areas(const String &p_old, const String &p_new) {
 }
 
 void ScatterLayer::_validate_property(PropertyInfo &p_property) const {
-	if (p_property.name != StringName("path_zone")) return;
+	const String n = p_property.name;
+	if (!n.begins_with("path_")) return;
+	// rows and Fill each show their own settings; the other's keep their values
+	const bool fill = fills_path();
+	if (fill ? n == "path_spacing" || n == "path_start" || n == "path_offset" || n == "path_offset_random" || n == "path_jitter" || n == "path_alternate"
+			 : n == "path_fill_area" || n == "path_verge_width")
+		p_property.usage = PROPERTY_USAGE_STORAGE;
+	if (fill && path_fill_area == 0 && n == "path_verge_width") p_property.usage = PROPERTY_USAGE_STORAGE;
+	if (fill && path_sides != 3 && n == "path_sides") p_property.hint_string = "Both,Left,Right"; // (no centre line to fill)
+	if (n != "path_zone") return;
 	const ScatterProfile *prof = owner_profile_id ? Object::cast_to<ScatterProfile>(UtilityFunctions::instance_from_id(owner_profile_id)) : nullptr;
 	const TerrainScatter *ts = prof && prof->owner_scatter_id ? Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id(prof->owner_scatter_id)) : nullptr;
 	if (!ts) return;
@@ -661,6 +670,9 @@ void ScatterLayer::_bind_methods() {
 
 	ADD_GROUP("Along path", ""); // 1.1: used when the layer is in a TerrainPath's profile
 	SC_BIND(ScatterLayer, path_zone, Variant::STRING)
+	SC_BIND_ENUM(ScatterLayer, path_distribution, "Rows,Fill")
+	SC_BIND_ENUM(ScatterLayer, path_fill_area, "Path,Verges,Path and verges")
+	SC_BIND_RANGE(ScatterLayer, path_verge_width, Variant::FLOAT, "0.1,50,0.1,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, path_spacing, Variant::FLOAT, "0.1,100,0.1,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, path_start, Variant::FLOAT, "0,100,0.1,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, path_offset, Variant::FLOAT, "-20,50,0.05,or_less,or_greater,suffix:m")

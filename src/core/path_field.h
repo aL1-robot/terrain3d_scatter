@@ -462,6 +462,73 @@ struct PathHit {
 	float wl = NAN, wh = 0.f, wr = 0.f; // river wetness, interpolated (PathSample)
 };
 
+// Where a point lies on one path: the nearest point of its centre line.
+struct PathSpot {
+	float d = 0.f, hw = 0.f; // distance from the centre line, half width there (m)
+	float s = 0.f; // metres along the centre line
+	float dx = 0.f, dz = 1.f; // the path's direction there (unit)
+	float side = 1.f; // +1 left of that direction, -1 right
+	float px = 0.f, pz = 0.f; // the nearest point
+};
+
+// One path's area, for the layers that fill it (LayerParams::path_fill): segments in buckets, as PathField, but only for
+// this path and as far out as they need.
+struct PathStrip {
+	std::shared_ptr<const PathDef> path;
+	float reach = 0.f; // m from the centre line
+	float bucket = 8.f;
+	std::unordered_map<uint64_t, std::vector<int>> grid; // bucket -> segments, in order
+
+	static uint64_t key(int bx, int bz) { return ((uint64_t)(uint32_t)bx << 32) | (uint32_t)bz; }
+
+	PathStrip(std::shared_ptr<const PathDef> p_path, float p_reach) : path(std::move(p_path)), reach(std::max(0.f, p_reach)) {
+		if (!path || path->s.size() < 2 || path->arc.size() != path->s.size()) return;
+		for (int i = 0; i + 1 < (int)path->s.size(); i++) {
+			const PathSample &a = path->s[i], &b = path->s[i + 1];
+			const int bx0 = (int)std::floor((std::min(a.x, b.x) - reach) / bucket), bx1 = (int)std::floor((std::max(a.x, b.x) + reach) / bucket);
+			const int bz0 = (int)std::floor((std::min(a.z, b.z) - reach) / bucket), bz1 = (int)std::floor((std::max(a.z, b.z) + reach) / bucket);
+			for (int bz = bz0; bz <= bz1; bz++)
+				for (int bx = bx0; bx <= bx1; bx++) grid[key(bx, bz)].push_back(i);
+		}
+	}
+
+	// False when (x, z) is further than reach from the path, or past the end of an open one (cut straight across, as its
+	// mesh is).
+	bool find(float x, float z, PathSpot &r) const {
+		const auto it = grid.find(key((int)std::floor(x / bucket), (int)std::floor(z / bucket)));
+		if (it == grid.end()) return false;
+		const PathDef &P = *path;
+		float best = reach * reach;
+		int seg = -1;
+		float su = 0.f;
+		bool past = false;
+		for (const int i : it->second) {
+			const PathSample &a = P.s[i], &b = P.s[i + 1];
+			const float vx = b.x - a.x, vz = b.z - a.z, len2 = vx * vx + vz * vz;
+			if (len2 <= 1e-12f) continue;
+			const float raw = ((x - a.x) * vx + (z - a.z) * vz) / len2, u = std::min(1.f, std::max(0.f, raw));
+			const float qx = x - (a.x + vx * u), qz = z - (a.z + vz * u), d2 = qx * qx + qz * qz;
+			if (d2 > best || (seg >= 0 && d2 == best)) continue;
+			best = d2;
+			seg = i;
+			su = u;
+			past = !P.loop && ((i == 0 && raw < 0.f) || (i + 2 == (int)P.s.size() && raw > 1.f));
+		}
+		if (seg < 0 || past) return false;
+		const PathSample &a = P.s[seg], &b = P.s[seg + 1];
+		const float vx = b.x - a.x, vz = b.z - a.z, len = std::sqrt(vx * vx + vz * vz);
+		r.d = std::sqrt(best);
+		r.hw = a.hw + (b.hw - a.hw) * su;
+		r.s = P.arc[seg] + (P.arc[seg + 1] - P.arc[seg]) * su;
+		r.dx = vx / len;
+		r.dz = vz / len;
+		r.px = a.x + vx * su;
+		r.pz = a.z + vz * su;
+		r.side = (x - r.px) * r.dz - (z - r.pz) * r.dx >= 0.f ? 1.f : -1.f;
+		return true;
+	}
+};
+
 struct PathField {
 	std::vector<PathDef> paths;
 	float bucket = 8.f;

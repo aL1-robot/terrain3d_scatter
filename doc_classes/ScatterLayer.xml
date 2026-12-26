@@ -167,8 +167,14 @@
 		<member name="path_distance" type="float" setter="set_path_distance" getter="get_path_distance" default="3.0">
 			Near paths only: metres from the edge of the path's flat part.
 		</member>
+		<member name="path_distribution" type="int" setter="set_path_distribution" getter="get_path_distribution" default="0">
+			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): how the instances are spread. [b]Rows[/b] (0): one every [member path_spacing] metres, [member path_offset] beyond the edge (fences, lamp posts, rows of trees). [b]Fill[/b] (1): over the path's whole area, as in a Scatter area, with [member density], [member min_spacing], clumps and every filter (stones in a dry riverbed, leaves on a trail, weeds on an abandoned road, a hedgerow, flowers on the verges). [member path_fill_area] picks the part to fill, [member path_sides] one half of it, [member path_zone] a part of its length. It costs nothing more in a game than the same number of instances in a Scatter area.
+		</member>
 		<member name="path_facing" type="int" setter="set_path_facing" getter="get_path_facing" default="1">
 			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): which way each instance turns (its local +Z axis). [b]Random[/b] (0): as [member yaw_random] says. [b]Along the path[/b] (1): in the path's direction (fence panels, benches along a road). [b]Toward the path[/b] (2) and [b]Away from the path[/b] (3): facing the path or turned away from it (signs, lamp posts, houses along a street). [member yaw_random] spreads around this direction (0 = exact, 0.05 = about 9 degrees either way), so lower it from its default of 1. Turn models whose front is not +Z with [member path_yaw_offset_degrees].
+		</member>
+		<member name="path_fill_area" type="int" setter="set_path_fill_area" getter="get_path_fill_area" default="0">
+			With [member path_distribution] on Fill: what is filled. [b]Path[/b] (0): the flat part, as wide as the path is there. [b]Verges[/b] (1): [member path_verge_width] metres beyond each edge, nothing on the path. [b]Path and verges[/b] (2): both, in one go. Open paths are cut straight across at their ends. [member edge_preference] measures from the edge of this area.
 		</member>
 		<member name="path_jitter" type="float" setter="set_path_jitter" getter="get_path_jitter" default="0.0">
 			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): how far each instance may move along the path from its regular spot, as a share of [member path_spacing]. 0 = evenly spaced (fence posts), 0.5 = loosely spaced (trees along a lane).
@@ -180,7 +186,7 @@
 			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): each instance moves up to this many metres closer to or further from the path, so a row of trees is not ruler-straight.
 		</member>
 		<member name="path_sides" type="int" setter="set_path_sides" getter="get_path_sides" default="0">
-			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): [b]Both[/b] sides (0), [b]Left[/b] (1) or [b]Right[/b] (2) of the path, seen in its direction from its first point to its last, or on the [b]Centre line[/b] (3).
+			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): [b]Both[/b] sides (0), [b]Left[/b] (1) or [b]Right[/b] (2) of the path, seen in its direction from its first point to its last, or on the [b]Centre line[/b] (3, rows only). With [member path_distribution] on Fill, Left and Right fill that half of the path and that verge.
 		</member>
 		<member name="path_spacing" type="float" setter="set_path_spacing" getter="get_path_spacing" default="4.0">
 			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): metres between instances, measured along the path's centre line. In tight bends the instances on the inner side stand a little closer and those on the outer side a little further apart.
@@ -188,11 +194,14 @@
 		<member name="path_start" type="float" setter="set_path_start" getter="get_path_start" default="0.0">
 			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): metres along the path from its first point to the first instance; the others follow at [member path_spacing]. Half of the spacing puts one layer's instances between those of another. On a closed path it moves all of them round.
 		</member>
+		<member name="path_verge_width" type="float" setter="set_path_verge_width" getter="get_path_verge_width" default="2.0">
+			With [member path_distribution] on Fill and [member path_fill_area] on Verges or Path and verges: how far beyond the edge of the path's flat part the instances reach, in metres.
+		</member>
 		<member name="path_yaw_offset_degrees" type="float" setter="set_path_yaw_offset_degrees" getter="get_path_yaw_offset_degrees" default="0.0">
 			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile] (see [TerrainPath]): extra turn added to [member path_facing], for models whose front is not their +Z axis (90 for a fence panel modelled along X).
 		</member>
 		<member name="path_zone" type="String" setter="set_path_zone" getter="get_path_zone" default="&quot;&quot;">
-			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile]: instances only in this one of the path's zones ([member TerrainPath.zones]), like warning signs before a crossing. They keep the places they would have along the whole path. Empty = all along it.
+			Only for a layer in a [TerrainPath]'s [member TerrainArea.profile]: instances only in this one of the path's zones ([member TerrainPath.zones]), like warning signs before a crossing. They keep the places they would have along the whole path. Empty = all along it. With [member path_distribution] on Fill, the path itself follows the zone's centre line and each verge its own side (filters like Outer Curve differ from side to side).
 		</member>
 		<member name="ground_paint" type="ScatterGroundPaint" setter="set_ground_paint" getter="get_ground_paint">
 			Ground textures around each instance: leaf litter under trees, dirt around rocks. Empty = none. Kept apart from your own painting like terrain changes, so it goes away with the layer. See [ScatterGroundPaint].

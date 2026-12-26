@@ -292,7 +292,11 @@ std::vector<ScatterWarning> scatter_layer_warnings(const ScatterLayer *p_layer, 
 			for (TerrainPath *pth : ts->find_paths()) on_path = on_path || pth->get_profile().ptr() == prof;
 		}
 	}
-	if (on_path) {
+	if (on_path && p_layer->fills_path()) {
+		if (p_layer->get_path_sides() == 3) {
+			w.push_back({ "path_sides", "Centre line is for rows. With path_distribution on Fill both sides are filled; pick Both, Left or Right." });
+		}
+	} else if (on_path) {
 		if (p_layer->get_path_facing() != 0 && p_layer->get_yaw_random() >= 0.99f) {
 			w.push_back({ "path_facing", "yaw_random is 1, so the rotation is fully random and path_facing has no effect. Lower yaw_random (0 = exactly as path_facing, 0.05 = about 9 degrees either way)." });
 		}

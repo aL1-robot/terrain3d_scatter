@@ -563,6 +563,13 @@ struct LayerParams {
 	float path_spacing = 4.f, path_offset = 0.5f, path_offset_random = 0.f, path_jitter = 0.f, path_yaw_offset = 0.f, path_start = 0.f;
 	int path_sides = 0, path_facing = 1;
 	bool path_alternate = false;
+	// path_fill: the density grid over the path's area instead of rows (density, clumps, attract rules as anywhere else).
+	// Area: 0 the path itself, 1 its verges (path_verge metres beyond each edge), 2 both; path_sides 1 / 2: only that half.
+	// strip: the path's area to look spots up in (make_strip), shared by the layers of the path.
+	bool path_fill = false;
+	int path_fill_area = 0;
+	float path_verge = 2.f;
+	std::shared_ptr<const PathStrip> strip;
 	// path_zone: spots only in these parts of the path. along_on: per side (left, right, centre line) from, to, from, to ...
 	// as shares of its length, in order.
 	std::string path_zone;
@@ -577,7 +584,23 @@ struct LayerParams {
 	// how far from the path's centre line a spot can stand (m)
 	float along_reach() const {
 		if (!along) return 0.f;
+		if (path_fill) return along->max_hw + (path_fill_area != 0 ? std::max(0.f, path_verge) : 0.f);
 		return path_sides == 3 ? 0.f : along->max_hw + std::fabs(path_offset) + std::fabs(path_offset_random);
+	}
+	void make_strip() {
+		if (along && path_fill) strip = std::make_shared<PathStrip>(along, along_reach());
+	}
+	// path_fill: whether (x, z) is in the area to fill (zones included). r_edge: metres to the nearest edge of that area.
+	bool in_fill(float x, float z, PathSpot &r_spot, float &r_edge) const {
+		if (!strip || !strip->find(x, z, r_spot)) return false;
+		const PathSpot &p = r_spot;
+		const float out = p.d - p.hw; // beyond the path's edge
+		if (path_fill_area == 0) r_edge = -out;
+		else if (path_fill_area == 1) r_edge = std::min(out, path_verge - out);
+		else r_edge = path_verge - out;
+		if (r_edge < 0.f) return false;
+		if ((path_sides == 1 && p.side < 0.f) || (path_sides == 2 && p.side > 0.f)) return false;
+		return in_zone(out <= 0.f ? 2 : p.side > 0.f ? 0 : 1, p.s / std::max(1e-6f, along->length()));
 	}
 	std::vector<std::shared_ptr<const Footprint>> footprints; // F1: ground outline per mesh slot (null = circle)
 	float outline_extent = 0.f; // mesh units: furthest outline point of any footprint (0 = no outline)
@@ -673,7 +696,7 @@ struct LayerParams {
 	// acceptance probability brings them back down (far from targets: exactly `density` again).
 	float grid_multiplier() const {
 		float g = 1.f;
-		if (along_paths()) return g; // 1.1: spots come from the paths, not from a denser grid
+		if (along_paths() && !path_fill) return g; // 1.1: spots come from the paths, not from a denser grid
 		for (const AttractRule &a : attract) g = std::max(g, a.strength);
 		return g;
 	}
@@ -1293,6 +1316,11 @@ inline uint64_t hash_layer(const LayerParams &L) {
 		r.vec(L.along->s); // the path's centre line (PathSample is plain floats)
 		r.word(L.along->seed);
 		if (L.along->loop) r.word(0x6c6f6f70ull);
+		if (L.path_fill) { // (only when used: rows keep their key)
+			r.word(0x66696c6cull);
+			r.i(L.path_fill_area);
+			r.f(L.path_fill_area != 0 ? L.path_verge : 0.f);
+		}
 		if (L.along_zoned) {
 			r.word(0x7a6f6e65ull);
 			for (const std::vector<float> &v : L.along_on) {
@@ -1660,11 +1688,31 @@ private:
 		}
 	}
 
+	// Spots of a layer that fills its path's area: the density grid, where it lies in that area.
+	// fn(x, z, hash, clump scale multiplier, has_yaw, yaw).
+	template <typename F>
+	void for_each_fill_spot(const LayerParams &L, float x0, float z0, float x1, float z1, F &&fn) {
+		if (!L.strip) return;
+		const Mask *region = L.has_own_masks ? L.own_region.get() : scene.region.get();
+		if (region && !region->intersects(x0, z0, x1, z1)) return;
+		for_each_candidate(L, x0, z0, x1, z1, [&](float x, float z, uint64_t h, float cm) {
+			if (region && region->sample(x, z) <= 0.f) return; // cheap: most of a cell isn't on the path
+			PathSpot p;
+			float edge;
+			if (!L.in_fill(x, z, p, edge)) return;
+			float fx = p.dx, fz = p.dz; // the way local +Z should point
+			if (L.path_facing == 2) { fx = -p.dz * p.side; fz = p.dx * p.side; }
+			else if (L.path_facing == 3) { fx = p.dz * p.side; fz = -p.dx * p.side; }
+			fn(x, z, h, cm, L.path_facing != 0, std::atan2(-fx, fz) + L.path_yaw_offset);
+		});
+	}
+
 	// Candidates of the layer in the rect: from the density grid, or (1.1) along its path.
 	// fn(x, z, hash, clump scale multiplier, has_yaw, yaw).
 	template <typename F>
 	void for_each_source(const LayerParams &L, float x0, float z0, float x1, float z1, F &&fn) {
 		if (L.along_paths()) {
+			if (L.path_fill) return for_each_fill_spot(L, x0, z0, x1, z1, fn);
 			for_each_path_spot(L, x0, z0, x1, z1, [&](float x, float z, uint64_t h, bool hy, float yaw) { fn(x, z, h, 1.f, hy, yaw); });
 			return;
 		}
@@ -1895,6 +1943,17 @@ private:
 	}
 
 	// N3-N5: shade, slope facing, moisture and the area's edge thin the layer out (one acceptance draw for all of them).
+	// N5: metres from (x, z) to the outline of the area the layer grows in: its area's, or its path's when it fills that.
+	// -1: no outline.
+	float outline_distance(const LayerParams &L, float x, float z) const {
+		if (L.along_paths() && L.path_fill) {
+			PathSpot p;
+			float edge;
+			return L.in_fill(x, z, p, edge) ? edge : 0.f;
+		}
+		const Mask *reg = L.has_own_masks ? L.own_region.get() : scene.region.get();
+		return reg ? reg->distance(x, z) : -1.f;
+	}
 	bool nature_ok(const LayerParams &L, const Cand &c, const std::vector<Infl> &p_casters) {
 		float m = 1.f;
 		auto apply = [&](float p_fit, float p_strength) { // p_fit: 1 = ideal spot, 0 = unsuitable
@@ -1914,8 +1973,7 @@ private:
 			apply(L.moisture == 1 ? smoothstep(0.35f, 0.75f, w) : 1.f - smoothstep(0.45f, 0.85f, w), L.moisture_strength);
 		}
 		if (L.edge != 0) {
-			const Mask *reg = L.has_own_masks ? L.own_region.get() : scene.region.get();
-			const float d = reg ? reg->distance(c.x, c.z) : -1.f;
+			const float d = outline_distance(L, c.x, c.z);
 			if (d >= 0.f) {
 				const float t = smoothstep(0.f, std::max(0.1f, L.edge_band), d); // 0 at the outline, 1 deep inside
 				apply(L.edge == 1 ? 1.f - t : t, L.edge_strength);
@@ -2292,11 +2350,11 @@ private:
 		}
 		if (L.edge_lean > 0.f) { // N5: lean toward the open side near the area's edge
 			const Mask *reg = L.has_own_masks ? L.own_region.get() : scene.region.get();
-			const float d = reg ? reg->distance(c.x, c.z) : -1.f;
+			const float d = outline_distance(L, c.x, c.z);
 			if (d >= 0.f && d < L.edge_band) {
-				const float e = reg->res;
-				const float gx = reg->distance(c.x + e, c.z) - reg->distance(c.x - e, c.z);
-				const float gz = reg->distance(c.x, c.z + e) - reg->distance(c.x, c.z - e);
+				const float e = L.along_paths() && L.path_fill ? 0.1f : reg->res;
+				const float gx = outline_distance(L, c.x + e, c.z) - outline_distance(L, c.x - e, c.z);
+				const float gz = outline_distance(L, c.x, c.z + e) - outline_distance(L, c.x, c.z - e);
 				const float gl = std::sqrt(gx * gx + gz * gz);
 				if (gl > 1e-6f) {
 					const float lean = std::sin(L.edge_lean * (1.f - smoothstep(0.f, std::max(0.1f, L.edge_band), d)));
